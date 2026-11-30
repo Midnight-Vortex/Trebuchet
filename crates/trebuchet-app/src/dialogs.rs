@@ -408,9 +408,14 @@ impl Dialogs {
                     .shadow(ui.visuals().window_shadow),
             )
             .show(ui.ctx(), |ui| {
-                ui.set_width(520.0);
-                body(ui, dialog, lang)
+                // Never taller than the window: what does not fit scrolls (else the top and bottom are cut off).
+                let max_height = (ui.ctx().content_rect().height() - 2.0 * (24.0 + 16.0)).max(160.0);
+                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                    ui.set_width(520.0);
+                    body(ui, dialog, lang)
+                })
             })
+            .inner
             .inner;
         if done {
             queue.pop_front();
@@ -738,7 +743,7 @@ fn body(ui: &mut Ui, d: &mut Pending, lang: Lang) -> bool {
             }
             if let Some(token) = cancel {
                 let can = !token.is_cancelled();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                right_row(ui, |ui| {
                     let label = if can { lang.tr("Cancel") } else { lang.tr("Cancelling") };
                     if widgets::button_enabled(ui, Kind::Ghost, Some(icon::X), label, can).clicked() {
                         token.cancel();
@@ -750,11 +755,18 @@ fn body(ui: &mut Ui, d: &mut Pending, lang: Lang) -> bool {
     false
 }
 
+/// Buttons aligned right in a row only as tall as they are. `with_layout(right_to_left(Align::Center))` would centre
+/// them in all the height left: a dialog sizes itself to what it holds, so it kept the height of a taller dialog
+/// before it (up to taller than the window).
+fn right_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.with_layout(Layout::right_to_left(Align::Min), add).inner
+}
+
 /// Cancel (left of) confirm, aligned right. `Some(true)` confirm, `Some(false)` cancel.
 fn footer(ui: &mut Ui, cancel: Option<&str>, confirm: Option<(&str, Kind)>) -> Option<bool> {
     let mut answer = None;
     ui.add_space(6.0);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    right_row(ui, |ui| {
         if let Some((label, kind)) = confirm
             && widgets::button(ui, kind, None, label).clicked()
         {
@@ -927,6 +939,65 @@ mod tests {
         assert_eq!(pause.presets_minutes, [30, 60, 120, 180, 240, 360]);
         assert!(pause.now_label.is_none());
         assert_eq!(DelayRequest::pause(Lang::De, 1, true).now_label.as_deref(), Some("Nur abbrechen"));
+    }
+
+    /// Draws the open dialog `frames` times in a window of `size`; the height of the dialog after the last.
+    fn dialog_height(ctx: &egui::Context, dialogs: &Dialogs, size: egui::Vec2, frames: usize) -> f32 {
+        let mut height = 0.0;
+        for _ in 0..frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| dialogs.show(ui, Lang::De));
+            // Headless: no renderer takes the font textures.
+            output.textures_delta.clear();
+            height = ctx.memory(|m| m.area_rect(egui::Id::new("trebuchet-dialog"))).map_or(0.0, |r| r.height());
+        }
+        height
+    }
+
+    fn headless() -> (egui::Context, Dialogs) {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let dialogs = Dialogs::new(ctx.clone());
+        (ctx, dialogs)
+    }
+
+    fn push_stop(dialogs: &Dialogs) {
+        let request = DelayRequest::stop(Lang::De, 0);
+        let (title, text, custom) = (request.title.clone(), request.text.clone(), request.custom_minutes);
+        dialogs.push(title, text, Body::Delay { request, custom, reply: None });
+    }
+
+    // The countdown dialog took the height of a taller dialog before it and could not shrink any more (its buttons
+    // were centred in all the height left), up to taller than the window.
+    #[test]
+    fn a_dialog_is_as_tall_as_its_content_even_after_a_taller_one() {
+        let size = vec2(1000.0, 1000.0);
+        let (ctx, dialogs) = headless();
+        push_stop(&dialogs);
+        let alone = dialog_height(&ctx, &dialogs, size, 5);
+        assert!(alone > 200.0 && alone < 450.0, "{alone}");
+
+        let (ctx, dialogs) = headless();
+        let items: Vec<String> = (0..60).map(|i| format!("Liste {i}")).collect();
+        dialogs.push("Liste", "Welche?", Body::List { items, selected: 0, reply: None });
+        let tall = dialog_height(&ctx, &dialogs, size, 5);
+        assert!(tall > alone + 40.0, "{tall} / {alone}");
+        dialogs.queue.lock().unwrap().pop_front();
+        push_stop(&dialogs);
+        assert_eq!(dialog_height(&ctx, &dialogs, size, 30), alone);
+    }
+
+    #[test]
+    fn a_dialog_never_gets_taller_than_the_window() {
+        let (ctx, dialogs) = headless();
+        dialogs.push("Fehler", "Ein langer Text. ".repeat(400), Body::Message { error: true, reply: None });
+        for height in [640.0, 420.0] {
+            let drawn = dialog_height(&ctx, &dialogs, vec2(960.0, height), 5);
+            assert!(drawn <= height, "{drawn} in a window {height} high");
+        }
     }
 
     #[test]
