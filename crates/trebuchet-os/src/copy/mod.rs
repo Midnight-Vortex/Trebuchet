@@ -5,13 +5,14 @@
 //! * 4 to 8 file workers, adjusted every second from the system load and the measured I/O latency
 //!   ([`CopyConcurrencyController`]); a lowered limit lets files in flight finish and then parks the extra workers.
 //! * One token bucket of 300,000,000 B/s shared by all workers, with a 4 MiB burst that does not grow while idle.
-//! * One 256 KiB buffer per worker. Each file is written to `<target>.<guid>.copying`, gets the last-write time of the
-//!   source and is then moved over the target.
+//! * One 256 KiB buffer per worker. Each file is written to `<target>.<guid>.copying`, flushed to the disk, gets the
+//!   last-write time of the source and is then moved over the target.
 //! * Progress (0 to 1) at most every 100 ms, monotonic, below 1 until the job is complete, then exactly 1.
 //! * Cancellation or the failure of any worker stops all workers; every temporary file is removed. A failure is
 //!   reported with the original I/O error, not as a cancellation.
 //! * Directory junctions and links are not traversed; an optional skip predicate leaves out folders (`ExtractedMods`).
-//! * Source and destination must not overlap; a link at a destination path is never written through.
+//! * Source and destination must not overlap; a link at a destination path (the destination folder included) is
+//!   never written through.
 
 mod budget;
 mod controller;
@@ -376,6 +377,10 @@ fn copy_core(
         }
     }
 
+    // The destination itself counts too: a link there would put every file somewhere else.
+    if crate::links::is_reparse_point(&destination) {
+        return Err(CopyError::LinkedDestination(destination));
+    }
     fs::create_dir_all(&destination)?;
     let workers = file_count.max(1);
     let job = Job {
@@ -555,6 +560,8 @@ impl Job<'_> {
             self.copied.fetch_add(read as u64, Ordering::AcqRel);
             self.report_progress();
         }
+        // On the disk before it replaces the target: a profile move deletes the source after the copy.
+        output.sync_all()?;
         Ok(modified)
     }
 

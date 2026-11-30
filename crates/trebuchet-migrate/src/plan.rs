@@ -153,11 +153,44 @@ pub struct ImportSummary {
     pub backup: Option<PathBuf>,
 }
 
-/// A file name or path of the source is safe: relative, no `..`, no drive or root.
+/// A name Windows opens as a device, with any extension (`NUL.txt` is `NUL`, `COM\u{b9}` is a port too).
+fn is_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    let port = |prefix: &str| {
+        upper.strip_prefix(prefix).is_some_and(|n| {
+            matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}")
+        })
+    };
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || port("COM") || port("LPT")
+}
+
+/// One file or folder name of the source is safe on every system: not empty, `.` or `..`; no drive (`C:`), stream
+/// (`a:b`), separator or control character; no Windows device name; no trailing space or dot (Windows drops them).
+fn safe_segment(segment: &str) -> bool {
+    if matches!(segment, "" | "." | "..") || segment.ends_with([' ', '.']) {
+        return false;
+    }
+    if segment.chars().any(|c| matches!(c, ':' | '\\' | '/') || c.is_control()) {
+        return false;
+    }
+    !is_device_name(segment.split('.').next().unwrap_or_default().trim_end())
+}
+
+/// A file name or path of the source (`/`-separated) is safe: relative, and every name in it is [`safe_segment`].
 fn safe(rel: &str) -> Result<()> {
-    let path = Path::new(rel);
-    let ok = !rel.is_empty() && !rel.contains('\\') && path.components().all(|c| matches!(c, Component::Normal(_)));
-    if ok { Ok(()) } else { Err(MigrateError::UnsafePath(rel.to_owned())) }
+    if rel.split('/').all(safe_segment) { Ok(()) } else { Err(MigrateError::UnsafePath(rel.to_owned())) }
+}
+
+/// `dest` lies below `root` and every name between them is safe: a file of an item never lands outside its folder
+/// (`Path::join` with a drive or a root would replace the folder).
+fn check_inside(root: &Path, dest: &Path) -> Result<()> {
+    let ok = dest.strip_prefix(root).is_ok_and(|rest| {
+        !rest.as_os_str().is_empty()
+            && rest
+                .components()
+                .all(|c| matches!(c, Component::Normal(name) if name.to_str().is_some_and(safe_segment)))
+    });
+    if ok { Ok(()) } else { Err(MigrateError::UnsafePath(dest.display().to_string())) }
 }
 
 fn edition_of_folder(name: &str) -> Option<GameEdition> {
@@ -244,6 +277,11 @@ pub fn plan_import(locations: &Locations, source: ImportSource) -> Result<Import
         }
         ImportSource::Folder(root) => {
             for (rel, path) in folder_files(root)? {
+                // A name that is fine on another system (a `:` on Linux) is left out rather than refused.
+                if safe(&rel).is_err() {
+                    tracing::warn!("Not importing {}: the name is not safe on Windows", path.display());
+                    continue;
+                }
                 classify(&rel, SourceFile::Disk(path), &mut items);
             }
             if let Ok(text) = fs::read_to_string(root.join(MANIFEST)) {
@@ -255,6 +293,10 @@ pub fn plan_import(locations: &Locations, source: ImportSource) -> Result<Import
     let mut planned = Vec::new();
     for (kind, files) in items {
         let target = target_of(locations, &kind);
+        let root = item_root(locations, &kind);
+        for f in &files {
+            check_inside(&root, &file_target(&kind, &target, &f.rel))?;
+        }
         let conflict = compare(&source, &kind, &target, &files)?;
         planned.push(PlannedItem { kind, conflict, target, files });
     }
@@ -320,6 +362,19 @@ fn target_of(locations: &Locations, kind: &ItemKind) -> PathBuf {
         ItemKind::ServerProfile(_, n) => folder.join(FOLDER_SERVER_PROFILES).join(n),
         ItemKind::ModList(_, n) => folder.join(FOLDER_MODLIST_PROFILES).join(format!("{n}.json")),
         ItemKind::SyncList(_, n) => folder.join(FOLDER_SYNC_PROFILES).join(format!("{n}.json")),
+    }
+}
+
+/// The folder every file of an item stays in.
+fn item_root(locations: &Locations, kind: &ItemKind) -> PathBuf {
+    let folder = locations.edition_folder(kind.edition());
+    match kind {
+        ItemKind::ClientProfile(..) => folder.join(FOLDER_CLIENT_PROFILES),
+        ItemKind::ServerProfile(..) => folder.join(FOLDER_SERVER_PROFILES),
+        ItemKind::ModList(..) => folder.join(FOLDER_MODLIST_PROFILES),
+        ItemKind::SyncList(..) => folder.join(FOLDER_SYNC_PROFILES),
+        ItemKind::BotSecret(_) => locations.app_config.clone(),
+        settings => target_of(locations, settings).parent().map(Path::to_path_buf).unwrap_or_default(),
     }
 }
 
@@ -443,8 +498,11 @@ pub fn apply_import(
         let stamp =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
         fs::create_dir_all(&locations.app_config).map_err(MigrateError::io(&locations.app_config))?;
-        let backup = locations.app_config.join(format!("migration-backup-{stamp}.zip"));
-        write_backup(&backup, &replaced)?;
+        let (backup, file) = create_backup_file(&locations.app_config, stamp)?;
+        if let Err(e) = write_backup(file, &backup, &replaced) {
+            let _ = fs::remove_file(&backup);
+            return Err(e);
+        }
         summary.backup = Some(backup);
     }
 
@@ -481,6 +539,7 @@ pub fn apply_import(
         for f in &item.files {
             progress(done, total, &f.rel);
             let dest = file_target(&kind, &target, &f.rel);
+            check_inside(&item_root(locations, &kind), &dest)?;
             let mut bytes = read_source(&plan.source, &f.source)?;
             if keep_local_paths && matches!(kind, ItemKind::Settings(_)) {
                 let local = fs::read(&dest).ok();
@@ -512,9 +571,26 @@ fn write_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(&tmp, dest).map_err(MigrateError::io(dest))
 }
 
-/// The current files of the items that get replaced.
-fn write_backup(path: &Path, items: &[&PlannedItem]) -> Result<()> {
-    let file = File::create(path).map_err(MigrateError::io(path))?;
+/// A new, empty backup file `migration-backup-<stamp>.zip` (`-<stamp>-2.zip`, … when that exists): an earlier
+/// backup is never overwritten.
+fn create_backup_file(dir: &Path, stamp: u64) -> Result<(PathBuf, File)> {
+    for n in 1..=1000u32 {
+        let name =
+            if n == 1 { format!("migration-backup-{stamp}.zip") } else { format!("migration-backup-{stamp}-{n}.zip") };
+        let path = dir.join(name);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(MigrateError::Io(path, e)),
+        }
+    }
+    let path = dir.join(format!("migration-backup-{stamp}.zip"));
+    Err(MigrateError::Io(path, std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free backup name")))
+}
+
+/// The current files of the items that get replaced, into `file` (at `path`), on the disk before anything is
+/// replaced.
+fn write_backup(file: File, path: &Path, items: &[&PlannedItem]) -> Result<()> {
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut seen = std::collections::HashSet::new();
@@ -530,8 +606,8 @@ fn write_backup(path: &Path, items: &[&PlannedItem]) -> Result<()> {
             zip.write_all(&bytes).map_err(MigrateError::io(path))?;
         }
     }
-    zip.finish().map_err(|e| MigrateError::Zip(e.to_string()))?;
-    Ok(())
+    let file = zip.finish().map_err(|e| MigrateError::Zip(e.to_string()))?;
+    file.sync_all().map_err(MigrateError::io(path))
 }
 
 /// The full path as a name inside the backup (drive letter and separators made safe).
@@ -611,12 +687,21 @@ mod tests {
         let s = apply_import(&pc2, &plan, Policy::Overwrite, true, None, &mut |_, _, _| {}).unwrap();
         assert!(fs::read_to_string(&list).unwrap().contains("123"));
         let backup = s.backup.expect("backup written");
-        let mut zip = zip::ZipArchive::new(File::open(backup).unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(&backup).unwrap()).unwrap();
         let mut found = false;
-        for i in 0..zip.len() {
-            found |= zip.by_index(i).unwrap().name().ends_with("Modlists/Main.json");
+        for i in 0..archive.len() {
+            found |= archive.by_index(i).unwrap().name().ends_with("Modlists/Main.json");
         }
         assert!(found, "the replaced list is in the backup");
+
+        // A second import in the same second writes a second backup next to the first.
+        fs::write(&list, r#"{"Modlist":["998"]}"#).unwrap();
+        let plan = plan_import(&pc2, ImportSource::Archive(zip)).unwrap();
+        let again = apply_import(&pc2, &plan, Policy::Overwrite, true, None, &mut |_, _, _| {}).unwrap();
+        let second = again.backup.expect("second backup written");
+        assert_ne!(second, backup);
+        assert_eq!(zip::ZipArchive::new(File::open(&backup).unwrap()).unwrap().len(), archive.len());
+        assert!(zip::ZipArchive::new(File::open(second).unwrap()).is_ok());
     }
 
     #[test]
@@ -647,10 +732,107 @@ mod tests {
     #[test]
     fn unsafe_names_are_refused() {
         assert!(safe("profiles/Live/Modlists/a.json").is_ok());
-        assert!(safe("../evil").is_err());
-        assert!(safe("/abs").is_err());
-        assert!(safe("profiles\\..\\x").is_err());
-        assert!(safe("").is_err());
+        assert!(safe("profiles/Enhanced/ClientProfiles/Console/Saved/my.save.db").is_ok());
+        for bad in [
+            "../evil",
+            "/abs",
+            "profiles\\..\\x",
+            "",
+            "a//b",
+            "a/./b",
+            // A drive in the middle: `Path::join` on Windows would replace the save folder with it.
+            "profiles/Enhanced/ClientProfiles/C:/Windows/x.dll",
+            "profiles/Enhanced/ClientProfiles/Main/C:evil",
+            // An NTFS stream.
+            "profiles/Enhanced/ClientProfiles/Main/game.db:hidden",
+            "profiles/Enhanced/ClientProfiles/Main/sub\\x",
+            // Devices, with or without an extension or trailing space.
+            "profiles/Enhanced/ClientProfiles/CON/x",
+            "profiles/Enhanced/Modlists/aux.json",
+            "profiles/Enhanced/Modlists/Lpt1 .json",
+            "profiles/Enhanced/ClientProfiles/Main/com\u{b9}.txt",
+            // Windows drops trailing dots and spaces.
+            "profiles/Enhanced/ClientProfiles/Main./x",
+            "profiles/Enhanced/ClientProfiles/Main /x",
+            "profiles/Enhanced/ClientProfiles/Main/a\0b",
+        ] {
+            assert!(safe(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn files_stay_below_their_item_folder() {
+        let root = Path::new("data").join("Enhanced").join("ClientProfiles");
+        assert!(check_inside(&root, &root.join("Main").join("game.db")).is_ok());
+        assert!(check_inside(&root, &root).is_err());
+        assert!(check_inside(&root, &root.join("Main").join("..").join("..").join("x")).is_err());
+        assert!(check_inside(&root, Path::new("elsewhere/x")).is_err());
+        // `join` with a rooted path replaces the folder.
+        let rooted = Path::new("/etc/passwd");
+        assert!(check_inside(&root, &root.join(rooted)).is_err());
+        assert!(check_inside(&root, &root.join("Main").join("game.db:hidden")).is_err());
+    }
+
+    #[test]
+    fn crafted_archive_entries_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let pc1 = sample(dir.path());
+        let good = dir.path().join("good.zip");
+        export(&pc1, &ExportOptions::default(), &good, &mut |_, _, _| {}).unwrap();
+        let mut manifest = String::new();
+        zip::ZipArchive::new(File::open(&good).unwrap())
+            .unwrap()
+            .by_name(MANIFEST)
+            .unwrap()
+            .read_to_string(&mut manifest)
+            .unwrap();
+        let pc2 = other_pc(dir.path());
+        let crafted = [
+            "profiles/Enhanced/ClientProfiles/C:/Windows/evil.dll",
+            "profiles/Enhanced/ClientProfiles/Main/C:evil.dll",
+            "profiles/Enhanced/ClientProfiles/Main/game.db:hidden",
+            "profiles/Enhanced/ClientProfiles/Main/..\\..\\..\\evil.dll",
+            "profiles/Enhanced/ServerProfiles/NUL/profile.json",
+            "profiles/Enhanced/Modlists/C:evil.json",
+            "profiles/Enhanced/ClientProfiles/Main./profile.json",
+        ];
+        for (i, name) in crafted.into_iter().enumerate() {
+            let path = dir.path().join(format!("crafted-{i}.zip"));
+            let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(MANIFEST, options).unwrap();
+            zip.write_all(manifest.as_bytes()).unwrap();
+            zip.start_file(name, options).unwrap();
+            zip.write_all(b"evil").unwrap();
+            zip.finish().unwrap();
+            let result = plan_import(&pc2, ImportSource::Archive(path));
+            assert!(matches!(result, Err(MigrateError::UnsafePath(_))), "{name}: {result:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_files_with_unsafe_names_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let pc1 = sample(dir.path());
+        let bad = pc1.edition_folder(GameEdition::Enhanced).join("ClientProfiles").join("C:");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("profile.json"), "{}").unwrap();
+        let pc2 = other_pc(dir.path());
+        let plan = plan_import(&pc2, ImportSource::Folder(pc1.default_profiles.clone())).unwrap();
+        assert!(plan.items.iter().any(|i| matches!(&i.kind, ItemKind::ClientProfile(_, n) if n == "Main")));
+        assert!(!plan.items.iter().any(|i| i.kind.name() == Some("C:")));
+    }
+
+    #[test]
+    fn backups_never_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("migration-backup-7.zip"), "older backup").unwrap();
+        let (second, _) = create_backup_file(dir.path(), 7).unwrap();
+        assert_eq!(second, dir.path().join("migration-backup-7-2.zip"));
+        let (third, _) = create_backup_file(dir.path(), 7).unwrap();
+        assert_eq!(third, dir.path().join("migration-backup-7-3.zip"));
+        assert_eq!(fs::read_to_string(dir.path().join("migration-backup-7.zip")).unwrap(), "older backup");
     }
 
     #[test]

@@ -7,7 +7,7 @@
 use crate::app_info::DEFAULT_BRANCH;
 use crate::backend::{AppRequest, BackendSettings, JobContext, WorkshopItem};
 use crate::cm::{CmError, SteamCm};
-use crate::depot_config::UgcStatus;
+use crate::depot_config::{CONFIG_DIR, DEPOT_CONFIG, DepotConfigStore, UgcStatus};
 use crate::downloader::{ContentDownloader, ItemOutcome};
 use crate::instances::{InstanceError, InstanceFs, InstancePaths, ServerInstances};
 use crate::layout::WorkshopLayout;
@@ -396,8 +396,11 @@ impl Steam {
         let guard = self.gate.enter(SteamStatus::UpdatingServers)?;
         info!("Updating all server instances...");
         // A failed download of instance 0 must not be copied over the working other instances.
-        if !self.update_server(0, guard.token()).await {
-            return Ok(false);
+        match self.update_server(0, guard.token()).await {
+            ServerUpdate::Failed => return Ok(false),
+            // Instance 0 kept its old build id: copies with that id would still look current.
+            ServerUpdate::ChangedWithUnknownBuild => self.instances.invalidate_instance_copies(count),
+            ServerUpdate::Done => {}
         }
         for instance in 1..count {
             // Copying the whole server (many GB) on every start made restarts take minutes: only an outdated or
@@ -410,14 +413,17 @@ impl Steam {
         Ok(true)
     }
 
-    /// Downloads the server into an instance (`Steam.UpdateServer`); `true` when the download finished.
-    async fn update_server(&self, instance: usize, cancel: &CancellationToken) -> bool {
+    /// Downloads the server into an instance (`Steam.UpdateServer`).
+    async fn update_server(&self, instance: usize, cancel: &CancellationToken) -> ServerUpdate {
         info!("Updating server instance {instance}.");
         let dir = self.instances.paths().instance(instance);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             error!("Failed to update server: {e}");
-            return false;
+            return ServerUpdate::Failed;
         }
+        // The depots installed before, to tell whether a download without a known build changed anything (both
+        // backends record them in the install folder).
+        let manifests_before = DepotConfigStore::load(dir.join(CONFIG_DIR).join(DEPOT_CONFIG)).installed_manifest_ids;
         // The build before the download, for a backend that does not report the build it installed
         // (DepotDownloader): a lookup afterwards could name a newer build than the downloaded files.
         let build_before = self.lookup_build_id().await;
@@ -436,15 +442,20 @@ impl Steam {
                 if build == 0 {
                     // 0 means the build is unknown: keep the installed build id instead of overwriting it with 0.
                     warn!("Could not read the server build from Steam, build id of instance {instance} not updated");
+                    let unchanged = !install.depots.is_empty()
+                        && install.depots.iter().all(|(depot, manifest)| manifests_before.get(depot) == Some(manifest));
+                    if !unchanged {
+                        return ServerUpdate::ChangedWithUnknownBuild;
+                    }
                 } else if let Err(e) = self.instances.set_instance_build_id(instance, u64::from(build)) {
                     error!("Failed to update server: {e}");
-                    return false;
+                    return ServerUpdate::Failed;
                 }
-                true
+                ServerUpdate::Done
             }
             Err(e) => {
                 error!("Failed to update server: {e}");
-                false
+                ServerUpdate::Failed
             }
         }
     }
@@ -453,6 +464,18 @@ impl Steam {
     pub fn mod_status(&self, published_file_id: u64, current_manifest: u64) -> UgcStatus {
         self.layout.load_store().ugc_status(published_file_id, current_manifest)
     }
+}
+
+/// What [`Steam::update_server`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerUpdate {
+    /// The download failed or was cancelled.
+    Failed,
+    /// The download finished; the build id file names the installed build (or nothing changed).
+    Done,
+    /// The download finished and changed the installed depots, but Steam named no build: the build id file still
+    /// names the build before.
+    ChangedWithUnknownBuild,
 }
 
 #[cfg(test)]
@@ -633,6 +656,32 @@ mod tests {
         s.cm.apps.lock().unwrap().insert(443_030, Ok(server_info()));
         assert!(s.steam.update_server_instances(1).await.unwrap());
         assert_eq!(s.steam.instance_build_id(0), 20_512_345);
+    }
+
+    #[tokio::test]
+    async fn unknown_build_after_a_change_makes_the_copies_again() {
+        // The backend reports no build and Steam knows none either; the download installs manifest 1.
+        let s = setup(FakeBackend::default(), Vec::new());
+        let paths = s.steam.instances().paths().clone();
+        install(&paths, 0, Some(100));
+        install(&paths, 1, Some(100));
+        let set_installed = |manifest: u64| {
+            let mut store = DepotConfigStore::load(paths.instance(0).join(CONFIG_DIR).join(DEPOT_CONFIG));
+            store.installed_manifest_ids.insert(443_031, manifest);
+            store.save().unwrap();
+        };
+        set_installed(0);
+        std::fs::write(paths.instance(0).join("new.txt"), b"new").unwrap();
+        assert!(s.steam.update_server_instances(2).await.unwrap());
+        assert_eq!(s.steam.instance_build_id(0), 100, "the build stays unknown");
+        assert!(paths.instance(1).join("new.txt").is_file(), "the changed instance 0 is copied again");
+        assert!(s.steam.is_instance_copy_current(1));
+
+        // Nothing changed: the copies stay.
+        set_installed(1);
+        std::fs::write(paths.instance(0).join("newer.txt"), b"newer").unwrap();
+        assert!(s.steam.update_server_instances(2).await.unwrap());
+        assert!(!paths.instance(1).join("newer.txt").exists(), "an unchanged instance 0 is not copied again");
     }
 
     #[tokio::test]

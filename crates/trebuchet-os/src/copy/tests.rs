@@ -423,6 +423,23 @@ fn a_linked_destination_is_never_written_through() {
 }
 
 #[test]
+fn a_linked_destination_folder_itself_is_refused() {
+    let _serial = SERIAL.blocking_lock();
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("Game.ini"), "new").unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let target = root.path().join("target");
+    crate::links::make_directory_link(&target, &elsewhere).unwrap();
+    let result = copy_directory_blocking(&source, &target, &CancellationToken::new(), CopyOptions::default());
+    assert!(matches!(result, Err(CopyError::LinkedDestination(ref p)) if p.ends_with("target")), "{result:?}");
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    crate::links::remove_link(&target).unwrap();
+}
+
+#[test]
 fn two_thousand_small_files_are_copied() {
     let _serial = SERIAL.blocking_lock();
     let root = tempfile::tempdir().unwrap();

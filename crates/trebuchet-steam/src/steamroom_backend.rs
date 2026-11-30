@@ -248,9 +248,11 @@ impl SteamroomBackend {
     async fn app(&self, request: &AppRequest, ctx: &JobContext) -> Result<AppInstall, BackendError> {
         let plan = plan_app_download(self.session.as_ref(), request, &DepotFilter::windows()).await?;
         let dir = &request.install_dir;
-        std::fs::create_dir_all(dir)?;
         let store_path = dir.join(CONFIG_DIR).join(DEPOT_CONFIG);
-        let mut store = DepotConfigStore::load(&store_path);
+        let mut store = {
+            let (dir, store_path) = (dir.clone(), store_path.clone());
+            blocking(move || std::fs::create_dir_all(&dir).map(|()| DepotConfigStore::load(store_path))).await?
+        };
 
         let servers = self.cdn_servers().await?;
         let cdn = CdnClient::new().map_err(failed)?;
@@ -261,7 +263,13 @@ impl SteamroomBackend {
             }
             let installed =
                 store.installed_manifest_ids.get(&depot.depot_id).copied().filter(|&m| m != INVALID_MANIFEST_ID);
-            let old = installed.and_then(|m| load_cached_manifest(dir, depot.depot_id, m, &depot.key));
+            let old = match installed {
+                Some(manifest_id) => {
+                    let (dir, depot_id, key) = (dir.clone(), depot.depot_id, depot.key.clone());
+                    blocking(move || Ok(load_cached_manifest(&dir, depot_id, manifest_id, &key))).await?
+                }
+                None => None,
+            };
             let fetched = match (&old, installed == Some(depot.manifest_id)) {
                 (Some(old), true) => {
                     info!("Already have manifest {} for depot {}.", depot.manifest_id, depot.depot_id);
@@ -269,15 +277,17 @@ impl SteamroomBackend {
                 }
                 _ => self.fetch_manifest(&cdn, &servers, depot, true).await?,
             };
-            if !request.validate && installed == Some(depot.manifest_id) && files_present(dir, &fetched.manifest.files)
-            {
-                debug!("depot {} is up to date", depot.depot_id);
-                // Installed by DepotDownloader: keep the manifest for the next update.
-                if let Some(bytes) = &fetched.bytes {
-                    let _ = store_cached_manifest(dir, depot.depot_id, depot.manifest_id, bytes);
+            let fetched = if !request.validate && installed == Some(depot.manifest_id) {
+                match keep_if_present(dir.clone(), depot, fetched).await? {
+                    Ok(()) => {
+                        debug!("depot {} is up to date", depot.depot_id);
+                        continue;
+                    }
+                    Err(fetched) => fetched,
                 }
-                continue;
-            }
+            } else {
+                fetched
+            };
             let old = old.filter(|_| installed != Some(depot.manifest_id));
             work.push((depot, fetched, old));
         }
@@ -318,6 +328,34 @@ fn save(store: &DepotConfigStore) {
     if let Err(e) = store.save() {
         warn!("cannot save {}: {e}", store.path().display());
     }
+}
+
+/// Runs blocking file work (a stat per file of a server, reading and parsing a saved manifest) on the blocking
+/// thread pool of the runtime.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, BackendError> {
+    Ok(tokio::task::spawn_blocking(work).await.map_err(failed)??)
+}
+
+/// An installed depot with every file of `fetched` present needs no download: `Ok` after keeping the manifest for the
+/// next update (one installed by DepotDownloader has none yet); otherwise the manifest comes back for the download.
+async fn keep_if_present(
+    dir: PathBuf,
+    depot: &DepotPlan,
+    fetched: FetchedManifest,
+) -> Result<Result<(), FetchedManifest>, BackendError> {
+    let (depot_id, manifest_id) = (depot.depot_id, depot.manifest_id);
+    blocking(move || {
+        if !files_present(&dir, &fetched.manifest.files) {
+            return Ok(Err(fetched));
+        }
+        if let Some(bytes) = &fetched.bytes {
+            let _ = store_cached_manifest(&dir, depot_id, manifest_id, bytes);
+        }
+        Ok(Ok(()))
+    })
+    .await
 }
 
 struct FetchedManifest {
@@ -661,6 +699,29 @@ mod tests {
         assert!(manifest_cache_path(dir.path(), 228_989, 7).exists());
         // Not a manifest: unusable, the depot is downloaded again.
         assert!(load_cached_manifest(dir.path(), 443_031, 2, &DepotKey([0; 32])).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_installed_depot_is_checked_on_the_blocking_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ConanSandbox")).unwrap();
+        std::fs::write(dir.path().join("ConanSandbox/Server.exe"), b"12345").unwrap();
+        let depot = DepotPlan {
+            depot_id: 443_031,
+            manifest_id: 9,
+            key: DepotKey([0; 32]),
+            containing_app: 443_030,
+            branch: None,
+        };
+        let fetched = |size| FetchedManifest {
+            manifest: DepotManifest::new(vec![ManifestFile::new("ConanSandbox\\Server.exe".into(), size)]),
+            bytes: Some(b"manifest".to_vec()),
+            auth_token: None,
+        };
+        assert!(keep_if_present(dir.path().to_path_buf(), &depot, fetched(5)).await.unwrap().is_ok());
+        assert!(manifest_cache_path(dir.path(), 443_031, 9).is_file(), "the manifest is kept for the next update");
+        let back = keep_if_present(dir.path().to_path_buf(), &depot, fetched(6)).await.unwrap().unwrap_err();
+        assert_eq!(back.manifest.files.len(), 1, "the manifest comes back for the download");
     }
 
     #[test]

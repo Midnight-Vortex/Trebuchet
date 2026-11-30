@@ -201,14 +201,20 @@ impl ServerInstances {
         if !source.is_dir() {
             return Err(InstanceError::Instance0Missing(source));
         }
-        self.fs.remove_link(&self.paths.saved(0))?;
-        self.fs.remove_link(&self.paths.saved(instance))?;
-        match std::fs::remove_dir_all(&target) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        std::fs::create_dir_all(&target)?;
+        // Deleting a whole server (many thousand files) blocks: not on a runtime thread.
+        let (fs, saved0, saved) = (self.fs.clone(), self.paths.saved(0), self.paths.saved(instance));
+        let folder = target.clone();
+        blocking(move || {
+            fs.remove_link(&saved0)?;
+            fs.remove_link(&saved)?;
+            match std::fs::remove_dir_all(&folder) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            std::fs::create_dir_all(&folder)
+        })
+        .await?;
 
         if cancel.is_cancelled() {
             return Err(InstanceError::Cancelled);
@@ -224,6 +230,11 @@ impl ServerInstances {
         std::fs::remove_file(&marker)?;
         Ok(())
     }
+}
+
+/// Runs blocking file work on the blocking thread pool of the runtime.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| Err(io::Error::other(e)))
 }
 
 /// `DateTime.UtcNow.ToString("O")`: `2026-11-30T14:05:09.1234567Z`.
@@ -261,6 +272,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeFs {
         pub removed_links: Mutex<Vec<PathBuf>>,
+        /// Threads the links were removed on.
+        pub remove_threads: Mutex<Vec<std::thread::ThreadId>>,
         pub copies: Mutex<Vec<(PathBuf, PathBuf)>>,
         pub fail_copy: std::sync::atomic::AtomicBool,
     }
@@ -283,6 +296,7 @@ pub(crate) mod tests {
     impl InstanceFs for FakeFs {
         fn remove_link(&self, path: &Path) -> io::Result<()> {
             self.removed_links.lock().unwrap().push(path.to_path_buf());
+            self.remove_threads.lock().unwrap().push(std::thread::current().id());
             if path.is_dir() {
                 fs::remove_dir_all(path)?;
             }
@@ -398,6 +412,19 @@ pub(crate) mod tests {
 
         cancel.cancel();
         assert!(matches!(instances.update_from_instance0(2, &cancel).await, Err(InstanceError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn deleting_an_instance_does_not_block_the_runtime() {
+        let (_dir, fs_layer, instances) = setup();
+        install(instances.paths(), 0, Some(100));
+        install(instances.paths(), 1, Some(50));
+        instances.update_from_instance0(1, &CancellationToken::new()).await.unwrap();
+        // The test runtime runs on this thread only.
+        let here = std::thread::current().id();
+        let threads = fs_layer.remove_threads.lock().unwrap();
+        assert_eq!(threads.len(), 2);
+        assert!(threads.iter().all(|thread| *thread != here), "links and the old instance go on the blocking pool");
     }
 
     #[test]

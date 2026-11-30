@@ -257,10 +257,20 @@ pub fn resolve_reparse_points_in_path(path: &Path, max_hops: usize) -> io::Resul
 /// `SavedDirectorySwitch.ReplaceWithLink`: turns the real folder `saved_directory` into a link to `link_target`.
 ///
 /// The folder is first renamed to a unique sibling `<name>.trebuchet-backup-<guid>` (same volume). If the link cannot
-/// be made, the half-made link (or the empty folder) is removed and the backup is renamed back, then the error is
-/// returned. After a successful switch the backup is deleted; if that fails, its path is returned so the caller can
-/// tell the user where the old data still is.
+/// be made, the half-made link (or the empty folder) is removed as far as possible and the backup is always renamed
+/// back, then the error is returned; if even that rename fails, the error names the backup. After a successful switch
+/// the backup is deleted; if that fails, its path is returned so the caller can tell the user where the old data
+/// still is.
 pub fn replace_with_link(saved_directory: &Path, link_target: &Path) -> io::Result<Option<PathBuf>> {
+    replace_with_link_using(saved_directory, link_target, make_directory_link, remove_half_made_link)
+}
+
+fn replace_with_link_using(
+    saved_directory: &Path,
+    link_target: &Path,
+    make_link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    clean_up: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<Option<PathBuf>> {
     let source = full_path(saved_directory)?;
     if is_link(&source)? {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected an ordinary Saved directory."));
@@ -270,18 +280,34 @@ pub fn replace_with_link(saved_directory: &Path, link_target: &Path) -> io::Resu
     backup.push(uuid::Uuid::new_v4().simple().to_string());
     let backup = PathBuf::from(backup);
     fs::rename(&source, &backup)?;
-    if let Err(error) = make_directory_link(&source, link_target) {
-        if is_link(&source)? {
-            remove_link(&source)?;
-        } else if dir_exists(&source) && fs::read_dir(&source)?.next().is_none() {
-            fs::remove_dir(&source)?;
+    if let Err(error) = make_link(&source, link_target) {
+        // Best effort: whatever is left at `source`, the original folder must go back.
+        let _ = clean_up(&source);
+        if let Err(restore) = fs::rename(&backup, &source) {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{error}; the original folder could not be put back ({restore}) and is now at {}",
+                    backup.display()
+                ),
+            ));
         }
-        fs::rename(&backup, &source)?;
         return Err(error);
     }
     match fs::remove_dir_all(&backup) {
         Ok(()) => Ok(None),
         Err(_) => Ok(Some(backup)),
+    }
+}
+
+/// Removes what a failed [`make_directory_link`] left at `path`: a link, or an empty folder.
+fn remove_half_made_link(path: &Path) -> io::Result<()> {
+    if is_link(path)? {
+        remove_link(path)
+    } else if dir_exists(path) && fs::read_dir(path)?.next().is_none() {
+        fs::remove_dir(path)
+    } else {
+        Ok(())
     }
 }
 
@@ -592,6 +618,40 @@ mod tests {
         assert_eq!(fs::read_to_string(saved.join("game.db")).unwrap(), "original save");
         assert!(saved.join("Logs").is_dir());
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1, "no backup left behind");
+    }
+
+    #[test]
+    fn replace_with_link_puts_the_original_back_even_when_the_clean_up_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = root.path().join("Saved");
+        fs::create_dir_all(&saved).unwrap();
+        fs::write(saved.join("game.db"), "original save").unwrap();
+        // The failed link leaves a file in the way: the original cannot go back.
+        let make_link = |source: &Path, _: &Path| {
+            fs::write(source, "half made")?;
+            Err(io::Error::other("link failed"))
+        };
+        let error = replace_with_link_using(&saved, root.path(), make_link, remove_half_made_link).unwrap_err();
+        let backup = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains(BACKUP_INFIX))
+            .expect("the original is kept as the backup");
+        assert!(error.to_string().contains(&*backup.to_string_lossy()), "{error}");
+        assert_eq!(fs::read_to_string(backup.join("game.db")).unwrap(), "original save");
+
+        // A clean-up that fails part way still renames the original back.
+        let other = root.path().join("Other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("game.db"), "other save").unwrap();
+        let error = replace_with_link_using(
+            &other,
+            root.path(),
+            |_, _| Err(io::Error::other("link failed")),
+            |_| Err(io::Error::other("clean-up failed")),
+        );
+        assert_eq!(error.unwrap_err().to_string(), "link failed");
+        assert_eq!(fs::read_to_string(other.join("game.db")).unwrap(), "other save");
     }
 
     #[test]

@@ -69,25 +69,26 @@ impl DepotDownloaderBackend {
             .map_err(|e| BackendError::unavailable(KIND, format!("cannot start {}: {e}", exe.display())))?;
 
         ctx.report(ProgressEvent::Started { label: label.to_string(), total_bytes: 0 });
-        let mut stdout = BufReader::new(child.stdout.take().expect("piped")).lines();
-        let mut stderr = BufReader::new(child.stderr.take().expect("piped")).lines();
+        // Raw lines: a file name or message that is not UTF-8 (the console code page) must not end the download.
+        let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
+        let mut stderr = BufReader::new(child.stderr.take().expect("piped"));
+        let (mut out_line, mut err_line) = (Vec::new(), Vec::new());
         let mut output = Output::default();
         let (mut out_open, mut err_open) = (true, true);
 
+        // `read_until` keeps what it read in the buffer when the other branch wins, so no byte is lost.
         while out_open || err_open {
             tokio::select! {
                 _ = ctx.cancel.cancelled() => {
                     let _ = child.kill().await;
                     return Err(BackendError::Cancelled);
                 }
-                line = stdout.next_line(), if out_open => match line? {
-                    Some(line) => output.take_line(line, ctx),
-                    None => out_open = false,
-                },
-                line = stderr.next_line(), if err_open => match line? {
-                    Some(line) => output.take_line(line, ctx),
-                    None => err_open = false,
-                },
+                read = stdout.read_until(b'\n', &mut out_line), if out_open => {
+                    out_open = output.take_raw_line(read?, &mut out_line, ctx);
+                }
+                read = stderr.read_until(b'\n', &mut err_line), if err_open => {
+                    err_open = output.take_raw_line(read?, &mut err_line, ctx);
+                }
             }
         }
         let status = tokio::select! {
@@ -117,6 +118,15 @@ struct Output {
 }
 
 impl Output {
+    /// A line read with `read_until` (`read` bytes in this call); decoded lossily. `false` at the end of the stream.
+    fn take_raw_line(&mut self, read: usize, line: &mut Vec<u8>, ctx: &JobContext) -> bool {
+        if !line.is_empty() {
+            self.take_line(String::from_utf8_lossy(line).into_owned(), ctx);
+            line.clear();
+        }
+        read != 0
+    }
+
     fn take_line(&mut self, line: String, ctx: &JobContext) {
         let trimmed = line.trim();
         if let Some(pct) = parse_percent(trimmed) {
@@ -221,6 +231,25 @@ mod tests {
             Some(7_019_387_367_226_640_880)
         );
         assert_eq!(parse_manifest("Manifest for depot 1 is missing"), None);
+    }
+
+    /// A line that is not UTF-8 is decoded lossily; the lines after it still count.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_that_is_not_utf8_does_not_end_the_download() {
+        let backend = DepotDownloaderBackend::new(Some(PathBuf::from("/bin/sh")));
+        let script =
+            r"printf ' 50.00%% Mods\\\377\376.pak\nManifest 42 (date)\n'; printf 'caf\351\n' >&2; printf 'last'";
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut ctx = JobContext::new(tokio_util::sync::CancellationToken::new());
+        let sink = events.clone();
+        ctx.progress = Some(std::sync::Arc::new(move |event| sink.lock().unwrap().push(event)));
+        let output = backend.run(vec!["-c".into(), script.into()], &ctx, "test").await.unwrap();
+        assert_eq!(output.manifests, vec![42]);
+        assert!(output.tail.iter().any(|line| line == "last"), "a last line without newline: {:?}", output.tail);
+        assert!(output.tail.iter().any(|line| line == "caf\u{fffd}"), "{:?}", output.tail);
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|e| matches!(e, ProgressEvent::Percent(p) if (*p - 50.0).abs() < 0.01)));
     }
 
     #[test]
