@@ -19,6 +19,7 @@ twilight = [
 
 [dependencies]
 trebuchet-core.workspace = true
+trebuchet-os.workspace = true
 async-trait.workspace = true
 regex.workspace = true
 serde.workspace = true

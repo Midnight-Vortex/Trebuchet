@@ -5091,6 +5091,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "trebuchet-core",
+ "trebuchet-os",
  "twilight-cache-inmemory",
  "twilight-gateway",
  "twilight-http",

@@ -109,7 +109,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Mod-Update-Log | 🟡 | `trebuchet-discord` (`mod_updates`) | Regeln und Speicher mit Tests. Fehlt: Quelle der Mod-Versionen (Launcher, `BotModUpdates`) |
 | Bot-Identität (Name/Bild, sicherer Abruf) | ✅ | `trebuchet-discord` (`identity`) | Bild als Data-URI für twilight |
 | Webhook-Regeln | ✅ | `trebuchet-discord` (`webhook`) | Nur discord.com-Webhooks, Prüfungen portiert |
-| Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | 🟡 | `trebuchet-discord` (`secrets`, `token`), `trebuchet-os` (DPAPI, Mutex) | Logik hinter `SecretStore`/`BotTokenLocks`, Token-Fingerabdruck und Schwärzung; `TREBUCHET_DISCORD_TOKEN`. Fehlt: Adapter auf DPAPI und den systemweiten Mutex aus `trebuchet-os` |
+| Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | 🟡 | `trebuchet-discord` (`secrets`, `token`), `trebuchet-os` (DPAPI, Mutex) | Logik hinter `SecretStore`/`BotTokenLocks`, Token-Fingerabdruck und Schwärzung; `TREBUCHET_DISCORD_TOKEN`. Adapter `DpapiSecretStore` und `OsTokenLocks` auf `trebuchet-os` |
 | Einstellungen (`discord-bot.<edition>.json`, strenges Laden) | ✅ | `trebuchet-discord` (`config`) | Strenges Laden, atomares Speichern, LimitsVersion-Upgrade, IDs als Zahl oder Text. Abweichung: Nicht-ASCII wird beim Schreiben nicht wie .NET maskiert (Lesen kompatibel) |
 | Bot-Panel | ⬜ | | GUI-Phase |
 | `boulder bot` (headless, Backoff, Exit-Codes) | 🟡 | `trebuchet-discord` (`host`) | Host-Schleife mit Exit-Codes und Tests. Fehlt: Befehl in Boulder, Anbindung an den Launcher |
