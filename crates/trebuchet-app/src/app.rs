@@ -408,32 +408,6 @@ impl AppState {
     }
 }
 
-/// `OnBoardingCheckForUpdate` at the start (Windows only, as in the original): a newer release of the Rust version is
-/// offered with its notes; accepted, the setup is downloaded with progress, started, and Trebuchet closes.
-fn check_for_update(state: &AppState) {
-    use trebuchet_support::update::{
-        AppVersion, GithubUpdater, ReqwestTransport, check_for_update_on_start, download_and_start_installer,
-    };
-    let l = state.lang;
-    state.spawn(move |dialogs, events| async move {
-        let updater = GithubUpdater::rust_channel(ReqwestTransport::new());
-        let current = AppVersion::from_package_version(env!("CARGO_PKG_VERSION"));
-        let Some(update) = check_for_update_on_start(&updater, current).await else { return };
-        let title = l.tf("OnBoardingUpdate", &[&update.version]);
-        if !dialogs.update(title.clone(), "", update.body.clone()).await {
-            return;
-        }
-        let progress = dialogs.progress(title, "", None);
-        let report = progress.reporter();
-        let size = update.size.max(1) as f64;
-        let mut on_bytes = move |bytes: u64| report(bytes as f64 / size);
-        if download_and_start_installer(&updater, &update, &std::env::temp_dir(), &mut on_bytes).await {
-            let _ = events.send(AppEvent::Quit);
-        }
-        progress.close();
-    });
-}
-
 /// What `ServerProfilePanel` does when it is made: the example save once (`CreateExampleProfileOnce`), then the
 /// untouched default texts of the settings and of every save in the UI language and the required log filters
 /// (`UpdateStoredDefaults`).
@@ -575,7 +549,6 @@ impl AppState {
         if state.catapult {
             tracing::info!("--catapult: every server instance that is not running starts at the first tick");
         }
-        let startup_ok = startup.is_ok();
         if let Err(message) = startup {
             tracing::error!("{message}");
             state.spawn(move |dialogs, events| async move {
@@ -583,15 +556,7 @@ impl AppState {
                 let _ = events.send(AppEvent::Quit);
             });
         } else if state.store.is_persistent() {
-            check_for_update(&state);
-        }
-        if startup_ok && state.store.is_persistent() && state.store.ui.ui_culture.is_empty() {
-            // First start: the language, as `SettingsPanel.StartPanel` asks it.
-            state.spawn(move |dialogs, events| async move {
-                if let Some(lang) = dialogs.language(lang).await {
-                    let _ = events.send(AppEvent::Language(lang));
-                }
-            });
+            crate::operations::start_actions(&state);
         }
         state
     }

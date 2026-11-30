@@ -7,7 +7,7 @@
 
 use crate::app::{AppEvent, AppState};
 use crate::dialogs::Dialogs;
-use crate::i18n::Lang;
+use crate::i18n::{Lang, LangExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,6 +64,190 @@ impl Context {
     fn restart(&self, elevated: bool) {
         let _ = self.events.send(AppEvent::Restart { elevated });
     }
+}
+
+/// `TrebuchetApp.StartActions`: what the original asks once the window is up, in its order: the language at the very
+/// first start (`SettingsPanel.StartPanel`), a newer version (`OnBoardingCheckForUpdate`), an old installation to
+/// upgrade (`OnBoardingCheckTrebuchet`), how Trebuchet is used when the edition has no settings yet
+/// (`OnBoardingFirstLaunch`) and the `Saved` link of the game (`RepairBrokenJunctions`). A cancelled step ends
+/// Trebuchet after telling so (`OpenErrorAndExitAsync`).
+pub fn start_actions(s: &AppState) {
+    let mut cx = Context::of(s);
+    let ask_language = s.store.ui.ui_culture.is_empty();
+    let first_launch = !s.store.config_existed;
+    s.spawn(move |dialogs, events| async move {
+        match start_steps(&dialogs, &mut cx, ask_language, first_launch).await {
+            Ok(true) => {}
+            Ok(false) => tracing::info!("the start actions ended for a restart or an update"),
+            Err(Cancelled) => {
+                let l = cx.lang;
+                dialogs.error("Trebuchet", l.t("Die Einrichtung wurde abgebrochen.", "OnBoarding was cancelled")).await;
+                let _ = events.send(AppEvent::Quit);
+            }
+        }
+    });
+}
+
+/// The steps of [`start_actions`]; `Ok(false)`: Trebuchet restarts or updates, stop here.
+async fn start_steps(dialogs: &Dialogs, cx: &mut Context, ask_language: bool, first_launch: bool) -> Flow<bool> {
+    if ask_language {
+        let lang = dialogs.language(cx.lang).await.ok_or(Cancelled)?;
+        tracing::info!(language = lang.code(), "Changing language");
+        cx.lang = lang;
+        let _ = cx.events.send(AppEvent::Language(lang));
+    }
+    if update_on_start(dialogs, cx).await {
+        return Ok(false);
+    }
+    if !upgrade_old_installation(dialogs, cx).await? {
+        return Ok(false);
+    }
+    if first_launch {
+        usage_choice(dialogs, cx).await?;
+    }
+    // `RepairBrokenJunctions`.
+    if is_client_install_valid(&cx.config.client_path, cx.edition) {
+        apply_conan_management(dialogs, cx).await?;
+    }
+    Ok(true)
+}
+
+/// `OnBoardingCheckForUpdate` (Windows only, as in the original): a newer release of the Rust version is offered with
+/// its notes; accepted, the setup is downloaded with progress and started. `true`: Trebuchet closes for it.
+async fn update_on_start(dialogs: &Dialogs, cx: &Context) -> bool {
+    use trebuchet_support::update::{
+        AppVersion, GithubUpdater, ReqwestTransport, check_for_update_on_start, download_and_start_installer,
+    };
+    let l = cx.lang;
+    let updater = GithubUpdater::rust_channel(ReqwestTransport::new());
+    let current = AppVersion::from_package_version(env!("CARGO_PKG_VERSION"));
+    let Some(update) = check_for_update_on_start(&updater, current).await else { return false };
+    let title = l.tf("OnBoardingUpdate", &[&update.version]);
+    if !dialogs.update(title.clone(), "", update.body.clone()).await {
+        return false;
+    }
+    let progress = dialogs.progress(title, "", None);
+    let report = progress.reporter();
+    let size = update.size.max(1) as f64;
+    let mut on_bytes = move |bytes: u64| report(bytes as f64 / size);
+    let started = download_and_start_installer(&updater, &update, &std::env::temp_dir(), &mut on_bytes).await;
+    progress.close();
+    if started {
+        let _ = cx.events.send(AppEvent::Quit);
+    }
+    started
+}
+
+/// `OnBoardingCheckTrebuchet`: an old Trebuchet kept `Live.Config.json` next to the program and its data in its
+/// install folder; it is moved to the places of today, then Trebuchet restarts. `false`: restarting.
+async fn upgrade_old_installation(dialogs: &Dialogs, cx: &Context) -> Flow<bool> {
+    let Some(app_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) else {
+        return Ok(true);
+    };
+    let Some(config) = trebuchet_support::legacy::find_legacy_config(&app_dir) else { return Ok(true) };
+    let l = cx.lang;
+    tracing::info!("Upgrading old trebuchet");
+    let choices = vec![(l.tr("Upgrade").to_string(), l.tr("OnBoardingUpgradeSub").to_string())];
+    dialogs.branch(l.tr("Upgrade"), l.tr("OnBoardingUpgrade"), choices).await.ok_or(Cancelled)?;
+    if !trebuchet_os::files::is_directory_writable(&app_dir, false) {
+        match elevation_request(dialogs, cx, &app_dir).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(Stop::Cancelled) => return Err(Cancelled),
+            Err(Stop::Error(message)) => {
+                dialogs.error(l.tr("Upgrade"), message).await;
+                return Err(Cancelled);
+            }
+        }
+    }
+    let paths = cx.paths();
+    let targets = trebuchet_support::legacy::UpgradeTargets {
+        common_data_dir: paths.data_root(),
+        profile_dir: paths.profile_root(),
+    };
+    let settings = trebuchet_data::files::config_path(&trebuchet_data::files::app_config_dir(), GameEdition::Legacy);
+    let progress = dialogs.progress(l.tr("Upgrade"), l.tr("OnBoardingUpgradeCopy"), None);
+    let mut hooks = UpgradeProgress { report: Box::new(progress.reporter()) };
+    let elevated = trebuchet_os::elevation::is_process_elevated();
+    let result = blocking(move || {
+        trebuchet_support::legacy::upgrade_from_legacy(&config, &app_dir, &settings, &targets, elevated, &mut hooks)
+    })
+    .await;
+    progress.close();
+    if let Err(e) = result {
+        tracing::error!("Upgrade failed: {e}");
+        dialogs.error(l.tr("Upgrade"), e.to_string()).await;
+        return Err(Cancelled);
+    }
+    cx.restart(false);
+    Ok(false)
+}
+
+/// What the upgrade reports to the window.
+struct UpgradeProgress {
+    report: Box<dyn Fn(f64) + Send + Sync>,
+}
+
+impl trebuchet_support::legacy::UpgradeHooks for UpgradeProgress {
+    fn progress(&mut self, value: f64) {
+        (self.report)(value);
+    }
+
+    fn grant_everyone_access(&mut self, dir: &Path) -> std::io::Result<()> {
+        trebuchet_os::files::set_everyone_access(dir)
+    }
+
+    fn file_locked(&mut self, path: &Path) -> bool {
+        tracing::warn!("{} is used by another program, waiting", path.display());
+        true
+    }
+}
+
+/// `OnBoardingUsageChoice`: play, run servers or mod; presets the settings and finds the game or sets the server
+/// instances. The servers are downloaded with the first update.
+async fn usage_choice(dialogs: &Dialogs, cx: &mut Context) -> Flow<()> {
+    use trebuchet_data::config::auto_update_status::{CHECK_FOR_UPDATES, NEVER};
+    let l = cx.lang;
+    let choices = vec![
+        (l.tr("OnBoardingUsageChoicePlayer").to_string(), l.tr("OnBoardingUsageChoicePlayerSub").to_string()),
+        (l.tr("OnBoardingUsageChoiceServer").to_string(), l.tr("OnBoardingUsageChoiceServerSub").to_string()),
+        (l.tr("OnBoardingUsageChoiceModder").to_string(), l.tr("OnBoardingUsageChoiceModderSub").to_string()),
+    ];
+    let choice = dialogs
+        .branch(l.tr("OnBoardingUsageChoice"), l.tr("OnBoardingUsageChoiceText"), choices)
+        .await
+        .ok_or(Cancelled)?;
+    tracing::info!(usage_choice = choice, "Making usage choice");
+    match choice {
+        0 => {
+            cx.edit(|c| {
+                c.auto_update_status = NEVER;
+                c.server_instance_count = 0;
+            });
+            find_conan_exiles(dialogs, cx, false).await?;
+        }
+        1 => {
+            cx.edit(|c| {
+                c.auto_update_status = CHECK_FOR_UPDATES;
+                c.server_instance_count = 1;
+            });
+            let count = dialogs
+                .number(l.tr("OnBoardingServerInstanceCount"), l.tr("OnBoardingServerInstanceCountSub"), 1, 6, 1)
+                .await
+                .ok_or(Cancelled)?;
+            tracing::info!(server_instance_count = count, "Changing server instance count");
+            let count = count as i32;
+            cx.edit(move |c| c.server_instance_count = count);
+        }
+        _ => {
+            cx.edit(|c| {
+                c.auto_update_status = NEVER;
+                c.server_instance_count = 1;
+            });
+            find_conan_exiles(dialogs, cx, false).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Opens a folder in the file manager.

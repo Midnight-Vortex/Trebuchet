@@ -48,6 +48,8 @@ pub struct Store {
     dirty: [Option<Instant>; 3],
     /// Problems with the files, shown in the settings.
     pub problems: Vec<String>,
+    /// The settings file of the edition existed at the start (otherwise the first launch asks how Trebuchet is used).
+    pub config_existed: bool,
 }
 
 impl Store {
@@ -64,6 +66,7 @@ impl Store {
         };
 
         let path = config_path(&config_dir, edition);
+        let config_existed = path.is_file();
         let (config, config_target) = match load_file::<Config>(&path) {
             Ok(config) => (config, Some(path)),
             Err(e) => {
@@ -97,6 +100,7 @@ impl Store {
             targets: [config_target, ui_target, backend_target],
             dirty: [None; 3],
             problems,
+            config_existed,
         }
     }
 
@@ -113,6 +117,7 @@ impl Store {
             targets: [None, None, None],
             dirty: [None; 3],
             problems: Vec::new(),
+            config_existed: true,
         }
     }
 
