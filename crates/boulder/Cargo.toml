@@ -10,6 +10,11 @@ repository.workspace = true
 [dependencies]
 trebuchet-core.workspace = true
 trebuchet-steam.workspace = true
+trebuchet-data.workspace = true
+trebuchet-i18n.workspace = true
+trebuchet-launcher.workspace = true
+trebuchet-os.workspace = true
+trebuchet-support.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true

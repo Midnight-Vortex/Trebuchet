@@ -1,13 +1,18 @@
-//! `boulder`: the command line of Trebuchet.
-//!
-//! The C# Boulder has `lamb client|server`, `kill` and `bot` (see docs/rust-port/FEATURE-PARITY.md).
-//! This first version holds the commands to try the download backends:
+//! `boulder`: the command line of Trebuchet (port of `Boulder/`).
 //!
 //! ```text
-//! boulder [--live | --enhanced [--ptc]] mods update 880454836 1159180273 [--backend depotdownloader] [--no-fallback]
+//! boulder [--live | --enhanced [--ptc]] [--experiment] lamb client [-m <mod list>] [-s <save>] [-b] [-a <connection>]
+//! boulder lamb server [-m <mod list>] [-s <save>] [-i <instance>]
+//! boulder kill server [<instance>] | kill client
+//! boulder mods update 880454836 1159180273 [--backend depotdownloader] [--no-fallback]
 //! boulder mods status 880454836
 //! boulder server install --dir D:\Server [--app 443030] [--branch public] [--validate]
 //! ```
+//!
+//! It logs to `logs\boulder<date>.log` (7 days) and the console, answers the Ctrl+C helper call (`--send-ctrl-c`)
+//! like Trebuchet, and refuses to work when the folder of the saves is not there.
+
+mod lamb;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -36,18 +41,70 @@ struct Cli {
     /// Directory of the downloaded data (default %ProgramData%\totchinuko\trebuchet).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+    /// Experimental options (`--experiment`).
+    #[arg(long, global = true)]
+    experiment: bool,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start the game or a server instance and exit.
+    #[command(subcommand)]
+    Lamb(LambCommand),
+    /// Kill the game or a server instance.
+    #[command(subcommand)]
+    Kill(KillCommand),
     /// Workshop mods.
     #[command(subcommand)]
     Mods(ModsCommand),
     /// Dedicated server files.
     #[command(subcommand)]
     Server(ServerCommand),
+}
+
+#[derive(Subcommand)]
+enum LambCommand {
+    /// Start a conan exile client process and exit.
+    Client {
+        /// Mod list name as seen in Trebuchet.
+        #[arg(short = 'm', long = "modlist", default_value = "")]
+        modlist: String,
+        /// Client save name as seen in Trebuchet.
+        #[arg(short = 's', long = "save", default_value = "")]
+        save: String,
+        /// Start with BattlEye.
+        #[arg(short = 'b', long = "battle-eye")]
+        battle_eye: bool,
+        /// Try to auto connect to a client connection (trebuchet://clients/<save>/<connection>).
+        #[arg(short = 'a', long = "auto-connect")]
+        auto_connect: Option<String>,
+    },
+    /// Start a conan exile server process and exit.
+    Server {
+        /// Mod list name as seen in Trebuchet.
+        #[arg(short = 'm', long = "modlist", default_value = "")]
+        modlist: String,
+        /// Server save name as seen in Trebuchet.
+        #[arg(short = 's', long = "save", default_value = "")]
+        save: String,
+        /// Instance number of your Trebuchet install.
+        #[arg(short = 'i', long = "instance", default_value_t = 0)]
+        instance: i32,
+    },
+}
+
+#[derive(Subcommand)]
+enum KillCommand {
+    /// Kill the server process of an instance.
+    Server {
+        /// Instance number.
+        #[arg(default_value_t = 0)]
+        instance: i32,
+    },
+    /// Kill the game.
+    Client,
 }
 
 #[derive(Subcommand)]
@@ -115,13 +172,41 @@ impl BackendArgs {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+fn main() -> Result<()> {
+    // `--send-ctrl-c <pid>`: the helper that stops a server with Ctrl+C, as in Trebuchet.
+    if let Some(code) = trebuchet_os::ctrl_c::handle_helper_call() {
+        std::process::exit(code);
+    }
     let cli = Cli::parse();
+    match trebuchet_support::logging::default_log_dir() {
+        Some(dir) => {
+            if let Err(e) = trebuchet_support::logging::init_boulder_logging(&dir) {
+                eprintln!("cannot start the log: {e}");
+            }
+        }
+        None => tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+            .init(),
+    }
+    trebuchet_os::ctrl_c::use_helper(std::env::current_exe().ok());
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let code = runtime.block_on(run(cli))?;
+    std::process::exit(code);
+}
+
+async fn run(cli: Cli) -> Result<i32> {
     let edition = edition(&cli)?;
+    match cli.command {
+        Command::Lamb(LambCommand::Client { modlist, save, battle_eye, auto_connect }) => {
+            return Ok(lamb::lamb_client(edition, cli.experiment, &save, &modlist, battle_eye, auto_connect).await);
+        }
+        Command::Lamb(LambCommand::Server { modlist, save, instance }) => {
+            return Ok(lamb::lamb_server(edition, cli.experiment, &save, &modlist, instance).await);
+        }
+        Command::Kill(KillCommand::Server { instance }) => return Ok(lamb::kill_server(edition, instance).await),
+        Command::Kill(KillCommand::Client) => return Ok(lamb::kill_client(edition).await),
+        _ => {}
+    }
     let data_dir = match &cli.data_dir {
         Some(dir) => dir.clone(),
         None => trebuchet_core::paths::default_data_dir().context("no data directory, use --data-dir")?,
@@ -187,8 +272,9 @@ async fn main() -> Result<()> {
             let (kind, install) = downloader.download_app(&request, &context(cancel, &settings)).await?;
             println!("app {} installed with {kind}: {:?}", request.app_id, install.depots);
         }
+        Command::Lamb(_) | Command::Kill(_) => {}
     }
-    Ok(())
+    Ok(0)
 }
 
 /// Same rules as `Constants.ParseEditionArgs`: `--live` together with `--enhanced` or `--ptc` is refused.

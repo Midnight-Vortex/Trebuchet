@@ -408,7 +408,10 @@ mod tests {
     #[test]
     fn issues_name_their_field_and_never_a_secret() {
         let l = Lang::En;
-        assert_eq!(localize_detail(l, "CooldownSeconds: 0 (1-300)"), format!("{}: 0 (1-300)", l.tr("DiscordBotCooldown")));
+        assert_eq!(
+            localize_detail(l, "CooldownSeconds: 0 (1-300)"),
+            format!("{}: 0 (1-300)", l.tr("DiscordBotCooldown"))
+        );
         assert_eq!(localize_detail(l, "GuildId"), l.tr("DiscordBotGuild"));
         assert_eq!(localize_detail(l, "Something: 3"), "Something: 3");
         let choices = BotConfigIssue { kind: BotConfigIssueKind::InvalidPostponeChoices, detail: "15,abc".into() };

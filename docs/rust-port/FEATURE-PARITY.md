@@ -22,7 +22,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |---|---|---|---|
 | Editionen (App-IDs, Ordner, Dateinamen, Binaries, INI-Ordner, `-xls=ext`) | 🟡 | `trebuchet-core::edition`, `constants` | Fehlt: Namen der UI-Einstellungsdateien, Prüfung der Client-Installation |
 | Trebuchet-Kommandozeile (`--catapult`, `--experiment`, `--restart`, `--send-ctrl-c`, Mutex, Editionsauswahl, Neustart, Autostart, Fenstertitel) | 🟡 | `main.rs`, `edition_picker.rs`, `trebuchet-os` | Editionsschalter, `--send-ctrl-c` als Erstes, Mutex `TotTrebuchet` mit Fokus auf das laufende Fenster, `--restart`, Editionsauswahl ohne Schalter (startet sich mit dem Schalter neu), `--experiment`, Neustart (auch als Administrator), Autostart in den Einstellungen, Fenstertitel. Fehlt: `--catapult` ausführen (Launcher) |
-| Boulder (`lamb client/server`, `kill`, `bot`, Exit-Codes, Logging, Startprüfungen) | 🟡 | `crates/boulder` | Editionsschalter inkl. Konfliktregel; `lamb`, `kill`, `bot` fehlen. Neu: `mods update/status`, `server install` |
+| Boulder (`lamb client/server`, `kill`, `bot`, Exit-Codes, Logging, Startprüfungen) | 🟡 | `crates/boulder` (`main.rs`, `lamb.rs`) | Editionsschalter inkl. Konfliktregel, `--experiment`, `lamb client` (`-m -s -b -a`) und `lamb server` (`-m -s -i`, laufende Server erkennen, Update vor dem Start), `kill server [i]`/`kill client`, Boulder-Log mit Konsole, Strg+C-Helfer, Prüfung des Profilordners. Zusätzlich: `mods update/status`, `server install`. Exit-Code 1 bei Fehlern (C#: HResult der Ausnahme). Fehlt: `bot` |
 
 ## 2. Steam
 
@@ -111,7 +111,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Webhook-Regeln | ✅ | `trebuchet-discord` (`webhook`) | Nur discord.com-Webhooks, Prüfungen portiert |
 | Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | 🟡 | `trebuchet-discord` (`secrets`, `token`), `trebuchet-os` (DPAPI, Mutex) | Logik hinter `SecretStore`/`BotTokenLocks`, Token-Fingerabdruck und Schwärzung; `TREBUCHET_DISCORD_TOKEN`. Adapter `DpapiSecretStore` und `OsTokenLocks` auf `trebuchet-os` |
 | Einstellungen (`discord-bot.<edition>.json`, strenges Laden) | ✅ | `trebuchet-discord` (`config`) | Strenges Laden, atomares Speichern, LimitsVersion-Upgrade, IDs als Zahl oder Text. Abweichung: Nicht-ASCII wird beim Schreiben nicht wie .NET maskiert (Lesen kompatibel) |
-| Bot-Panel | ⬜ | | GUI-Phase |
+| Bot-Panel | 🟡 | `panels/discord_bot/` | Alle Abschnitte, Editor mit Prüfung, Geheimnisse nur schreibbar, Host mit Autostart (3 Versuche bei belegtem Token) und Abmelden beim Beenden, Einrichtungshilfe, Sicherheitsprüfung auch ohne laufenden Bot, Audit-Einträge live; an den Launcher angebunden; 36 Tests. Fehlt: Live-Test gegen Discord |
 | `boulder bot` (headless, Backoff, Exit-Codes) | 🟡 | `trebuchet-discord` (`host`) | Host-Schleife mit Exit-Codes und Tests. Fehlt: Befehl in Boulder, Anbindung an den Launcher |
 
 ## 9. Selbst-Update, Abstürze, Logging, Sprachen, Einstellungen, Windows
@@ -136,7 +136,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Panel Server Saves | 🟡 | `panels/server_saves.rs`, `panels/sequence_editor.rs` | Alle Felder in Gruppen, Reihenfolge, Standardwerten und Sichtbarkeitsregeln des Originals, lokalisierte Standardtexte, Pflicht-Logfilter, Beispiel-Save einmalig, gemeinsame Benachrichtigungstexte und Update-Skripte (Einstellungen), Sequenz-Editor mit allen 10 Aktionen (hinzufügen, entfernen, verschieben). Fehlt: RCon-Testnachricht und Netzwerk-Werkzeuge (brauchen den Launcher bzw. `trebuchet-net`) |
 | Panel Server Consoles | 🟡 | `panels/console.rs` | Design: Server-Auswahl, Tabs, Quellen-Filter, Senden mit Methode. Fehlt: echte Logs, RCon, Verlauf, Pop-out, INI-Editor |
 | Panel Dashboard | 🟡 | `panels/dashboard.rs` | Design: Kennzahlen, Spiel-Karte mit Auslastung (CPU, Speicher, Lastspitze, Betriebszeit, PID; Schalter `DisplayProcessPerformance`), Server-Karten mit Zuständen und Auslastung, Banner, Aktionen, Dialoge für Verzögerung und Pause. Fehlt: echte Werte vom Launcher |
-| Panel Discord Bot | ⬜ | | |
+| Panel Discord Bot | 🟡 | `panels/discord_bot/` | Siehe Abschnitt 8 (Bot-Panel). Abweichung: schwebende Speichern-Leiste bei ungespeicherten Änderungen |
 | Panel Toolbox | ✅ | `panels/toolbox.rs` | Unbenutzte Mods zählen (Modlisten und Sync-Listen), bestätigen, mit Fortschritt entfernen |
 | Panel Settings | 🟡 | `panels/settings.rs`, `store.rs`, `operations.rs` | Alle Felder des Originals an `settings.*.json`/`settings.ui*.json` gebunden (kurz nach jeder Änderung gespeichert, Thema und Sprache für alle Editionen), Autostart, Spielordner finden/entfernen mit Verwaltung, Instanzanzahl, Daten- und Profilordner, Downloader (neu, `downloads.json`), Umzug & Sicherung. Sprache und Experimente wirken sofort (Original: Neustart). Fehlt: Server-Download nach Erhöhen der Instanzanzahl (mit dem Launcher) |
 | Einstellungsfelder (alle Arten, Standard + Zurücksetzen) | ⬜ | | |

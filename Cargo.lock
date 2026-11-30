@@ -370,7 +370,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trebuchet-core",
+ "trebuchet-data",
+ "trebuchet-i18n",
+ "trebuchet-launcher",
+ "trebuchet-os",
  "trebuchet-steam",
+ "trebuchet-support",
 ]
 
 [[package]]
@@ -5051,6 +5056,7 @@ dependencies = [
  "trebuchet-data",
  "trebuchet-discord",
  "trebuchet-i18n",
+ "trebuchet-ini",
  "trebuchet-launcher",
  "trebuchet-migrate",
  "trebuchet-net",

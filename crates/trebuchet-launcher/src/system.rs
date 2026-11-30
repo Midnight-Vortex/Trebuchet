@@ -169,6 +169,29 @@ impl ProcessOs for SystemOs {
     }
 }
 
+/// Links and copies of the server instances for the Steam service, through `trebuchet-os` (junctions on Windows, the
+/// copy engine): what the GUI and Boulder give `Steam::with_steamroom`.
+pub struct OsInstanceFs;
+
+#[async_trait::async_trait]
+impl trebuchet_steam::InstanceFs for OsInstanceFs {
+    fn remove_link(&self, path: &std::path::Path) -> io::Result<()> {
+        trebuchet_os::links::remove_link(path)
+    }
+
+    async fn deep_copy(
+        &self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> io::Result<()> {
+        trebuchet_os::copy::copy_directory(from, to, cancel.clone(), Default::default()).await.map_err(|e| match e {
+            trebuchet_os::copy::CopyError::Io(e) => e,
+            other => io::Error::other(other.to_string()),
+        })
+    }
+}
+
 /// The Steam service of `trebuchet-steam`.
 #[derive(Debug, Clone)]
 pub struct SteamAdapter(pub Arc<Steam>);

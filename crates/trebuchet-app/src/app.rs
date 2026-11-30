@@ -662,7 +662,7 @@ impl AppState {
                 .unwrap_or_default(),
             run_on_logon: None,
         };
-        let state = Self {
+        let mut state = Self {
             lang,
             theme,
             edition: options.edition,
@@ -709,6 +709,21 @@ impl AppState {
             events: std::sync::mpsc::channel(),
             busy: Default::default(),
         };
+        // The Discord bot runs on the launcher through its bridge (`LauncherBotActions`).
+        if !state.sample
+            && let (Some(thread), Some(settings)) = (&state.launcher, &state.launcher_settings)
+        {
+            let bridge = trebuchet_launcher::LauncherBotActions::new(
+                thread.handle.clone(),
+                settings.clone(),
+                state.edition,
+                &state.rt,
+            );
+            crate::panels::discord_bot::connect_launcher(
+                &mut state,
+                crate::panels::discord_bot::BotLauncher::of(bridge),
+            );
+        }
         if state.catapult {
             tracing::info!("--catapult: every server instance that is not running starts at the first tick");
         }
@@ -864,6 +879,7 @@ impl eframe::App for TrebuchetApp {
         }
         let lang = self.state.lang;
         self.state.dialogs.show(ui, lang);
+        crate::panels::discord_bot::show_windows(ui.ctx(), &mut self.state);
         self.state.sync_settings();
         self.state.apply_steam_settings();
         self.state.sync_launcher();
@@ -881,6 +897,8 @@ impl eframe::App for TrebuchetApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // The bot logs out first (at most 5 s), then the launcher ends.
+        self.state.discord.shutdown();
         self.state.sync_settings();
         self.state.store.flush();
         if let Some(launcher) = self.state.launcher.take() {
