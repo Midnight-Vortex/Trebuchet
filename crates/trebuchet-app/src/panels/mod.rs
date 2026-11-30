@@ -8,6 +8,7 @@ pub mod game_saves;
 pub mod migration;
 pub mod mods;
 mod sequence_editor;
+pub mod server_network;
 pub mod server_saves;
 mod settings;
 mod sync;

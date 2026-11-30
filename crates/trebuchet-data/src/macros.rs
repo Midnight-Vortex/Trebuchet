@@ -132,6 +132,21 @@ fn map_name_of(map_path: Option<&str>) -> String {
     }
 }
 
+/// `Utils.BuildConnectionInfo`: name, address, query address, password (when the save has one) and version, lines
+/// joined with the platform line break.
+pub fn connection_info(context: &MacroContext) -> String {
+    let mut lines = vec![
+        format!("Name: {}", expand("{servername}", context)),
+        format!("IP: {}", expand("{ip}:{game_port}", context)),
+        format!("Query: {}", expand("{ip}:{steam_port}", context)),
+    ];
+    if let Some(password) = context.profile.map(|p| &p.server_password).filter(|p| !p.is_empty()) {
+        lines.push(format!("Password: {password}"));
+    }
+    lines.push(expand("Version: {server_revision} ({engine_version}, {branch_name})", context));
+    lines.join(if cfg!(windows) { "\r\n" } else { "\n" })
+}
+
 /// `ServerMacros.BuildValues`: every token (lower case, without braces) with its value.
 fn build_values(context: &MacroContext) -> Vec<(String, String)> {
     let profile = context.profile;

@@ -284,6 +284,8 @@ pub enum AppEvent {
     MigrationStatus(Box<crate::panels::migration::MigrationStatus>),
     /// An export or import ended: look again.
     MigrationRefresh,
+    /// The network field of a server save (or its RCon test) found something.
+    Network(crate::panels::server_network::NetworkEvent),
 }
 
 impl AppState {
@@ -334,6 +336,7 @@ impl AppState {
                     self.sync_view.rescan();
                 }
                 AppEvent::WorkshopPage(page) => self.workshop.page_loaded(page),
+                AppEvent::Network(event) => self.server_view.network.apply(event),
                 AppEvent::ModAdd(id) => {
                     if let Some(profile) = self.mod_lists.profile.as_mut() {
                         let text = id.to_string();

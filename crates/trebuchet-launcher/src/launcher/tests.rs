@@ -751,6 +751,31 @@ async fn external_ip_changes_are_told() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn connection_info_of_an_instance_or_a_save() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |p| {
+            p.server_name = "Exiles".into();
+            p.game_client_port = 7777;
+            p.source_query_port = 27015;
+            p.server_password = "secret".into();
+        });
+        h.ip.set_next("1.2.3.4");
+        let text = h.launcher.connection_info(0, None).await;
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        assert_eq!(lines[..4], ["Name: Exiles", "IP: 1.2.3.4:7777", "Query: 1.2.3.4:27015", "Password: secret"]);
+        assert!(
+            lines[4].starts_with("Version: ")
+                && lines[4].ends_with(&format!("{})", h.launcher.edition().display_name()))
+        );
+        let other = ServerProfile { server_name: "Other".into(), game_client_port: 7790, ..ServerProfile::default() };
+        let text = h.launcher.connection_info(0, Some(&other)).await;
+        assert!(text.contains("Name: Other") && text.contains("1.2.3.4:7790") && !text.contains("Password"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn mod_update_round_restarts_together_and_the_first_start_installs() {
     local(async {
         let h = Harness::new(2, auto_update_status::CHECK_FOR_UPDATES);

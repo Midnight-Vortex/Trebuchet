@@ -557,7 +557,27 @@ impl Launcher {
     /// Macro values for messages of an instance (`CreateMacroContext`), expanded into `template`.
     pub fn expand_macros(&self, instance: i32, reason: &str, template: &str, extra: &[(String, String)]) -> String {
         let profile = self.instance_profile(instance);
-        let process = self.process(instance).map(|p| MacroProcess {
+        let process = self.macro_process(instance);
+        let context = self.macro_context(instance, profile.as_deref(), process.as_ref(), reason, extra);
+        expand(template, &context)
+    }
+
+    /// `Utils.BuildConnectionInfo(CreateMacroContext(instance))`: name, address, query address, password and version
+    /// of a server. `save` replaces the save of the instance (the settings of a save no instance uses: no process).
+    /// The external IP is asked first when it was never found.
+    pub async fn connection_info(&self, instance: i32, save: Option<&ServerProfile>) -> String {
+        if self.deps.external_ip.cached().is_empty() {
+            self.deps.external_ip.get(false).await;
+        }
+        let own = if save.is_none() { self.instance_profile(instance) } else { None };
+        let process = if save.is_none() { self.macro_process(instance) } else { None };
+        let profile = save.or(own.as_deref());
+        let context = self.macro_context(instance, profile, process.as_ref(), "", &[]);
+        trebuchet_data::macros::connection_info(&context)
+    }
+
+    fn macro_process(&self, instance: i32) -> Option<MacroProcess> {
+        self.process(instance).map(|p| MacroProcess {
             title: p.infos().title.clone(),
             port: p.infos().port,
             query_port: p.infos().query_port,
@@ -566,11 +586,21 @@ impl Launcher {
             pid: i32::try_from(p.pid()).unwrap_or(0),
             players: p.players(),
             max_players: p.max_players(),
-        });
+        })
+    }
+
+    fn macro_context<'a>(
+        &self,
+        instance: i32,
+        profile: Option<&'a ServerProfile>,
+        process: Option<&'a MacroProcess>,
+        reason: &str,
+        extra: &[(String, String)],
+    ) -> MacroContext<'a> {
         let revision = self.deps.steam.instance_build_id(usize::try_from(instance).unwrap_or(0)).to_string();
-        let context = MacroContext {
-            profile: profile.as_deref(),
-            process: process.as_ref(),
+        MacroContext {
+            profile,
+            process,
             instance,
             reason: reason.to_string(),
             external_ip: self.deps.external_ip.cached(),
@@ -583,8 +613,7 @@ impl Launcher {
             now_utc: self.now(),
             now_local: self.deps.clock.now_local(),
             culture: self.deps.options.culture.clone(),
-        };
-        expand(template, &context)
+        }
     }
 
     /// `NotifyDiscordSafe`: the message to every webhook of the save, never longer than 15 s, failures only logged.

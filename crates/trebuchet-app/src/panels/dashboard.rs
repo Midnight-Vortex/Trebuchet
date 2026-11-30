@@ -1071,9 +1071,11 @@ fn run(s: &mut AppState, model: &Model, act: Act) {
             spawn_reported(s, handle, move |h| async move { h.update_mods(Some(ids)).await.map(drop) });
         }
         Act::CopyInfo(i) => s.spawn(move |dialogs, _| async move {
-            let template = "Name: {servername}\nIP: {ip}:{game_port}\nQuery: {ip}:{steam_port}";
-            match handle.expand_macros(i32_of(i), template.into(), String::new()).await {
-                Ok(text) => copy_text(&text),
+            match handle.connection_info(i32_of(i), None).await {
+                Ok(text) => {
+                    copy_text(&text);
+                    tracing::info!("Connection information of instance {i} copied");
+                }
                 Err(e) => dialogs.error(l.tr("CopyConnectionInfo"), e.to_string()).await,
             }
         }),
@@ -1162,7 +1164,7 @@ fn instance_mods(s: &AppState, instance: usize) -> Vec<u64> {
 }
 
 /// The clipboard of the window is reached through egui on the UI thread; flows leave the text here.
-fn copy_text(text: &str) {
+pub(crate) fn copy_text(text: &str) {
     if let Ok(mut pending) = PENDING_COPY.lock() {
         *pending = Some(text.to_string());
     }

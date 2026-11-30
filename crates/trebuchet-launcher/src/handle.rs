@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
+use trebuchet_data::ServerProfile;
 use trebuchet_net::{RconResponse, RconTestResult, RestExecutor};
 use trebuchet_os::process::ProcessInfo;
 use trebuchet_steam::{Steam, WorkshopChange};
@@ -392,6 +393,12 @@ impl LauncherHandle {
         message: String,
     ) -> Result<Vec<RconTestResult>, LauncherError> {
         self.call(move |l| async move { l.send_rcon_test_message(&profile, &message).await }).await
+    }
+
+    /// `Utils.BuildConnectionInfo`: the text to share with players for an instance, or for `save` when no instance
+    /// uses it (the settings of a save).
+    pub async fn connection_info(&self, instance: i32, save: Option<ServerProfile>) -> Result<String, LauncherError> {
+        self.call(move |l| async move { l.connection_info(instance, save.as_ref()).await }).await
     }
 
     /// `CreateMacroContext` and `ServerMacros.Expand` for a text of an instance (e.g. the connection info).

@@ -24,6 +24,8 @@ pub struct ServerSavesView {
     log_filters: String,
     /// The sequence being edited: `true` the starting one, `false` the stopping one.
     pub sequence: Option<bool>,
+    /// The network field and the RCon test.
+    pub network: super::server_network::NetworkView,
 }
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
@@ -45,6 +47,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     if s.server_view.save != selected {
         s.server_view.save = selected;
         s.server_view.sequence = None;
+        s.server_view.network.save_changed();
         // New profiles start with the English library defaults: show them in the UI language.
         if let Some(profile) = s.server_saves.profile.as_mut()
             && (localized::localize_profile(profile, language)
@@ -62,11 +65,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     }
     let enhanced = s.edition.is_enhanced();
     let maps = s.maps.clone();
+    s.server_view.network.sample = s.sample;
     let view = &mut s.server_view;
     let Some(v) = s.server_saves.profile.as_mut() else { return };
     let d = ServerProfile::default();
     let mut changed = false;
     let mut open_sequence = None;
+    let mut network = None;
 
     section(ui, icon::GAME_CONTROLLER, Tone::Accent, l.tr("CatServerSettings"), |ui| {
         changed |= fields::text(ui, l, f(l, "SettingServerName"), &mut v.server_name, &d.server_name, false);
@@ -375,6 +380,9 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 d.enable_multi_home_http,
             );
         }
+        let (multi_home, action) = super::server_network::field(ui, l, &mut view.network, v);
+        changed |= multi_home;
+        network = action;
     });
 
     section(ui, icon::TERMINAL, Tone::Accent, l.tr("CatRCon"), |ui| {
@@ -393,14 +401,9 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 &methods,
                 d.rcon_broadcast_method,
             );
-            // Needs a running server: the launcher sends it (`Launcher.SendRConTestMessage`).
-            fields::action(
-                ui,
-                l,
-                f(l, "SettingServerRConTest").enabled(false),
-                l.tr("RConTestSend"),
-                Some((Tone::Neutral, l.tr("RConTestNoServer"))),
-            );
+            if super::server_network::rcon_test(ui, l, &view.network) {
+                network = Some(super::server_network::NetworkAction::RconTest);
+            }
         }
     });
 
@@ -460,6 +463,9 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
 
     if changed {
         s.server_saves.save();
+    }
+    if let Some(action) = network {
+        super::server_network::run(s, action);
     }
 
     // Notification templates are shared by all servers (moved here from the application settings).
