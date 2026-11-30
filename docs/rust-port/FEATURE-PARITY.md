@@ -1,0 +1,173 @@
+# Funktions-Parität: Rust-Port gegen `master`
+
+**Zuletzt mit `master` abgeglichen:** Commit `bf1e7d9` (Release 0.9.39).
+Neues in `master` finden: `git fetch origin master && git log --oneline bf1e7d9..origin/master`.
+
+Diese Liste ist die Prüfliste für den Nachbau. Jede Zeile steht für einen Abschnitt der Inventur
+[`FEATURE-INVENTORY.md`](FEATURE-INVENTORY.md); dort stehen die Einzelheiten (Regeln, Grenzen, Standardwerte), die
+erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf).
+
+**Status:** ⬜ offen · 🟡 teilweise · ✅ fertig (mit Test) · ➖ bewusst entfallen (Grund in der Zeile)
+
+| Phase | ⬜ | 🟡 | ✅ |
+|-------|----|----|----|
+| Stand nach Phase 0 (87 Abschnitte) | 76 | 11 | 0 |
+
+---
+
+## 1. Editionen, Kommandozeile, Einzelinstanz, Neustart
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Editionen (App-IDs, Ordner, Dateinamen, Binaries, INI-Ordner, `-xls=ext`) | 🟡 | `trebuchet-core::edition`, `constants` | Fehlt: Namen der UI-Einstellungsdateien, Prüfung der Client-Installation |
+| Trebuchet-Kommandozeile (`--catapult`, `--experiment`, `--restart`, `--send-ctrl-c`, Mutex, Editionsauswahl, Neustart, Autostart, Fenstertitel) | 🟡 | `GameEdition::parse_args` | Nur die Editionsschalter |
+| Boulder (`lamb client/server`, `kill`, `bot`, Exit-Codes, Logging, Startprüfungen) | 🟡 | `crates/boulder` | Editionsschalter inkl. Konfliktregel; `lamb`, `kill`, `bot` fehlen. Neu: `mods update/status`, `server install` |
+
+## 2. Steam
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Sitzung und Login (anonym, eine Operation zugleich, Abbruch, Fortschritt, Reconnect) | 🟡 | `trebuchet-steam::steamroom_backend`, `JobContext` | Anonymer Login, Abbruch, Fortschritts-Events, Neuaufbau nach Fehler. Fehlt: Status „eine Operation zugleich“, Steam-Widget, Reconnect nach 3× Build 0 |
+| Server installieren/aktualisieren (Instanz 0, `buildid`, Kopien 1..N, Kopier-Marker, Junctions entfernen) | 🟡 | `ContentDownloader::download_app` | Über DepotDownloader; steamroom noch nicht (PICS). Instanz-Kopien, `buildid` fehlen |
+| Workshop-Mods (Download, Status, Pfadauflösung, Details, Änderungsnotizen, Suche, Kompatibilität) | 🟡 | `update_workshop_items`, `DepotConfigStore::ugc_status`, `WorkshopLayout::resolve_mod_file`, `trebuchet-core::workshop` | Download mit beiden Backends + Fallback, Status, Pfadauflösung, Kompatibilitätsregeln. Fehlt: Web-API-Details (Cache 15 min), Tags nachladen, Änderungsnotizen, Suche, Prüfung vor Client-Start |
+| Update-Prüfung und Dateiprüfung (Verify files, unbenutzte Mods entfernen, Ordner-Watcher, Web-API-Client) | ⬜ | | |
+
+## 3. Modlisten, Sync-Listen, Import/Export
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Modlisten-Profil (`Modlists/<name>.json`, `trebuchet://mods/…`) | ⬜ | | |
+| Sync-Profil (Steam-Sammlung, JSON-URL, Grenzen, Löschen, Fallback-Auswahl) | ⬜ | | |
+| Import/Export (JSON, Text, Auto-Erkennung, „als Text bearbeiten“, Datei-Menü aller Profile) | ⬜ | | |
+| Modlisten-Editor (Zeilentypen, Aktionen, Drag & Drop, Sortierung/Suche nur Anzeige, Regex-Zeitlimit, Nur-Lesen) | ⬜ | | |
+| Modliste aus Mod-Mismatch im Spiel-Log | ⬜ | | |
+| `ModListUtil.TryParseModId` | ⬜ | | |
+
+## 4. Client-Profile, Spielstart, INI, Spieldateien
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | ⬜ | | |
+| Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | ⬜ | | |
+| Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | ⬜ | | |
+| Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | ⬜ | | |
+| Kopier-Engine (4–8 Worker, Lastregelung, 300 MB/s-Budget, Temp-Dateien, Abbruch) | ⬜ | | |
+| Verzeichnis für Saves und Profile verschieben (Prüfungen, Marker, Vergleich, Aufräumen, Startschutz) | ⬜ | | |
+| Datenverzeichnis (`Config.DataDirectory`, Standard `%ProgramData%\totchinuko\trebuchet`) | 🟡 | `trebuchet-core::paths`, `boulder --data-dir` | Standardpfad und Workshop-Layout; Einstellung und Prüfung fehlen |
+
+## 5. Server-Profile, Instanzen, Automatik
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Server-Profil (Felder und Standardwerte, Pflicht-Logfilter, lokalisierte Standardtexte, Beispiel-Save, Standardprofil-Regel) | ⬜ | | |
+| Server-Start (Ablauf 1–10, Prozess-Watcher, Wiederholung, Anhängen an laufende Server, erster Tick) | ⬜ | | |
+| Prozesszustände, Hänger-Erkennung, Stopp-Kette (Strg+C → RCon → Fenster → Kill), Statistiken | ⬜ | | |
+| Launcher-Tick (Reihenfolge, Watchdogs, Wachhalten) | ⬜ | | |
+| Nach dem Stopp (Skripte, Backup, Neustart, Absturz-Schutz 3 in 15 min) | ⬜ | | |
+| Tägliche Neustarts (Bedingungen, Zeitpunkt = Server geht runter) | ⬜ | | |
+| Neustart-Abläufe (Countdowns, Pause, Verschieben, Abbrechen, Fortsetzen, Dialog-Vorgaben) | ⬜ | | |
+| Updates im laufenden Betrieb (Intervall, Update-Runden, Mods in Benutzung, Skripte vor/nach Update) | ⬜ | | |
+| `RequiresRestart.txt` | ⬜ | | |
+| Externe IP (Dienste, Cache, Benachrichtigung) | ⬜ | | |
+| Makros (`{servername}` usw.) | ⬜ | | |
+| Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | ⬜ | | |
+| Backups (Shutdown-Backup im DSL-Stil, Sequenz-Backup als Zip) | ⬜ | | |
+| Netzwerk-Helfer (Adapter, Port-Test, Verbindungsinfo kopieren) | ⬜ | | |
+| Dashboard-Serverkarten und Download-Freigaben (`TaskBlocker`) | ⬜ | | |
+
+## 6. Sequenzen
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Modell und Ablauf (`ActionType`-Diskriminator, Abbruch, eine Sequenz je Instanz) | ⬜ | | |
+| Aktionstypen: MainAction, Wait, WaitOnline, WaitOffline, Broadcast, RConCommand, DiscordWebhook, ExecuteProcess, RestRequest, BackupServer | ⬜ | | |
+| Sequenz-Editor | ⬜ | | GUI-Phase |
+
+## 7. RCon, Source Query, Logs, Konsole, Webhooks
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| RCon (Timeouts, Keep-alive 300 s, Paketgrenzen, Warteschlange, Test-Button) | ⬜ | | |
+| Source Query (A2S_INFO) | ⬜ | | |
+| Spiel-Log-Leser (Startmodi, Byte-Offsets, UTF-8, Kürzung) | ⬜ | | |
+| Konsolen-Panel (Server-Auswahl, Tabs, Senden, Verlauf, Pop-out, Puffergrenzen) | ⬜ | | GUI-Phase |
+| Discord-Webhooks (Regex, mehrere URLs, Timeout, Ereignisse) | ⬜ | | |
+
+## 8. Discord-Bot
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Verbindung und Dienst (nur Guilds-Intent, eine Guild, Zustände) | ⬜ | | |
+| Slash-Befehle und Stufen | ⬜ | | |
+| Rechtemodell (10 Prüfungen, fail-closed) | ⬜ | | |
+| Ratenlimits, offene Rückfragen, Verschiebe-Budget | ⬜ | | |
+| Ein-/Ausgaberegeln (Grund, Namen, Antworten) | ⬜ | | |
+| Statusnachricht (Inhalt, Farben, Buttons, Abläufe, Custom-IDs, Aktualisierung) | ⬜ | | |
+| Audit-Log (Datei, Kanal, Webhook) | ⬜ | | |
+| Community-Log | ⬜ | | |
+| Mod-Update-Log | ⬜ | | |
+| Bot-Identität (Name/Bild, sicherer Abruf) | ⬜ | | |
+| Webhook-Regeln | ⬜ | | |
+| Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | ⬜ | | |
+| Einstellungen (`discord-bot.<edition>.json`, strenges Laden) | ⬜ | | |
+| Bot-Panel | ⬜ | | GUI-Phase |
+| `boulder bot` (headless, Backoff, Exit-Codes) | ⬜ | | |
+
+## 9. Selbst-Update, Abstürze, Logging, Sprachen, Einstellungen, Windows
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Selbst-Update über GitHub-Releases | ⬜ | | Im Original fest auf `Totchinuko/Trebuchet` verdrahtet, dieser Fork veröffentlicht woanders: im Port richtig einstellen |
+| Absturzbehandlung (Auto-Neustart 3 in 30 min, Bericht, Absturzfenster, unsauberes Ende erkennen) | ⬜ | | |
+| Logging (App-Log, Rotation, Debug-Modus, Speicher-Ring) | ⬜ | | `tracing` |
+| Sprachen (en, de, fr; Auswahl beim ersten Start) | ⬜ | | fr ist im Original unvollständig |
+| Einstellungsdateien und Ordnerlayout, Upgrade von alter Installation | 🟡 | `trebuchet-core::paths`, `constants` | Ordner- und Dateinamen; Lesen/Schreiben fehlt |
+| Windows-spezifisch (Junctions, Reparse-Ketten, WMI, Strg+C-Helfer, DPAPI, Wachhalten, Autostart, Elevation, Fokus, ACL, Systemlast, Hänger-Probe, Explorer) | ⬜ | | Eigenes Modul hinter einer Schnittstelle |
+
+## 10. GUI
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Hauptfenster (Menü, Steam-Widget, Verfügbarkeit der Panels) | ⬜ | | GUI-Framework noch zu entscheiden |
+| Panel Mods | ⬜ | | |
+| Panel Game Saves | ⬜ | | |
+| Panel Synchronize | ⬜ | | |
+| Panel Server Saves | ⬜ | | |
+| Panel Server Consoles | ⬜ | | |
+| Panel Dashboard | ⬜ | | |
+| Panel Discord Bot | ⬜ | | |
+| Panel Toolbox | ⬜ | | |
+| Panel Settings | ⬜ | | Neu: Auswahl steamroom/DepotDownloader, Fallback, Pfad zu DepotDownloader |
+| Einstellungsfelder (alle Arten, Standard + Zurücksetzen) | ⬜ | | |
+| Onboarding und Dialoge (Startablauf, Spieler/Server-Admin/Modder) | ⬜ | | |
+| Fenster (Editionsauswahl, Workshop-Suche, Sequenz-Editor, Konsolen-Pop-out, Bot-Hilfe, Absturz) | ⬜ | | |
+| Gemeinsame Steuerelemente (Titelleiste, Dauer, Tags, Drag & Drop, Designs hell/dunkel) | ⬜ | | |
+
+## 11. Tests, CI, Installer
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Regressionsprüfungen `ConsoleHotkeyChecks` | 🟡 | `cargo test` | Editionen und Workshop-Kompatibilität portiert; der Rest folgt mit den Funktionen |
+| Regressionsprüfungen `ModListDisplayChecks` | ⬜ | | |
+| CI | 🟡 | `.github/workflows/rust.yml` | fmt, clippy, Tests auf Windows und Linux; Release-Build fehlt |
+| Installer (Inno Setup, AppId, kein Start nach Installation, Deinstallation fragt nach Daten) | ⬜ | | Gleiche AppId, damit 0.9.x ersetzt wird |
+
+## 12. Dateiformate
+
+| Inventur | Status | Rust | Bemerkung |
+|---|---|---|---|
+| JSON-Regeln (PascalCase, TimeSpan-Format, atomares Speichern mit `.bak`, Umgang mit kaputten Dateien) | ⬜ | | |
+| `Config`, `UIConfig`, `ClientProfile`, `ClientConnection`, `ServerProfile`, `RestartWarning`, `Sequence`, `ModListProfile`, `SyncProfile`, `DiscordBotConfig` | ⬜ | | Round-Trip-Tests mit echten Dateien aus 0.9.39 |
+| `depot.config` (Deflate + Protobuf, `INVALID_MANIFEST_ID`, atomar, kaputt → leer) | 🟡 | `trebuchet-steam::depot_config` | Lesen/Schreiben mit nachgebauten Bytes getestet; Test mit einer echten Datei aus 0.9.39 fehlt |
+| Übrige Dateien (`start-dates.json`, `crash-restarts.json`, `running.session`, `crash-*.json`, `buildid`, `maps.json`, Geheimnisse, INI) | ⬜ | | |
+
+---
+
+## Neu im Rust-Port (nicht im Original)
+
+| Funktion | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Download-Backend wählbar: steamroom (primär) oder DepotDownloader (sekundär) | 🟡 | `BackendSettings`, `ContentDownloader::from_settings`, `boulder --backend` | Einstellung in der GUI fehlt |
+| Automatischer Fallback auf das andere Backend (nie nach Abbruch) | ✅ | `ContentDownloader` | Tests mit Fake-Backends |
+| DepotDownloader als externes Programm (Pfad, Suche neben Trebuchet/`PATH`, Fortschritt, Manifest aus Ausgabe) | 🟡 | `trebuchet-steam::depotdownloader` | Nicht live getestet |
+| steamroom live auf Windows getestet | ⬜ | | Diese Entwicklungsumgebung erreicht Steam nicht |

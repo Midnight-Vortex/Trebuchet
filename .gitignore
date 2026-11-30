@@ -375,3 +375,6 @@ _build-out/
 
 # Local git worktrees of Claude Code agents
 .claude/worktrees/
+
+# Rust port (branch masterinrust)
+/target/

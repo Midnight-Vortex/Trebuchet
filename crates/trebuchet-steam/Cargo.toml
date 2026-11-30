@@ -1,0 +1,29 @@
+[package]
+name = "trebuchet-steam"
+description = "Steam content for Trebuchet: workshop mods and server files through steamroom (primary) or DepotDownloader (secondary)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+trebuchet-core.workspace = true
+steamroom.workspace = true
+steamroom-client.workspace = true
+async-trait.workspace = true
+flate2.workspace = true
+prost.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

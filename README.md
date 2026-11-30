@@ -1,5 +1,7 @@
 # Trebuchet
 
+> **Branch `masterinrust`:** Hier entsteht Trebuchet in Rust (steamroom als primärer Mod- und Server-Downloader, DepotDownloader als umschaltbarer Ersatz). Plan: [docs/rust-port/PLAN.md](docs/rust-port/PLAN.md), Funktions-Checkliste: [docs/rust-port/FEATURE-PARITY.md](docs/rust-port/FEATURE-PARITY.md). Der C#-Code unten ist die Referenz aus `master`.
+
 After installing, launch Trebuchet from the Start menu or desktop shortcut. The installer deliberately does not launch it: on affected Windows versions, a process started by Setup can inherit RedirectionGuard and fail to traverse Trebuchet's Saved/profile junctions. Conan then reports that it cannot ensure `Saved/ExtractedMods` exists, even when the directory is present. If this happens after an older setup, fully close Trebuchet and relaunch it from the Start menu; reinstalling mods is not required for this directory-access error.
 
 ## 0.9.39 a directory of your choice for saves and profiles
