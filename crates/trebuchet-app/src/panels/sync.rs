@@ -36,7 +36,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let mut entries = profile.modlist.clone();
     super::mods::ensure_details(s, &entries, false);
     let workshop = s.store.paths().workshop_folder();
-    let (count, bytes, outdated) = mod_list::totals(&entries, &s.mod_details, &s.sync_view);
+    let (bytes, outdated) = mod_list::totals(&entries, &s.mod_details, &s.sync_view);
 
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -65,9 +65,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         });
     });
     ui.add_space(12.0);
+    mod_list::toolbar(ui, l, &mut s.sync_view);
+    ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        chip(ui, Tone::Neutral, &format!("{count} Mods"));
+        chip(ui, Tone::Neutral, &mod_list::count_label(l, &s.sync_view, &entries, &s.mod_details));
         chip(ui, Tone::Neutral, &l.size(bytes)).on_hover_text(l.tr("ModlistSizeTip"));
         if s.details_loading {
             widgets::pill(ui, Tone::Info, l.t("Lade Daten von Steam …", "Loading data from Steam …"), true);
@@ -94,13 +96,29 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             }
         });
     });
+    if s.sync_view.is_active() {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(format!("{}  {}", icon::INFO, l.tr("ModViewVisualOnly")))
+                .font(theme::regular(12.0))
+                .color(p.text_faint),
+        );
+    }
     ui.add_space(10.0);
+    let (can_download, progress) = super::mods::download_state(s);
     if let Some(mod_list::ListAction::Update(ids)) = mod_list::show(
         ui,
         l,
         &mut entries,
         &mut s.sync_view,
-        &mod_list::Sources { details: &s.mod_details, workshop: &workshop, thumbs: &s.thumbs, editable: false },
+        &mod_list::Sources {
+            details: &s.mod_details,
+            workshop: &workshop,
+            thumbs: &s.thumbs,
+            editable: false,
+            can_download,
+            progress,
+        },
     ) {
         super::mods::update_mods(s, ids);
     }

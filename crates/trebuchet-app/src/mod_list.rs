@@ -5,7 +5,7 @@
 
 use crate::i18n::{Lang, LangExt};
 use crate::theme::{self, Palette, tint};
-use crate::widgets::{self, Tone, icon_button};
+use crate::widgets::{self, Kind, Tone, icon_button};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::collections::HashMap;
@@ -19,9 +19,11 @@ const RESCAN: Duration = Duration::from_secs(4);
 /// What the view keeps between frames.
 #[derive(Default)]
 pub struct ModListView {
+    /// A case-insensitive regex over title, entry and file path.
     pub search: String,
-    /// 0 load order, 1 name, 2 size, 3 last update.
+    /// 0 load order, 1 last update, 2 name, 3 size (the order of the original).
     pub sort: usize,
+    pub descending: bool,
     local: HashMap<String, Option<Local>>,
     scanned: Option<Instant>,
 }
@@ -33,7 +35,69 @@ struct Local {
     size: u64,
 }
 
+/// The entries a view shows (`ModListDisplayViewModel.Refresh`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filtered {
+    /// Indexes into the entries, in the order shown.
+    pub order: Vec<usize>,
+    /// Why nothing is shown (translation key): the search is not a valid regex.
+    pub error: Option<&'static str>,
+}
+
 impl ModListView {
+    /// Searching or sorting changes the view (`IsViewActive`): rows cannot be moved then.
+    pub fn is_active(&self) -> bool {
+        self.sort != 0 || !self.search.trim().is_empty()
+    }
+
+    /// `ResetView`: no search, load order.
+    pub fn reset(&mut self) {
+        self.search.clear();
+        self.sort = 0;
+        self.descending = false;
+    }
+
+    /// The entries to show: those whose title, entry (ID or path) or file path match the search, sorted for the
+    /// view only (`Refresh`). The sorts are stable, so equal keys keep the load order; mods without an update time
+    /// come last both ways. The regex engine runs in linear time, so the original's 100 ms / 200 ms limits are not
+    /// needed; too large a pattern counts as invalid.
+    pub fn filter(&self, entries: &[String], details: &HashMap<u64, PublishedMod>) -> Filtered {
+        let detail = |i: usize| trebuchet_data::modlist::try_parse_mod_id(&entries[i]).and_then(|id| details.get(&id));
+        let title_of = |i: usize| detail(i).map_or_else(|| file_title(&entries[i]), |d| d.title.clone());
+        let local = |i: usize| self.local.get(&entries[i]).and_then(Option::as_ref);
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        let pattern = self.search.trim();
+        if !pattern.is_empty() {
+            let Ok(re) = regex::RegexBuilder::new(pattern).case_insensitive(true).size_limit(1 << 20).build() else {
+                return Filtered { order: Vec::new(), error: Some("ModViewInvalidRegex") };
+            };
+            order.retain(|&i| {
+                re.is_match(&title_of(i))
+                    || re.is_match(&entries[i])
+                    || local(i).is_some_and(|x| re.is_match(&x.path.to_string_lossy()))
+            });
+        }
+        let direction = |o: std::cmp::Ordering| if self.descending { o.reverse() } else { o };
+        match self.sort {
+            1 => {
+                let updated = |i: usize| detail(i).map(|d| d.time_updated).filter(|&t| t > 0);
+                order.sort_by(|&a, &b| match (updated(a), updated(b)) {
+                    (Some(x), Some(y)) => direction(x.cmp(&y)),
+                    (x, y) => x.is_none().cmp(&y.is_none()),
+                });
+            }
+            2 => order.sort_by(|&a, &b| direction(title_of(a).to_lowercase().cmp(&title_of(b).to_lowercase()))),
+            3 => {
+                let size = |i: usize| {
+                    detail(i).map(|d| d.file_size.max(0) as u64).or_else(|| local(i).map(|x| x.size)).unwrap_or(0)
+                };
+                order.sort_by(|&a, &b| direction(size(a).cmp(&size(b))));
+            }
+            _ => {}
+        }
+        Filtered { order, error: None }
+    }
+
     /// Looks at the files of `entries` again soon (after a download or a change of the list).
     pub fn rescan(&mut self) {
         self.scanned = None;
@@ -107,8 +171,8 @@ fn state_label(l: Lang, state: EntryState) -> (Tone, &'static str) {
     }
 }
 
-/// Totals of a list: mods, bytes, and the workshop mods that need a download.
-pub fn totals(entries: &[String], details: &HashMap<u64, PublishedMod>, view: &ModListView) -> (usize, u64, Vec<u64>) {
+/// Totals of a list: bytes, and the workshop mods that need a download.
+pub fn totals(entries: &[String], details: &HashMap<u64, PublishedMod>, view: &ModListView) -> (u64, Vec<u64>) {
     let mut bytes = 0u64;
     let mut outdated = Vec::new();
     for entry in entries {
@@ -125,7 +189,7 @@ pub fn totals(entries: &[String], details: &HashMap<u64, PublishedMod>, view: &M
             outdated.push(id);
         }
     }
-    (entries.len(), bytes, outdated)
+    (bytes, outdated)
 }
 
 /// What the list shows its entries with.
@@ -138,6 +202,46 @@ pub struct Sources<'a> {
     pub thumbs: &'a crate::thumbs::Thumbs,
     /// Rows can be removed and moved, `.pak` files can be dropped onto the window.
     pub editable: bool,
+    /// Downloads are allowed (`CanDownloadMods`): the update button of a row.
+    pub can_download: bool,
+    /// The mod Steam downloads now, with the done part.
+    pub progress: Option<(u64, f32)>,
+}
+
+/// Search, sort, direction and reset of the view (`ModListView.axaml`, top row).
+pub fn toolbar(ui: &mut Ui, l: Lang, view: &mut ModListView) {
+    ui.horizontal_wrapped(|ui| {
+        widgets::search_field(ui, &mut view.search, l.tr("ModViewSearch"), 320.0)
+            .on_hover_text(l.tr("ModViewSearchTip"));
+        ui.add_space(6.0);
+        let sorts = [
+            (icon::LIST_NUMBERS, l.tr("ModViewLoadOrder")),
+            ("", l.tr("ModViewUpdated")),
+            ("", l.tr("ModViewName")),
+            ("", l.tr("ModViewSize")),
+        ];
+        widgets::segmented(ui, "mod-sort", &sorts, &mut view.sort).on_hover_text(l.tr("ModViewSort"));
+        if view.sort != 0 {
+            let mut direction = usize::from(view.descending);
+            let directions =
+                [(icon::SORT_ASCENDING, l.tr("ModViewAscending")), (icon::SORT_DESCENDING, l.tr("ModViewDescending"))];
+            widgets::segmented(ui, "mod-direction", &directions, &mut direction);
+            view.descending = direction == 1;
+        }
+        if view.is_active() && widgets::button(ui, Kind::Ghost, Some(icon::X), l.tr("ModViewReset")).clicked() {
+            view.reset();
+        }
+    });
+}
+
+/// The count of the list: "n Mods", or "shown / all mods" while the view is searched or sorted (`ResultCount`).
+pub fn count_label(l: Lang, view: &ModListView, entries: &[String], details: &HashMap<u64, PublishedMod>) -> String {
+    if view.is_active() {
+        let shown = view.filter(entries, details).order.len();
+        l.tf("ModViewCount", &[&shown, &entries.len()])
+    } else {
+        format!("{} Mods", entries.len())
+    }
 }
 
 /// The list.
@@ -148,7 +252,7 @@ pub fn show(
     view: &mut ModListView,
     sources: &Sources<'_>,
 ) -> Option<ListAction> {
-    let Sources { details, workshop, thumbs, editable } = *sources;
+    let Sources { details, workshop, thumbs, editable, can_download, progress } = *sources;
     let p = Palette::current(ui.ctx());
     view.scan(entries, workshop);
     let mut action = None;
@@ -172,45 +276,9 @@ pub fn show(
         }
     }
 
-    let mut order: Vec<usize> = (0..entries.len()).collect();
-    let needle = view.search.trim().to_lowercase();
-    let title_of = |i: usize| -> String {
-        let entry = &entries[i];
-        trebuchet_data::modlist::try_parse_mod_id(entry)
-            .and_then(|id| details.get(&id))
-            .map(|d| d.title.clone())
-            .unwrap_or_else(|| file_title(entry))
-    };
-    if !needle.is_empty() {
-        let pattern = regex::RegexBuilder::new(&needle).case_insensitive(true).build().ok();
-        order.retain(|&i| {
-            let hay = format!("{} {}", title_of(i), entries[i]);
-            match &pattern {
-                Some(re) => re.is_match(&hay),
-                None => hay.to_lowercase().contains(&needle),
-            }
-        });
-    }
-    let size_of = |i: usize| -> u64 {
-        let entry = &entries[i];
-        trebuchet_data::modlist::try_parse_mod_id(entry)
-            .and_then(|id| details.get(&id))
-            .map(|d| d.file_size.max(0) as u64)
-            .or_else(|| view.local.get(entry).and_then(Option::as_ref).map(|x| x.size))
-            .unwrap_or(0)
-    };
-    let updated_of = |i: usize| -> u64 {
-        trebuchet_data::modlist::try_parse_mod_id(&entries[i])
-            .and_then(|id| details.get(&id))
-            .map_or(0, |d| d.time_updated)
-    };
-    match view.sort {
-        1 => order.sort_by_key(|&i| title_of(i).to_lowercase()),
-        2 => order.sort_by_key(|&i| std::cmp::Reverse(size_of(i))),
-        3 => order.sort_by_key(|&i| std::cmp::Reverse(updated_of(i))),
-        _ => {}
-    }
-    let can_drag = editable && view.sort == 0 && needle.is_empty();
+    let filtered = view.filter(entries, details);
+    let order = filtered.order;
+    let can_drag = editable && !view.is_active();
 
     let mut remove = None;
     let mut moved: Option<(usize, usize)> = None;
@@ -241,8 +309,10 @@ pub fn show(
                             "Add mods with “Edit as text”, the workshop or by dropping .pak files.",
                         ),
                     )
+                } else if let Some(error) = filtered.error {
+                    (l.t("Suche ungültig", "Invalid search"), l.tr(error))
                 } else {
-                    (l.t("Nichts gefunden", "Nothing found"), l.t("Kein Mod passt zur Suche.", "No mod matches the search."))
+                    (l.t("Nichts gefunden", "Nothing found"), l.tr("ModViewNoMatches"))
                 };
                 widgets::empty_state(ui, icon::PUZZLE_PIECE, title, text, &[]);
             }
@@ -254,8 +324,18 @@ pub fn show(
                 let local = view.local.get(&entry).and_then(Option::as_ref).cloned();
                 let state = entry_state(id, d, local.as_ref());
                 let picture = d.and_then(|d| thumbs.get(ui.ctx(), &d.preview_url));
-                let row_data = Row { index: i, entry: &entry, id, details: d, local: local.as_ref(), state, picture };
-                let r = mod_row(ui, l, &row_data, row == last, editable, can_drag);
+                let downloading = progress.filter(|(p, _)| id == Some(*p)).map(|(_, done)| done);
+                let row_data = Row {
+                    index: i,
+                    entry: &entry,
+                    id,
+                    details: d,
+                    local: local.as_ref(),
+                    state,
+                    picture,
+                    downloading,
+                };
+                let r = mod_row(ui, l, &row_data, row == last, (editable, can_drag, can_download));
                 if r.remove {
                     remove = Some(i);
                 }
@@ -309,9 +389,13 @@ struct Row<'a> {
     state: EntryState,
     /// The preview picture from the workshop, when it is loaded.
     picture: Option<egui::TextureHandle>,
+    /// Steam downloads this mod now: the done part.
+    downloading: Option<f32>,
 }
 
-fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, editable: bool, can_drag: bool) -> RowResult {
+/// `allowed`: the row can be removed, moved, updated.
+fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, allowed: (bool, bool, bool)) -> RowResult {
+    let (editable, can_drag, can_download) = allowed;
     let Row { index, entry, id, details, local, state, .. } = *row;
     let p = Palette::current(ui.ctx());
     let mut result = RowResult { remove: false, update: false, dropped_from: None };
@@ -357,7 +441,8 @@ fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, editable: bool, can_
             })
             .response
             .on_hover_text(l.t("Ziehen ändert die Ladereihenfolge", "Drag to change the load order"));
-        } else {
+        } else if editable {
+            // Searched or sorted: the handle stays faint, moving waits for the load order view.
             ui.label(handle);
         }
         ui.label(RichText::new(format!("{:02}", index + 1)).font(theme::semibold(12.0)).color(p.text_faint));
@@ -399,6 +484,7 @@ fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, editable: bool, can_
                     ui.ctx().open_url(egui::OpenUrl::new_tab(trebuchet_steam::webapi::workshop_page_url(id)));
                 }
                 if id.is_some()
+                    && can_download
                     && matches!(state, EntryState::Update | EntryState::Missing | EntryState::Corrupted)
                     && icon_button(ui, icon::DOWNLOAD_SIMPLE, l.tr("Update")).clicked()
                 {
@@ -409,7 +495,17 @@ fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, editable: bool, can_
             let (pill_rect, _) = ui.allocate_exact_size(vec2(150.0, 24.0), Sense::hover());
             let mut pill_ui =
                 ui.new_child(UiBuilder::new().max_rect(pill_rect).layout(Layout::right_to_left(Align::Center)));
-            widgets::pill(&mut pill_ui, tone, status, false);
+            match row.downloading {
+                Some(done) => {
+                    pill_ui.label(
+                        RichText::new(format!("{:.0} %", done * 100.0)).font(theme::semibold(12.0)).color(p.text),
+                    );
+                    widgets::progress(&mut pill_ui, done, p.accent, 96.0);
+                }
+                None => {
+                    widgets::pill(&mut pill_ui, tone, status, false);
+                }
+            }
             ui.add_space(12.0);
             let size = details.map(|d| d.file_size.max(0) as u64).or(local.map(|x| x.size)).unwrap_or(0);
             if size > 0 {
@@ -464,5 +560,55 @@ mod tests {
         assert_eq!(entry_state(Some(1), None, None), EntryState::Missing);
         assert_eq!(entry_state(None, None, Some(&local)), EntryState::LocalFile);
         assert_eq!(file_title("/mods/Better Thralls.pak"), "Better Thralls");
+    }
+
+    // ModListDisplayChecks: sort, search, regex, reset; the stored order never changes.
+    #[test]
+    fn the_view_sorts_and_searches_without_touching_the_list() {
+        let mut details = HashMap::new();
+        for (id, title, updated, size) in
+            [(1, "beta Walls", 300, 50), (2, "Alpha Decor", 0, 500), (3, "Gamma Building", 100, 5)]
+        {
+            let mut d = published(id, UgcStatus::UpToDate, 440_900);
+            d.title = title.into();
+            d.time_updated = updated;
+            d.file_size = size;
+            details.insert(id, d);
+        }
+        let entries: Vec<String> = ["1", "2", "3", "/mods/Local Torches.pak"].map(String::from).to_vec();
+        let mut view = ModListView::default();
+        view.local.insert(entries[3].clone(), Some(Local { path: "/mods/Local Torches.pak".into(), size: 70 }));
+        let order = |view: &ModListView| view.filter(&entries, &details).order;
+        assert!(!view.is_active());
+        assert_eq!(order(&view), [0, 1, 2, 3], "load order");
+
+        view.sort = 1;
+        assert_eq!(order(&view), [2, 0, 1, 3], "updated: without a time last");
+        view.descending = true;
+        assert_eq!(order(&view), [0, 2, 1, 3], "descending: still last");
+        view.sort = 2;
+        view.descending = false;
+        assert_eq!(order(&view), [1, 0, 2, 3], "name without case");
+        view.sort = 3;
+        view.descending = true;
+        assert_eq!(order(&view), [1, 3, 0, 2], "size, local files by their size");
+
+        view.sort = 0;
+        view.descending = false;
+        view.search = "build|DECOR".into();
+        assert_eq!(order(&view), [1, 2], "regex without case over the title");
+        view.search = "^3$".into();
+        assert_eq!(order(&view), [2], "the entry (workshop ID)");
+        view.search = "torch".into();
+        assert_eq!(order(&view), [3], "the file path");
+        assert!(view.is_active());
+        view.search = "(".into();
+        let filtered = view.filter(&entries, &details);
+        assert!(filtered.order.is_empty() && filtered.error == Some("ModViewInvalidRegex"));
+        assert_eq!(count_label(Lang::En, &view, &entries, &details), "0 / 4 mods");
+        view.sort = 2;
+        view.reset();
+        assert!(!view.is_active() && view.search.is_empty() && view.sort == 0);
+        assert_eq!(count_label(Lang::En, &view, &entries, &details), "4 Mods");
     }
 }

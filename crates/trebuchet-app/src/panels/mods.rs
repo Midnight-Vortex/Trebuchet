@@ -7,7 +7,7 @@ use crate::i18n::{Lang, LangExt};
 use crate::mod_list::{self, ListAction};
 use crate::profile_menu;
 use crate::theme::{self, Palette};
-use crate::widgets::{self, Kind, Tone, button, chip, search_field, segmented};
+use crate::widgets::{self, Kind, Tone, button, chip};
 use egui::{Align, Layout, RichText, Ui};
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     };
     let mut entries = entries;
     ensure_details(s, &entries, false);
-    let (count, bytes, outdated) = mod_list::totals(&entries, &s.mod_details, &s.mods_view);
+    let (bytes, outdated) = mod_list::totals(&entries, &s.mod_details, &s.mods_view);
 
     // Actions of the list.
     ui.horizontal(|ui| {
@@ -87,21 +87,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         });
     });
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        search_field(ui, &mut s.mods_view.search, l.tr("ModViewSearch"), 340.0);
-        ui.add_space(6.0);
-        let options = [
-            (icon::LIST_BULLETS, l.t("Reihenfolge", "Load order")),
-            ("", l.t("Name", "Name")),
-            ("", l.t("Größe", "Size")),
-            ("", l.t("Aktualisiert", "Updated")),
-        ];
-        segmented(ui, "mod-sort", &options, &mut s.mods_view.sort);
-    });
+    mod_list::toolbar(ui, l, &mut s.mods_view);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        chip(ui, Tone::Neutral, &format!("{count} Mods"));
+        chip(ui, Tone::Neutral, &mod_list::count_label(l, &s.mods_view, &entries, &s.mod_details));
         chip(ui, Tone::Neutral, &l.size(bytes)).on_hover_text(l.tr("ModlistSizeTip"));
         if !outdated.is_empty() {
             chip(ui, Tone::Warning, &format!("{} {}", outdated.len(), l.t("zu laden", "to download")));
@@ -110,7 +100,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             widgets::pill(ui, Tone::Info, l.t("Lade Daten von Steam …", "Loading data from Steam …"), true);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let hint = if s.mods_view.sort == 0 && s.mods_view.search.is_empty() {
+            let hint = if !s.mods_view.is_active() {
                 l.t("Ziehen ändert die Ladereihenfolge", "Drag to change the load order")
             } else {
                 l.tr("ModViewVisualOnly")
@@ -119,12 +109,20 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         });
     });
     ui.add_space(10.0);
+    let (can_download, progress) = download_state(s);
     match mod_list::show(
         ui,
         l,
         &mut entries,
         &mut s.mods_view,
-        &mod_list::Sources { details: &s.mod_details, workshop: &workshop, thumbs: &s.thumbs, editable: true },
+        &mod_list::Sources {
+            details: &s.mod_details,
+            workshop: &workshop,
+            thumbs: &s.thumbs,
+            editable: true,
+            can_download,
+            progress,
+        },
     ) {
         Some(ListAction::Changed) => {
             if let Some(profile) = s.mod_lists.profile.as_mut() {
@@ -161,6 +159,17 @@ pub fn ensure_details(s: &mut AppState, entries: &[String], fresh: bool) {
 
 /// Downloads the workshop mods `ids` (`ModListViewModel.UpdateMods`), with the progress of Steam; then the details
 /// are read again. Not while the game or a server runs, as in the original.
+/// Whether mods may be downloaded now (`CanDownloadMods`: Steam is there, no game, server or download runs) and the
+/// mod Steam downloads now with its done part.
+pub fn download_state(s: &AppState) -> (bool, Option<(u64, f32)>) {
+    let Some(steam) = &s.steam else { return (false, None) };
+    let can = !s.busy.load(std::sync::atomic::Ordering::Relaxed);
+    let last = steam.progress().last();
+    let progress = (steam.status() != trebuchet_steam::SteamStatus::StandBy && last.published_id != 0)
+        .then(|| (last.published_id, last.fraction().unwrap_or(0.0) as f32));
+    (can, progress)
+}
+
 pub fn update_mods(s: &mut AppState, ids: Vec<u64>) {
     let Some(steam) = s.steam.clone() else { return };
     if ids.is_empty() {
