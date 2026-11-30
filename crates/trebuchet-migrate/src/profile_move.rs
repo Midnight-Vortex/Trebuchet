@@ -597,14 +597,15 @@ mod tests {
 
     #[test]
     fn map_path_follows_the_moved_folders() {
-        let source = Path::new("/data/old");
-        let target = Path::new("/data/new");
-        let save = Path::new("/data/old/Enhanced/ServerProfiles/Server");
+        // Absolute on every platform (a path starting with "/" gets the current drive on Windows).
+        let root = if cfg!(windows) { PathBuf::from(r"C:\data") } else { PathBuf::from("/data") };
+        let (source, target) = (root.join("old"), root.join("new"));
+        let save = source.join("Enhanced").join("ServerProfiles").join("Server");
         assert_eq!(
-            map_path(save, source, target, EDITION),
-            Some(PathBuf::from("/data/new/Enhanced/ServerProfiles/Server"))
+            map_path(&save, &source, &target, EDITION),
+            Some(target.join("Enhanced").join("ServerProfiles").join("Server"))
         );
-        assert_eq!(map_path(Path::new("/elsewhere"), source, target, EDITION), None);
+        assert_eq!(map_path(&root.join("elsewhere"), &source, &target, EDITION), None);
     }
 
     #[cfg(unix)]
