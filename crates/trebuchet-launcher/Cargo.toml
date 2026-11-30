@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 trebuchet-core.workspace = true
 trebuchet-data.workspace = true
+trebuchet-discord.workspace = true
 trebuchet-ini.workspace = true
 trebuchet-net.workspace = true
 trebuchet-os.workspace = true

@@ -98,7 +98,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Verbindung und Dienst (nur Guilds-Intent, eine Guild, Zustände) | 🟡 | `trebuchet-discord` (`service`, `connection`, `twilight_transport`) | Zustandsautomat und Lebenszyklus mit Tests gegen Fakes; echte Anbindung über twilight 0.18 (ein Shard, nur Guilds). Fehlt: Live-Test gegen Discord, Anbindung in App/Launcher |
+| Verbindung und Dienst (nur Guilds-Intent, eine Guild, Zustände) | 🟡 | `trebuchet-discord` (`service`, `connection`, `twilight_transport`) | Zustandsautomat und Lebenszyklus mit Tests gegen Fakes; echte Anbindung über twilight 0.18 (ein Shard, nur Guilds). Brücke zum Launcher `trebuchet-launcher::bot` (`LauncherBotActions`: alle Aktionen mit 30-s-Übergabe und 2-s-Antwort, geteilte Statusabfrage, Mod-Versionen, Änderungsnotizen). Fehlt: Live-Test gegen Discord, Host in App und Boulder |
 | Slash-Befehle und Stufen | ✅ | `trebuchet-discord` (`command`, `command_registry`, `handler`) | Nur in der Guild registriert; Rückfall ohne Flags bei HTTP 400, globale Befehle werden geleert |
 | Rechtemodell (10 Prüfungen, fail-closed) | ✅ | `trebuchet-discord` (`authorizer`, `policy`, `gate`) | Reihenfolge der Prüfungen, neutrale Absagen; Checks portiert |
 | Ratenlimits, offene Rückfragen, Verschiebe-Budget | ✅ | `trebuchet-discord` (`questions`, `gate`) | Cooldown, Sperre, Nonces, `tb1:`-IDs, Budget |
@@ -106,7 +106,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Statusnachricht (Inhalt, Farben, Buttons, Abläufe, Custom-IDs, Aktualisierung) | ✅ | `trebuchet-discord` (`status_message`, `board`) | Mit Board-Checks |
 | Audit-Log (Datei, Kanal, Webhook) | ✅ | `trebuchet-discord` (`audit`, `audit_feed`, `audit_texts`) | `logs/discord-bot-audit-<yyyyMM>.log`, Texte de/en |
 | Community-Log | ✅ | `trebuchet-discord` (`community_log`) | Mit Checks |
-| Mod-Update-Log | 🟡 | `trebuchet-discord` (`mod_updates`) | Regeln und Speicher mit Tests. Fehlt: Quelle der Mod-Versionen (Launcher, `BotModUpdates`) |
+| Mod-Update-Log | 🟡 | `trebuchet-discord` (`mod_updates`) | Regeln und Speicher mit Tests. Quelle der Mod-Versionen: `LauncherBotActions` (`BotModUpdates`) |
 | Bot-Identität (Name/Bild, sicherer Abruf) | ✅ | `trebuchet-discord` (`identity`) | Bild als Data-URI für twilight |
 | Webhook-Regeln | ✅ | `trebuchet-discord` (`webhook`) | Nur discord.com-Webhooks, Prüfungen portiert |
 | Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | 🟡 | `trebuchet-discord` (`secrets`, `token`), `trebuchet-os` (DPAPI, Mutex) | Logik hinter `SecretStore`/`BotTokenLocks`, Token-Fingerabdruck und Schwärzung; `TREBUCHET_DISCORD_TOKEN`. Adapter `DpapiSecretStore` und `OsTokenLocks` auf `trebuchet-os` |

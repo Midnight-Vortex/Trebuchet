@@ -7,6 +7,7 @@
 //! | Module | Contents | C# origin |
 //! |---|---|---|
 //! | [`handle`] | The launcher thread, the handle | (new: the UI thread of the original) |
+//! | [`bot`] | The Discord bot's actions on the launcher | `DiscordBot/LauncherBotActions.cs` |
 //! | [`launcher`] | Starts, stops, restarts, countdowns, pauses, update rounds, the tick | `Services/Launcher.cs` |
 //! | [`tick_loop`] | The tick every 2 s with its watchdog | `Services/LauncherTickLoop.cs`, `TrebuchetApp.cs` |
 //! | [`snapshot`] | Snapshot, status, events | `LauncherServerStatus.cs`, the events of `Launcher.cs` |
@@ -21,6 +22,7 @@
 //! | [`clock`], [`state`], [`util`] | Time, small value types, helpers | `ProcessState.cs`, `SequenceProgress.cs` |
 
 pub mod backup;
+pub mod bot;
 pub mod clock;
 pub mod guards;
 pub mod handle;
@@ -40,6 +42,7 @@ pub mod util;
 #[cfg(test)]
 mod testing;
 
+pub use bot::LauncherBotActions;
 pub use handle::{LauncherHandle, LauncherThread, spawn_launcher};
 pub use launcher::{Launcher, LauncherDeps, LauncherError, LauncherOptions, UpdateCheck};
 pub use settings::SettingsStore;

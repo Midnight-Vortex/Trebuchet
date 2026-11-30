@@ -21,6 +21,7 @@ trebuchet-os.workspace = true
 trebuchet-support.workspace = true
 trebuchet-discord.workspace = true
 trebuchet-launcher.workspace = true
+trebuchet-net.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe.workspace = true
 egui.workspace = true
