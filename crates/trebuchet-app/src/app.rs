@@ -206,6 +206,9 @@ pub struct AppState {
     /// When the details of a mod were last asked for: one Steam did not answer is asked again after a minute.
     pub details_requested: std::collections::HashMap<u64, std::time::Instant>,
     pub details_loading: bool,
+    /// Where the visible page ends, in the coordinates the panel draws in (they move with the scrolled page, so a
+    /// panel that fills the window to here never grows by scrolling).
+    pub page_bottom: f32,
     /// The Toolbox panel.
     pub toolbox: crate::panels::toolbox::ToolboxView,
     /// The workshop search window.
@@ -726,6 +729,7 @@ impl AppState {
             mod_details,
             details_requested: Default::default(),
             details_loading: false,
+            page_bottom: 0.0,
             toolbox: Default::default(),
             launcher,
             launcher_settings,
@@ -914,12 +918,7 @@ impl eframe::App for TrebuchetApp {
                 24
             };
             Frame::new().inner_margin(Margin { left: 32, right: 32, top, bottom: 8 }).show(ui, |ui| topbar(ui, state));
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                Frame::new().inner_margin(Margin { left: 32, right: 32, top: 8, bottom: 32 }).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    panels::show(ui, state);
-                });
-            });
+            page(ui, state);
         });
 
         if custom_frame {
@@ -1458,6 +1457,22 @@ fn topbar(ui: &mut Ui, s: &mut AppState) {
     ui.add_space(14.0);
 }
 
+/// Space below the panel on the page.
+pub const PAGE_MARGIN_BOTTOM: i8 = 32;
+
+/// The panel below the top bar; the page scrolls when the panel does not fit. Tells the panel where the visible page
+/// ends (`AppState::page_bottom`).
+fn page(ui: &mut Ui, state: &mut AppState) -> egui::scroll_area::ScrollAreaOutput<()> {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+        // The top of the content (moved up by what is scrolled) and the height of what shows of it.
+        state.page_bottom = ui.max_rect().top() + viewport.height();
+        Frame::new().inner_margin(Margin { left: 32, right: 32, top: 8, bottom: PAGE_MARGIN_BOTTOM }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            panels::show(ui, state);
+        });
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1483,6 +1498,61 @@ mod tests {
         assert_eq!(PanelId::Mods.shortcut(), 2);
         assert_eq!(PanelId::Settings.shortcut(), 9);
         assert_eq!(PanelId::Consoles.group().label.0, "Server");
+    }
+
+    /// Draws the page of `panel` in a window of 1000 × `height` points, with `scroll` points of mouse wheel over the
+    /// margin left of the panel (only the page scrolls there); the height of the page and of the window then.
+    fn scrolled_page(s: &mut AppState, ctx: &egui::Context, height: f32, wheel: &[f32]) -> (f32, f32) {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, height));
+        let mut out = None;
+        for frame in 0..(wheel.len() + 20) {
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            input.events.push(egui::Event::PointerMoved(pos2(10.0, height / 2.0)));
+            if let Some(&delta) = wheel.get(frame) {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -delta),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut output = ctx.run_ui(input, |ui| out = Some(page(ui, s)));
+            // Headless: no renderer takes the font textures.
+            output.textures_delta.clear();
+        }
+        let out = out.expect("drawn");
+        (out.content_size.y, out.inner_rect.height())
+    }
+
+    // The console took the height from where it was down to the bottom of the window, measured on the scrolled page:
+    // every step scrolled made it as much taller, so the page scrolled on without end.
+    #[test]
+    fn the_console_page_does_not_grow_when_scrolled() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut s = AppState::new(&Options { demo: true, ..Default::default() }, ctx.clone(), rt.handle().clone());
+        s.panel = PanelId::Consoles;
+        // Every tab (log, players, INI files), then the place of a console in its own window.
+        let mut tab = 0;
+        loop {
+            let popped = !panels::console::select_tab_at(&mut s, 0, tab);
+            s.store.ui.set_instance_popup(0, popped);
+            for height in [900.0, 500.0] {
+                let (still, window) = scrolled_page(&mut s, &ctx, height, &[]);
+                let (scrolled, _) = scrolled_page(&mut s, &ctx, height, &[400.0; 10]);
+                assert!(scrolled <= still, "tab {tab}: {scrolled} after scrolling, {still} before (window {window})");
+                if height == 900.0 {
+                    assert!(still <= window, "tab {tab}: the console fits a large window: {still} in {window}");
+                }
+            }
+            if popped {
+                break;
+            }
+            tab += 1;
+        }
+        assert!(tab > 3, "log tabs and INI files");
+        drop(rt);
     }
 
     #[test]

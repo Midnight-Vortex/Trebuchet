@@ -459,6 +459,14 @@ fn dock(s: &mut AppState, instance: usize) {
     s.store.changed(File::Ui);
 }
 
+/// Opens the `index`th tab of the console of `instance` for tests outside; false past the last tab.
+#[cfg(test)]
+pub(crate) fn select_tab_at(s: &mut AppState, instance: usize, index: usize) -> bool {
+    let Some(tab) = Tab::all().nth(index) else { return false };
+    select_tab(s, instance, tab);
+    true
+}
+
 /// Opens a tab (`OnSelectTab`): an INI tab loads its file unless it holds unsaved changes.
 fn select_tab(s: &mut AppState, instance: usize, tab: Tab) {
     let path = match tab {

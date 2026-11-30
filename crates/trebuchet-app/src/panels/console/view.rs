@@ -25,14 +25,12 @@ const LOG_FONT_SIZE: f32 = 12.5;
 const LINE_GAP: f32 = 5.0;
 /// Width of the category column, in characters.
 const CATEGORY_WIDTH: usize = 15;
-/// Height of the send box.
-const SEND_BOX_HEIGHT: f32 = 52.0;
+/// Height of the send box with the gap above it, until it was measured (see `body`).
+const SEND_BOX_HEIGHT: f32 = 70.0;
 /// The log never gets lower than this (a low window scrolls the panel instead).
 const MIN_LOG_HEIGHT: f32 = 220.0;
-/// Bottom margin of the panel in the main window.
-const PANEL_BOTTOM: f32 = 34.0;
-/// Bottom margin of a pop-out window.
-const POPUP_BOTTOM: f32 = 18.0;
+/// Bottom margin of the panel in the main window (that of the page).
+const PANEL_BOTTOM: f32 = crate::app::PAGE_MARGIN_BOTTOM as f32;
 
 /// The Server Consoles panel.
 pub fn show(ui: &mut Ui, s: &mut AppState) {
@@ -58,7 +56,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     if s.store.ui.instance_popup(instance) {
         docked_placeholder(ui, s, instance);
     } else {
-        body(ui, s, instance, PANEL_BOTTOM);
+        body(ui, s, instance, s.page_bottom - PANEL_BOTTOM);
     }
 }
 
@@ -66,6 +64,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
 pub fn popup_body(ui: &mut Ui, s: &mut AppState, instance: usize) -> bool {
     let l = s.lang;
     let mut dock = false;
+    // The window does not scroll: the console ends where its area does.
+    let end = ui.max_rect().bottom();
     ui.horizontal(|ui| {
         state(ui, s, instance);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -74,7 +74,7 @@ pub fn popup_body(ui: &mut Ui, s: &mut AppState, instance: usize) -> bool {
         });
     });
     ui.add_space(12.0);
-    body(ui, s, instance, POPUP_BOTTOM);
+    body(ui, s, instance, end);
     dock
 }
 
@@ -164,7 +164,7 @@ fn log_controls(ui: &mut Ui, s: &mut AppState, instance: usize) {
 fn docked_placeholder(ui: &mut Ui, s: &mut AppState, instance: usize) {
     let p = Palette::current(ui.ctx());
     let l = s.lang;
-    let height = (ui.clip_rect().bottom() - ui.cursor().top() - PANEL_BOTTOM).max(MIN_LOG_HEIGHT);
+    let height = fill_height(ui, s.page_bottom - PANEL_BOTTOM, 0.0);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter();
@@ -197,8 +197,15 @@ fn docked_placeholder(ui: &mut Ui, s: &mut AppState, instance: usize) {
     }
 }
 
-/// Tabs, the row of the tab (filters, players, INI file), the log or the editor, the send box.
-fn body(ui: &mut Ui, s: &mut AppState, instance: usize, bottom: f32) {
+/// From here down to `end` (where the panel ends in the window), less `reserve`; at least `MIN_LOG_HEIGHT`. Measured
+/// to the bottom of the clip area, the console grew by every step the page was scrolled and the page scrolled on
+/// without end; `end` moves with the page.
+fn fill_height(ui: &Ui, end: f32, reserve: f32) -> f32 {
+    (end - ui.cursor().top() - reserve).max(MIN_LOG_HEIGHT)
+}
+
+/// Tabs, the row of the tab (filters, players, INI file), the log or the editor, the send box, down to `end`.
+fn body(ui: &mut Ui, s: &mut AppState, instance: usize, end: f32) {
     let Some(tab) = s.console.console(instance).map(|c| c.tab) else { return };
     tabs(ui, s, instance, tab);
     ui.add_space(14.0);
@@ -217,13 +224,20 @@ fn body(ui: &mut Ui, s: &mut AppState, instance: usize, bottom: f32) {
         }
         Tab::Log(_) => {}
     }
-    let height = (ui.clip_rect().bottom() - ui.cursor().top() - SEND_BOX_HEIGHT - 10.0 - bottom).max(MIN_LOG_HEIGHT);
+    // What follows the log (the gap and the send box) as tall as it was in the last frame, so that the panel fits the
+    // window exactly and the page has nothing to scroll.
+    let tail_id = egui::Id::new(("console-tail", instance));
+    let tail = ui.data(|d| d.get_temp::<f32>(tail_id)).unwrap_or(SEND_BOX_HEIGHT);
+    let height = fill_height(ui, end, tail);
     match tab {
         Tab::Log(log) => log_view(ui, s, instance, log, height),
         Tab::Ini(file) => ini_editor(ui, s, instance, file, height),
     }
+    let log_bottom = ui.min_rect().bottom();
     ui.add_space(10.0);
     send_box(ui, s, instance);
+    let measured = ui.min_rect().bottom() - log_bottom;
+    ui.data_mut(|d| d.insert_temp(tail_id, measured));
 }
 
 /// The tabs (they wrap in a narrow window); an INI tab with unsaved changes has a dot.
@@ -361,27 +375,28 @@ fn log_view(ui: &mut Ui, s: &mut AppState, instance: usize, tab: LogTab, height:
     console.jump = false;
     console.seen[tab.index()] = generation;
     let buffer = console.log_mut(tab);
-    Frame::new()
+    let frame = Frame::new()
         .fill(p.console_bg)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let inner = (height - 28.0).max(60.0);
-            ui.set_height(inner);
-            ScrollArea::vertical()
-                .id_salt(("console-log", instance, tab))
-                .auto_shrink([false, false])
-                .max_height(inner)
-                .show_viewport(ui, |ui, viewport| {
-                    let shown = |line: &LogLine| {
-                        tab != LogTab::Console || InstanceConsole::console_shows(line, server_log, trebuchet)
-                    };
-                    let empty = l.t("Noch keine Zeilen.", "No lines yet.");
-                    log_lines(ui, buffer, shown, viewport, p, jump, empty);
-                });
-        });
+        .inner_margin(Margin::symmetric(16, 14));
+    // The frame is `height` tall with its margins and its border.
+    let inner = (height - frame.total_margin().sum().y).max(60.0);
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_height(inner);
+        ScrollArea::vertical()
+            .id_salt(("console-log", instance, tab))
+            .auto_shrink([false, false])
+            .max_height(inner)
+            .show_viewport(ui, |ui, viewport| {
+                let shown = |line: &LogLine| {
+                    tab != LogTab::Console || InstanceConsole::console_shows(line, server_log, trebuchet)
+                };
+                let empty = l.t("Noch keine Zeilen.", "No lines yet.");
+                log_lines(ui, buffer, shown, viewport, p, jump, empty);
+            });
+    });
 }
 
 /// Rows a line takes at `columns` characters per row (an estimate until it was laid out: words wrap whole).
@@ -492,44 +507,43 @@ fn ini_editor(ui: &mut Ui, s: &mut AppState, instance: usize, file: IniFile, hei
     let Some(console) = s.console.console_mut(instance) else { return };
     let tab = &mut console.ini[file.index()];
     let font = FontId::monospace(LOG_FONT_SIZE);
-    Frame::new()
+    let frame = Frame::new()
         .fill(p.console_bg)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(12, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let inner = (height - 24.0).max(60.0);
-            ui.set_height(inner);
-            ScrollArea::both()
-                .id_salt(("console-ini", instance, file))
-                .auto_shrink([false, false])
-                .max_height(inner)
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        let rows = tab.text.split('\n').count().max(1);
-                        let digits = rows.to_string().len();
-                        let numbers: Vec<String> = (1..=rows).map(|n| format!("{n:>digits$}")).collect();
-                        ui.label(RichText::new(numbers.join("\n")).font(font.clone()).color(p.text_faint));
-                        let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
-                            ui.fonts_mut(|f| f.layout_job(ini_job(text.as_str(), p)))
-                        };
-                        ui.add(
-                            egui::TextEdit::multiline(&mut tab.text)
-                                .id_salt(("console-ini-text", instance, file))
-                                .code_editor()
-                                .font(font.clone())
-                                .frame(Frame::NONE)
-                                .margin(Margin::ZERO)
-                                .desired_rows(rows)
-                                .desired_width(f32::INFINITY)
-                                .lock_focus(true)
-                                .layouter(&mut layouter),
-                        );
-                    });
+        .inner_margin(Margin::symmetric(12, 12));
+    let inner = (height - frame.total_margin().sum().y).max(60.0);
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_height(inner);
+        ScrollArea::both().id_salt(("console-ini", instance, file)).auto_shrink([false, false]).max_height(inner).show(
+            ui,
+            |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let rows = tab.text.split('\n').count().max(1);
+                    let digits = rows.to_string().len();
+                    let numbers: Vec<String> = (1..=rows).map(|n| format!("{n:>digits$}")).collect();
+                    ui.label(RichText::new(numbers.join("\n")).font(font.clone()).color(p.text_faint));
+                    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                        ui.fonts_mut(|f| f.layout_job(ini_job(text.as_str(), p)))
+                    };
+                    ui.add(
+                        egui::TextEdit::multiline(&mut tab.text)
+                            .id_salt(("console-ini-text", instance, file))
+                            .code_editor()
+                            .font(font.clone())
+                            .frame(Frame::NONE)
+                            .margin(Margin::ZERO)
+                            .desired_rows(rows)
+                            .desired_width(f32::INFINITY)
+                            .lock_focus(true)
+                            .layouter(&mut layouter),
+                    );
                 });
-        });
+            },
+        );
+    });
 }
 
 /// The send box (`BottomToolbar`): method, text with history, Send.
