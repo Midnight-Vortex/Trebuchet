@@ -37,6 +37,8 @@ struct Context {
     /// The game, a server or a download runs (`TaskBlocker`, `Launcher.IsAnythingRunningOrStarting`).
     busy: Arc<AtomicBool>,
     sample: bool,
+    /// Downloads the servers (`None`: no Steam service).
+    steam: Option<Arc<trebuchet_steam::Steam>>,
 }
 
 impl Context {
@@ -48,6 +50,7 @@ impl Context {
             events: s.events.0.clone(),
             busy: s.busy.clone(),
             sample: s.sample,
+            steam: s.steam.clone(),
         }
     }
 
@@ -238,6 +241,7 @@ async fn usage_choice(dialogs: &Dialogs, cx: &mut Context) -> Flow<()> {
             tracing::info!(server_instance_count = count, "Changing server instance count");
             let count = count as i32;
             cx.edit(move |c| c.server_instance_count = count);
+            server_download(dialogs, cx).await;
         }
         _ => {
             cx.edit(|c| {
@@ -245,9 +249,69 @@ async fn usage_choice(dialogs: &Dialogs, cx: &mut Context) -> Flow<()> {
                 c.server_instance_count = 1;
             });
             find_conan_exiles(dialogs, cx, false).await?;
+            server_download(dialogs, cx).await;
         }
     }
     Ok(())
+}
+
+/// `OnBoardingServerDownload`: the servers of the configured instances are downloaded (instance 0 from Steam, the
+/// others copied from it) behind a progress dialog. A failure is told; unlike the original it does not end the
+/// set-up, the dashboard can update the servers later.
+async fn server_download(dialogs: &Dialogs, cx: &Context) -> bool {
+    let l = cx.lang;
+    let count = cx.config.server_instance_count.max(0) as usize;
+    let Some(steam) = cx.steam.clone().filter(|_| !cx.sample && count > 0) else { return false };
+    tracing::info!(count, "Downloading the servers");
+    let result =
+        with_steam_progress(dialogs, l.tr("UpdateServersLabel"), &steam, steam.update_server_instances(count)).await;
+    let error = match result {
+        Ok(true) => return true,
+        Ok(false) => l
+            .t(
+                "Der Server konnte nicht heruntergeladen werden, siehe Log.",
+                "The server could not be downloaded, see the log.",
+            )
+            .to_string(),
+        Err(e) => e.to_string(),
+    };
+    tracing::error!("Failed to download the servers: {error}");
+    dialogs.error(l.tr("UpdateServersLabel"), error).await;
+    false
+}
+
+/// A Steam operation behind a progress dialog whose cancel button stops it (`SetDownloaderProgress`).
+pub async fn with_steam_progress<T>(
+    dialogs: &Dialogs,
+    title: &str,
+    steam: &Arc<trebuchet_steam::Steam>,
+    operation: impl std::future::Future<Output = T>,
+) -> T {
+    let token = CancellationToken::new();
+    let progress = dialogs.progress(title, "", Some(token.clone()));
+    let report = progress.reporter();
+    let hub = steam.progress().clone();
+    let watch = tokio::spawn(async move {
+        loop {
+            if let Some(fraction) = hub.last().fraction() {
+                report(fraction);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    });
+    let cancel = {
+        let steam = steam.clone();
+        let token = token.clone();
+        tokio::spawn(async move {
+            token.cancelled().await;
+            steam.cancel_operation();
+        })
+    };
+    let result = operation.await;
+    watch.abort();
+    cancel.abort();
+    progress.close();
+    result
 }
 
 /// Opens a folder in the file manager.
@@ -285,8 +349,8 @@ pub fn remove_client(s: &AppState) {
     });
 }
 
-/// `ServerInstallationField`: another number of server instances. More instances are downloaded with the next
-/// server update (the launcher installs missing instances before it starts one).
+/// `ServerInstallationField`: another number of server instances; instances that are not installed yet are
+/// downloaded at once (`OnBoardingServerInstanceSelection`).
 pub fn change_instance_count(s: &AppState, count: i32) {
     let mut cx = Context::of(s);
     let count = count.clamp(0, 6);
@@ -296,7 +360,12 @@ pub fn change_instance_count(s: &AppState, count: i32) {
             dialogs.error(l.tr("OnBoardingServerInstanceCount"), l.tr("ProfileDirectoryBusy")).await;
             return;
         }
+        tracing::info!(server_instance_count = count, "Changing server instance count");
         cx.edit(move |c| c.server_instance_count = count);
+        let installed = cx.steam.as_ref().map_or(usize::MAX, |x| x.installed_instances());
+        if count as usize > installed {
+            server_download(&dialogs, &cx).await;
+        }
     });
 }
 

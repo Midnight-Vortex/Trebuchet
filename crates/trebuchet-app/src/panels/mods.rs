@@ -186,30 +186,8 @@ async fn run_with_progress(
     steam: &Arc<Steam>,
     ids: &[u64],
 ) -> Result<(), String> {
-    let token = tokio_util::sync::CancellationToken::new();
-    let progress = dialogs.progress(l.tr("UpdateMods"), "", Some(token.clone()));
-    let report = progress.reporter();
-    let hub = steam.progress().clone();
-    let watch = tokio::spawn(async move {
-        loop {
-            if let Some(fraction) = hub.last().fraction() {
-                report(fraction);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
-    });
-    let cancel = {
-        let steam = steam.clone();
-        let token = token.clone();
-        tokio::spawn(async move {
-            token.cancelled().await;
-            steam.cancel_operation();
-        })
-    };
-    let result = steam.update_mods(ids).await;
-    watch.abort();
-    cancel.abort();
-    progress.close();
+    let result =
+        crate::operations::with_steam_progress(dialogs, l.tr("UpdateMods"), steam, steam.update_mods(ids)).await;
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 

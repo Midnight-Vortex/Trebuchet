@@ -1090,6 +1090,10 @@ fn run(s: &mut AppState, model: &Model, act: Act) {
             let battle_eye = s.client.battleye;
             let connections = if connect { client_connections(s) } else { Vec::new() };
             s.spawn(move |dialogs, _| async move {
+                if !steam_client_running().await {
+                    dialogs.error(l.tr("OnBoardingSteamClientOffline"), l.tr("OnBoardingSteamClientOfflineSub")).await;
+                    return;
+                }
                 let auto_connect = if connect {
                     match connections.len() {
                         0 => {
@@ -1161,6 +1165,29 @@ fn instance_mods(s: &AppState, instance: usize) -> Vec<u64> {
         .resolve_mod_list(s.store.config.instance_modlist(instance))
         .map(|reference| files.mods_from_list(&reference))
         .unwrap_or_default()
+}
+
+/// `CheckForSteamClientRunning`: the game needs a logged-in Steam to play online. When the processes cannot be listed
+/// the start is not refused (the C# version refused it).
+async fn steam_client_running() -> bool {
+    const STEAM: &str = trebuchet_core::constants::STEAM_CLIENT_EXE;
+    let names: &[&str] = if cfg!(windows) { &[STEAM] } else { &[STEAM, "steam"] };
+    tokio::task::spawn_blocking(move || {
+        let mut failed = false;
+        for name in names {
+            match trebuchet_os::process::processes_by_name(name) {
+                Ok(found) if !found.is_empty() => return true,
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("Could not look for the Steam client: {e}");
+                    failed = true;
+                }
+            }
+        }
+        failed
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// The clipboard of the window is reached through egui on the UI thread; flows leave the text here.
