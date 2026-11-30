@@ -183,6 +183,8 @@ pub async fn send_within(
 const MAX_KNOWN_WEBHOOKS: usize = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
+/// Most bytes read of an answer of Discord (an error, the webhook object): a longer answer is not read to its end.
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
 
 /// The real webhook client (port of `HttpBotWebhookClient`): plain HTTPS to the webhook URL with one shared connection
 /// pool, no redirects, API version v10 named. Before the first message the webhook is asked which server it belongs to,
@@ -274,7 +276,7 @@ impl HttpBotWebhookClient {
             let response = request.send().await?;
             let status = response.status().as_u16();
             let retry = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
-            let body = response.text().await?;
+            let body = read_text_limited(response, MAX_ANSWER_BYTES).await?;
             Ok::<_, reqwest::Error>((status, retry, body))
         };
         tokio::select! {
@@ -319,6 +321,21 @@ impl BotWebhookClient for HttpBotWebhookClient {
     }
 }
 
+/// The body of an answer as text, read in chunks: empty when it is longer than `limit` bytes (the rest is not read).
+async fn read_text_limited(mut response: reqwest::Response, limit: usize) -> Result<String, reqwest::Error> {
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        return Ok(String::new());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > limit {
+            return Ok(String::new());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The URL with the version of the API named: the unversioned address stands for an old default (`Versioned`).
 pub fn versioned(url: &str) -> String {
     url.replace("/api/webhooks/", "/api/v10/webhooks/")
@@ -340,10 +357,11 @@ pub fn retry_after(header: Option<&str>, body: &str) -> Option<Duration> {
     {
         seconds = delta;
     }
-    if seconds < 0.0 || seconds.is_nan() {
+    // Infinite or huge numbers are no short wait (and would overflow a Duration).
+    if seconds < 0.0 || !seconds.is_finite() {
         return None;
     }
-    let wait = Duration::from_secs_f64(seconds + 0.1);
+    let wait = Duration::try_from_secs_f64(seconds + 0.1).ok()?;
     (wait <= MAX_RETRY_AFTER).then_some(wait)
 }
 
@@ -487,6 +505,12 @@ mod tests {
         assert_eq!(retry_after(Some("2"), "{}"), Some(Duration::from_secs_f64(2.1)));
         assert_eq!(retry_after(None, r#"{"retry_after": 30}"#), None);
         assert_eq!(retry_after(None, "not json"), None);
+        for huge in [r#"{"retry_after": 1e308}"#, r#"{"retry_after": "inf"}"#, r#"{"retry_after": "NaN"}"#] {
+            assert_eq!(retry_after(None, huge), None, "{huge}");
+        }
+        for header in ["inf", "infinity", "1e308", "1e20", "NaN"] {
+            assert_eq!(retry_after(Some(header), "{}"), None, "{header}");
+        }
         assert_eq!(
             refused(403, r#"{"code": 50013, "message": "Missing\nPermissions"}"#).to_string(),
             "Discord refused the webhook (HTTP 403 code 50013): Missing Permissions"
@@ -516,5 +540,38 @@ mod tests {
             send_within(&Slow, HOOK, &BotWebhookMessage::default(), ANY_SERVER, Duration::from_millis(20), &token)
                 .await;
         assert_eq!(result, Err(BotWebhookError::Failed("Discord did not answer in time.".into())));
+    }
+
+    /// Answers one request on 127.0.0.1 with `head` and then `body` (`endless`: again and again until the client goes).
+    async fn answer_once(head: &'static str, body: Vec<u8>, endless: bool) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            stream.write_all(head.as_bytes()).await.unwrap();
+            while stream.write_all(&body).await.is_ok() && endless {}
+            let _ = stream.shutdown().await;
+        });
+        format!("http://{address}/")
+    }
+
+    #[tokio::test]
+    async fn answers_are_read_up_to_a_limit() {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let short = answer_once("HTTP/1.1 429 X\r\nConnection: close\r\n\r\n", br#"{"retry_after":1}"#.to_vec(), false);
+        let response = http.get(short.await).send().await.unwrap();
+        assert_eq!(read_text_limited(response, MAX_ANSWER_BYTES).await.unwrap(), r#"{"retry_after":1}"#);
+        // No Content-Length and a body that never ends: abandoned at the limit instead of read into memory.
+        let endless = answer_once("HTTP/1.1 400 X\r\nConnection: close\r\n\r\n", vec![b'x'; 64 * 1024], true);
+        let response = http.get(endless.await).send().await.unwrap();
+        assert!(response.content_length().is_none());
+        let read = tokio::time::timeout(Duration::from_secs(10), read_text_limited(response, MAX_ANSWER_BYTES)).await;
+        assert_eq!(read.expect("not read to the end").unwrap(), "");
+        let announced = answer_once("HTTP/1.1 400 X\r\nContent-Length: 20000\r\n\r\n", vec![b'x'; 20_000], false);
+        let response = http.get(announced.await).send().await.unwrap();
+        assert_eq!(read_text_limited(response, MAX_ANSWER_BYTES).await.unwrap(), "");
     }
 }

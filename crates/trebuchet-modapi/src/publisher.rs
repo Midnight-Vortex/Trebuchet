@@ -25,6 +25,8 @@ use url::Url;
 
 /// One request at most this long.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The most bytes of a refusal that are read: a longer reason is not read at all (`ReadReason`: 1024 characters).
+const MAX_REASON_BYTES: usize = 1024;
 /// Reading what an instance runs at most this long.
 pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MIN_BACKOFF: Duration = Duration::from_secs(60);
@@ -148,12 +150,24 @@ impl ModApiTransport for HttpTransport {
             .map_err(transport_error)?;
         let code = response.status().as_u16();
         // Only the reason of a refusal is read, and only a short one.
-        let body = if code == 400 && response.content_length().is_none_or(|n| n <= 1024) {
-            response.text().await.unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let body = if code == 400 { read_reason(response).await } else { String::new() };
         Ok((code, body))
+    }
+}
+
+/// The text of a refusal, read in chunks: empty when it is longer than [`MAX_REASON_BYTES`] (the rest is not read, also
+/// without a `Content-Length`) or could not be read.
+async fn read_reason(mut response: reqwest::Response) -> String {
+    if response.content_length().is_some_and(|length| length > MAX_REASON_BYTES as u64) {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if bytes.len() + chunk.len() <= MAX_REASON_BYTES => bytes.extend_from_slice(&chunk),
+            Ok(Some(_)) | Err(_) => return String::new(),
+            Ok(None) => return String::from_utf8_lossy(&bytes).into_owned(),
+        }
     }
 }
 
@@ -483,7 +497,7 @@ pub fn backoff(failures: u32) -> Duration {
 
 /// The short reason of a 400 (`{"error":"invalid modlist entry"}`), cleaned; never more than a line.
 fn error_of(body: &str) -> String {
-    if body.len() > 1024 {
+    if body.len() > MAX_REASON_BYTES {
         return String::new();
     }
     serde_json::from_str::<serde_json::Value>(body)

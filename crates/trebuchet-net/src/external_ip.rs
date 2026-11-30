@@ -8,6 +8,8 @@ use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::http_body::{MAX_SHORT_BODY, read_text_limited};
+
 /// The endpoints asked in order (C# `Endpoints`).
 pub const EXTERNAL_IP_ENDPOINTS: [&str; 3] =
     ["https://api.ipify.org", "https://checkip.amazonaws.com", "https://icanhazip.com"];
@@ -106,10 +108,11 @@ impl ExternalIpProvider {
         (recent && !cache.address.is_empty()).then(|| cache.address.clone())
     }
 
-    /// One endpoint: a 2xx answer whose trimmed text is an IP address.
+    /// One endpoint: a 2xx answer whose trimmed text is an IP address. A longer answer than 16 KiB is no address and is
+    /// not read to its end.
     async fn ask(&self, endpoint: &str) -> Option<String> {
         let response = self.http.get(endpoint).timeout(EXTERNAL_IP_TIMEOUT).send().await.ok()?;
-        let text = response.error_for_status().ok()?.text().await.ok()?;
+        let text = read_text_limited(response.error_for_status().ok()?, MAX_SHORT_BODY).await?;
         let text = text.trim();
         text.parse::<IpAddr>().is_ok().then(|| text.to_owned())
     }
@@ -149,6 +152,21 @@ mod tests {
         assert_eq!(requests.lock().unwrap().len(), 3, "Cached for 10 minutes");
         assert_eq!(provider.get(true).await, "203.0.113.7");
         assert_eq!(requests.lock().unwrap().len(), 6, "Forced asks again");
+    }
+
+    #[tokio::test]
+    async fn long_answers_are_not_read() {
+        let padded = format!("203.0.113.9{}", " ".repeat(MAX_SHORT_BODY));
+        let (address, requests) = serve(move |request, _| match request.target.as_str() {
+            "/padded" => Reply::status(200, &padded),
+            _ => Reply::status(200, "203.0.113.7"),
+        })
+        .await;
+        let provider =
+            ExternalIpProvider::with_endpoints([format!("http://{address}/padded"), format!("http://{address}/ip")])
+                .with_http_client(client());
+        assert_eq!(provider.get(false).await, "203.0.113.7", "An answer over 16 KiB counts as no answer");
+        assert_eq!(requests.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

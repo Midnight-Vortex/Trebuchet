@@ -280,3 +280,45 @@ async fn failures_wait_longer_and_longer() {
     assert_eq!(s.server.count(), 4, "new settings are tried at once");
     s.publisher.shutdown();
 }
+
+/// Answers one request on 127.0.0.1 with `head` and then `body` (`endless`: again and again until the client goes).
+async fn answer_once(head: &'static str, body: Vec<u8>, endless: bool) -> Url {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        // The whole request (head and body) is read, so closing never resets the connection.
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            request.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&request).to_lowercase();
+            let complete = text.split_once("\r\n\r\n").is_some_and(|(head, rest)| {
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).map(str::trim);
+                rest.len() >= length.and_then(|l| l.parse().ok()).unwrap_or(0)
+            });
+            if read == 0 || complete {
+                break;
+            }
+        }
+        stream.write_all(head.as_bytes()).await.unwrap();
+        while stream.write_all(&body).await.is_ok() && endless {}
+        let _ = stream.shutdown().await;
+    });
+    Url::parse(&format!("http://{address}/push")).unwrap()
+}
+
+#[tokio::test]
+async fn refusals_are_read_only_up_to_a_limit() {
+    let transport = HttpTransport { client: reqwest::Client::builder().no_proxy().build().unwrap() };
+    let reason = br#"{"error":"invalid modlist entry"}"#.to_vec();
+    let short = answer_once("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n", reason, false).await;
+    let (code, body) = transport.post(&short, KEY, "{}".into()).await.unwrap();
+    assert_eq!((code, error_of(&body).as_str()), (400, "invalid modlist entry"));
+    // No Content-Length and a body that never ends: abandoned at 1 KiB instead of read into memory.
+    let endless = answer_once("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n", vec![b'x'; 64 * 1024], true);
+    let posted = tokio::time::timeout(Duration::from_secs(10), transport.post(&endless.await, KEY, "{}".into())).await;
+    assert_eq!(posted.expect("not read to the end"), Ok((400, String::new())));
+}

@@ -26,6 +26,7 @@ pub mod rest;
 pub mod source_query;
 pub mod webhook;
 
+mod http_body;
 mod text;
 mod time_fmt;
 

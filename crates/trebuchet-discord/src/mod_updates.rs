@@ -61,10 +61,13 @@ pattern!(
     r"\[/?(?:h[1-6]|b|i|u|strike|spoiler|noparse|hr|url|list|olist|quote|code|table|tr|th|td|tbody|img|previewyoutube|p|center|left|right|dynamiclink|steamgroup)(?:=[^\]]*)?\]"
 );
 pattern!(MASKED_LINK, r"\]\(");
+// A link written out (`https://…`, any scheme): Discord would make it clickable by itself.
+pattern!(BARE_LINK, r"[a-z][a-z0-9+.\-]*://\S*");
 pattern!(EXTRA_LINES, r"\n{3,}");
 
 /// Steam's BBCode to Discord's Markdown (port of `BotModNotes.ToMarkdown`). Links are shown as text and domain, never as
-/// links; only the beginning (four times the length shown) is worked on; at most `max_length` characters, cut with "…".
+/// links, also one written out without BBCode (only its domain is left, which Discord does not link); only the beginning
+/// (four times the length shown) is worked on; at most `max_length` characters, cut with "…".
 pub fn notes_to_markdown(notes: Option<&str>, max_length: usize) -> String {
     let Some(notes) = notes.filter(|n| !n.trim().is_empty()) else {
         return String::new();
@@ -90,9 +93,18 @@ pub fn notes_to_markdown(notes: Option<&str>, max_length: usize) -> String {
     text = ANY_TAG.replace_all(&text, "").into_owned();
     // A link an author wrote in Markdown is not one here either.
     text = MASKED_LINK.replace_all(&text, "]\\(").into_owned();
+    // Not in C#: a link written out stayed a link there.
+    text = BARE_LINK.replace_all(&text, |c: &Captures| without_link(&c[0])).into_owned();
     text = EXTRA_LINES.replace_all(&text, "\n\n").into_owned();
     let text = text.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n");
     shorten(text.trim(), max_length)
+}
+
+/// A written-out link as its domain (nothing for another scheme than http and https), with the punctuation it ended in
+/// kept. The whole word goes, so what is left can not join to a new link.
+fn without_link(word: &str) -> String {
+    let link = word.trim_end_matches(['.', ',', ':', ';', '!', '?', '\'', '"', ')', ']', '}', '>', '*', '_', '~', '|']);
+    format!("{}{}", domain_of(link).unwrap_or_default(), &word[link.len()..])
 }
 
 fn domain_of(link: &str) -> Option<String> {
@@ -483,8 +495,9 @@ mod tests {
         );
         assert_eq!(md("[url]https://example.org/a[/url]", 500), "example.org");
         assert_eq!(md("[url=javascript:alert(1)]click[/url] [url=ftp://x/y]ftp[/url]", 500), "click ftp");
-        assert_eq!(md("[url=https://a.com]t[/url](https://evil.example)", 500), "t [a.com]\\(https://evil.example)");
-        assert_eq!(md("see [here](https://evil.example) now", 500), "see [here]\\(https://evil.example) now");
+        assert_eq!(md("[url=https://a.com]t[/url](https://evil.example)", 500), "t [a.com]\\(evil.example)");
+        assert_eq!(md("see [here](https://evil.example) now", 500), "see [here]\\(evil.example) now");
+        assert_eq!(md("[url=https://a.com]https://evil.example/x[/url]", 500), "evil.example [a.com]");
         let started = std::time::Instant::now();
         let heavy = md(&"[b]".repeat(40000), 700);
         assert!(started.elapsed() < Duration::from_secs(2) && utf16_len(&heavy) <= 701);
@@ -498,6 +511,28 @@ mod tests {
         assert!(long.ends_with('…') && utf16_len(&long) <= 81 && long.starts_with(&"x".repeat(50)));
         let faces = md(&"😀".repeat(100), 51);
         assert!(!faces.is_empty() && utf16_len(&faces) <= 52 && faces.ends_with('…'));
+    }
+
+    #[test]
+    fn written_out_links_are_not_clickable() {
+        let md = |text: &str| notes_to_markdown(Some(text), 500);
+        assert_eq!(md("Download at https://example.org/files/v2.zip now."), "Download at example.org now.");
+        assert_eq!(
+            md("Wiki: HTTPS://Example.ORG/wiki, forum: http://forum.example.net."),
+            "Wiki: example.org, forum: forum.example.net."
+        );
+        assert_eq!(md("(see https://example.org/a_b)"), "(see example.org)");
+        assert_eq!(md("**https://example.org/x**"), "**example.org**");
+        assert_eq!(md("<https://example.org/x>"), "<example.org>");
+        assert_eq!(md("a https://a.com/x)https://evil.example b"), "a a.com b", "One word, one domain");
+        assert_eq!(md("steam://connect/1.2.3.4:7777 and ftp://files.example/x"), "and");
+        // Taking a link out never puts the halves of another one together.
+        for tricky in ["https:/x://https://evil.example", "https:/x:///evil.example", "hthttps://tps://evil.example"] {
+            let text = md(tricky);
+            assert!(!text.contains("://"), "{tricky} -> {text}");
+        }
+        assert_eq!(md("Version 2.1: fixed a::b and 10:30 times"), "Version 2.1: fixed a::b and 10:30 times");
+        assert!(md(&format!("{} https://example.org/end", "x".repeat(40))).ends_with(" example.org"));
     }
 
     #[test]

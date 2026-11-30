@@ -6,7 +6,8 @@
 //! * 15 s timeout for every send and receive; the connection is kept 300 s after its last use, then closed.
 //! * Packet: `i32 size, i32 id, i32 type, body, 0, 0` (little endian); the body is UTF-8 and `size` counts bytes.
 //!   A received size outside 10–4096 is an "Invalid packet".
-//! * Commands can be queued and flushed together ([`Rcon::send_many`]).
+//! * Commands can be queued and flushed together ([`Rcon::send_many`]). The queue holds at most 256 commands and a
+//!   command not sent within 60 s is dropped; [`Rcon::send_many`] keeps none of its commands after it returned.
 //! * A failed connect or authentication closes the connection and releases the lock: the next call tries again. A call
 //!   that is cancelled (its future dropped) closes the connection too, so no half-read answer is left behind.
 //! * One client per server run: dropping it closes the connection.
@@ -16,7 +17,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -24,7 +25,6 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::console::{ConsoleLogSource, PlayerSyncSchedule, parse_list_players};
-use crate::text::utf16_len;
 
 /// Timeout of each send and receive (C# `Rcon.Timeout`, 15 s).
 pub const RCON_TIMEOUT: Duration = Duration::from_secs(15);
@@ -32,8 +32,15 @@ pub const RCON_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an idle connection stays open after its last use (C# `Rcon.KeepAlive`, 300 s).
 pub const RCON_KEEP_ALIVE: Duration = Duration::from_secs(300);
 
-/// Longest command, in UTF-16 characters as .NET counts them (C# check `data.Length > 4086`).
+/// Longest command in UTF-8 bytes, so that its packet stays within [`MAX_PACKET_SIZE`]. A text never has more UTF-16
+/// characters than UTF-8 bytes, so the C# check `data.Length > 4086` is kept as well.
 pub const MAX_COMMAND_LENGTH: usize = 4086;
+
+/// Most commands waiting in the queue; more are refused with [`RconError::QueueFull`].
+pub const MAX_QUEUED_COMMANDS: usize = 256;
+
+/// A queued command not sent within this time is dropped: a command for a moment that has passed is not sent late.
+pub const MAX_QUEUE_AGE: Duration = Duration::from_secs(60);
 
 /// Smallest valid packet size (two i32 and the two terminating zeros).
 pub const MIN_PACKET_SIZE: i32 = 10;
@@ -65,6 +72,9 @@ pub enum RconError {
     /// The command is longer than [`MAX_COMMAND_LENGTH`] (C# `ArgumentOutOfRangeException`).
     #[error("Data must be less than 4086 characters.")]
     DataTooLong,
+    /// [`MAX_QUEUED_COMMANDS`] are already waiting (not in C#, whose queue had no limit).
+    #[error("Too many RCon commands are waiting to be sent.")]
+    QueueFull,
     /// The answer announced a size outside 10–4096.
     #[error("Invalid packet received (size=10<{0}<4096)")]
     InvalidPacketSize(i32),
@@ -186,6 +196,12 @@ struct Packet {
     body: String,
 }
 
+/// A queued command and when it was queued.
+struct Queued {
+    packet: Packet,
+    at: Instant,
+}
+
 impl Packet {
     /// Size, id, type, UTF-8 body and two zero bytes; the size counts bytes, not characters.
     fn encode(&self) -> Vec<u8> {
@@ -230,6 +246,20 @@ impl Drop for Exchange<'_> {
     }
 }
 
+/// Removes the commands of one [`Rcon::send_many`] call from the queue when the call ends, however it ends (error,
+/// failed answer, future dropped): what it did not send is never sent by a later flush.
+struct Unqueue<'a> {
+    queue: &'a std::sync::Mutex<VecDeque<Queued>>,
+    ids: &'a [i32],
+}
+
+impl Drop for Unqueue<'_> {
+    fn drop(&mut self) {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.retain(|queued| !self.ids.contains(&queued.packet.id));
+    }
+}
+
 /// Source RCON client of one server run (C# `Rcon`, interface `IRcon`).
 pub struct Rcon {
     endpoint: SocketAddr,
@@ -239,7 +269,8 @@ pub struct Rcon {
     instance: Option<i32>,
     log_sink: Option<RconLogSink>,
     next_id: AtomicI32,
-    queue: std::sync::Mutex<VecDeque<Packet>>,
+    queue: std::sync::Mutex<VecDeque<Queued>>,
+    queue_max_age: Duration,
     connection: Arc<Mutex<Connection>>,
     dropped: CancellationToken,
 }
@@ -256,6 +287,7 @@ impl Rcon {
             log_sink: None,
             next_id: AtomicI32::new(0),
             queue: std::sync::Mutex::new(VecDeque::new()),
+            queue_max_age: MAX_QUEUE_AGE,
             connection: Arc::new(Mutex::new(Connection::default())),
             dropped: CancellationToken::new(),
         }
@@ -302,9 +334,9 @@ impl Rcon {
         self.instance
     }
 
-    /// Number of queued commands not sent yet.
+    /// Number of queued commands not sent yet (without those waiting longer than [`MAX_QUEUE_AGE`]).
     pub fn queued(&self) -> usize {
-        self.queue().len()
+        self.pending().len()
     }
 
     /// Whether a connection is open (it may still turn out closed by the server at the next command).
@@ -317,7 +349,8 @@ impl Rcon {
     /// `Err` when the command is too long or connecting/authenticating failed (C# exceptions); a failed send or
     /// read is an `Ok` answer with [`RconResponse::error`] set, and closes the connection.
     pub async fn send(&self, data: &str) -> Result<RconResponse, RconError> {
-        let packet = self.command_packet(data)?;
+        check_command(data)?;
+        let packet = self.command_packet(data);
         let mut exchange = self.lock().await;
         self.ensure_connected(&mut exchange.connection).await?;
         let response = self.exchange(&mut exchange.connection, &packet).await;
@@ -330,25 +363,33 @@ impl Rcon {
         Ok(response)
     }
 
-    /// Queues a command for [`Self::flush_queue`] and returns its packet id (C# `QueueData`).
+    /// Queues a command for [`Self::flush_queue`] and returns its packet id (C# `QueueData`). Refused when
+    /// [`MAX_QUEUED_COMMANDS`] are waiting.
     pub fn queue_data(&self, data: &str) -> Result<i32, RconError> {
-        let packet = self.command_packet(data)?;
+        check_command(data)?;
+        let mut queue = self.pending();
+        if queue.len() >= MAX_QUEUED_COMMANDS {
+            return Err(RconError::QueueFull);
+        }
+        let packet = self.command_packet(data);
         let id = packet.id;
-        self.queue().push_back(packet);
+        queue.push_back(Queued { packet, at: Instant::now() });
         Ok(id)
     }
 
     /// Sends the queued commands over one connection (C# `FlushQueue`). Stops at the first failed answer. When
-    /// connecting fails the commands stay queued for the next attempt.
+    /// connecting fails the commands stay queued for the next attempt, but no longer than [`MAX_QUEUE_AGE`].
     pub async fn flush_queue(&self) -> Result<Vec<RconResponse>, RconError> {
-        if self.queue().is_empty() {
+        if self.pending().is_empty() {
             return Ok(Vec::new());
         }
         let mut exchange = self.lock().await;
         self.ensure_connected(&mut exchange.connection).await?;
+        // Commands that waited too long (also for the connection) are dropped now, before anything is sent.
+        drop(self.pending());
         let mut responses = Vec::new();
         loop {
-            let Some(packet) = self.queue().pop_front() else { break };
+            let Some(Queued { packet, .. }) = self.queue().pop_front() else { break };
             let response = self.exchange(&mut exchange.connection, &packet).await;
             let failed = response.error.is_some();
             responses.push(response);
@@ -366,19 +407,40 @@ impl Rcon {
 
     /// Queues several commands and flushes them together (C# `Send(IEnumerable<string>)`). Answers are in the order
     /// of the commands; a command without a matching answer (also a failed one, as in C#) gets [`RconResponse::empty`].
+    ///
+    /// Unlike C#, every command is checked before any is queued, and when the call returns (or is dropped) none of its
+    /// commands stays queued: one that was not sent (connection refused, an earlier answer failed) is never sent later,
+    /// so a caller that tries again sends each command once.
     pub async fn send_many<I, S>(&self, data: I) -> Result<Vec<RconResponse>, RconError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut ids = Vec::new();
-        for command in data {
-            ids.push(self.queue_data(command.as_ref())?);
+        let commands: Vec<S> = data.into_iter().collect();
+        for command in &commands {
+            check_command(command.as_ref())?;
         }
+        let ids: Vec<i32> = {
+            let mut queue = self.pending();
+            if queue.len() + commands.len() > MAX_QUEUED_COMMANDS {
+                return Err(RconError::QueueFull);
+            }
+            let at = Instant::now();
+            commands
+                .iter()
+                .map(|command| {
+                    let packet = self.command_packet(command.as_ref());
+                    let id = packet.id;
+                    queue.push_back(Queued { packet, at });
+                    id
+                })
+                .collect()
+        };
+        let _unqueue = Unqueue { queue: &self.queue, ids: &ids };
         let responses = self.flush_queue().await?;
         Ok(ids
-            .into_iter()
-            .map(|id| responses.iter().find(|r| r.id == id).cloned().unwrap_or_else(RconResponse::empty))
+            .iter()
+            .map(|id| responses.iter().find(|r| r.id == *id).cloned().unwrap_or_else(RconResponse::empty))
             .collect())
     }
 
@@ -406,20 +468,38 @@ impl Rcon {
         }
     }
 
-    fn queue(&self) -> MutexGuard<'_, VecDeque<Packet>> {
+    fn queue(&self) -> MutexGuard<'_, VecDeque<Queued>> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The queue without the commands that waited longer than the maximum age (they are dropped and logged).
+    fn pending(&self) -> MutexGuard<'_, VecDeque<Queued>> {
+        let mut queue = self.queue();
+        let before = queue.len();
+        // Commands are queued in time order: the expired ones are at the front.
+        while queue.front().is_some_and(|queued| queued.at.elapsed() > self.queue_max_age) {
+            queue.pop_front();
+        }
+        let dropped = before - queue.len();
+        if dropped > 0 {
+            tracing::warn!(
+                treb_source = "RCon",
+                instance = ?self.instance,
+                "{dropped} queued RCon command(s) dropped: not sent within {} s",
+                self.queue_max_age.as_secs()
+            );
+        }
+        queue
     }
 
     async fn lock(&self) -> Exchange<'_> {
         Exchange { connection: self.connection.lock().await, completed: false }
     }
 
-    fn command_packet(&self, data: &str) -> Result<Packet, RconError> {
-        if utf16_len(data) > MAX_COMMAND_LENGTH {
-            return Err(RconError::DataTooLong);
-        }
+    /// A command packet with the next id; the command must have passed [`check_command`].
+    fn command_packet(&self, data: &str) -> Packet {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        Ok(Packet { id, kind: RconPacketType::SERVERDATA_EXECCOMMAND, body: data.to_owned() })
+        Packet { id, kind: RconPacketType::SERVERDATA_EXECCOMMAND, body: data.to_owned() }
     }
 
     async fn ensure_connected(&self, connection: &mut Connection) -> Result<(), RconError> {
@@ -538,6 +618,16 @@ impl std::fmt::Debug for Rcon {
     }
 }
 
+/// Refuses a command whose packet would be larger than the protocol allows: more than [`MAX_COMMAND_LENGTH`] UTF-8
+/// bytes (the packet carries UTF-8). This also refuses everything C# refused (more than 4086 UTF-16 characters), since
+/// a text never has more UTF-16 characters than UTF-8 bytes.
+fn check_command(data: &str) -> Result<(), RconError> {
+    if data.len() > MAX_COMMAND_LENGTH {
+        return Err(RconError::DataTooLong);
+    }
+    Ok(())
+}
+
 /// Reads one answer packet (C# `EvaluateRconResponse`): size, id, type, null-terminated UTF-8 body, terminator.
 async fn read_packet<R>(reader: &mut BufReader<R>) -> Result<RconResponse, RconError>
 where
@@ -638,8 +728,115 @@ mod tests {
     async fn too_long_commands_are_refused() {
         let rcon = Rcon::new("127.0.0.1:1".parse().unwrap(), "x");
         assert_eq!(rcon.send(&"x".repeat(4087)).await, Err(RconError::DataTooLong));
-        assert_eq!(rcon.queue_data(&"😀".repeat(2044)), Err(RconError::DataTooLong), "Length counts UTF-16 units");
+        assert_eq!(rcon.queue_data(&"😀".repeat(2044)), Err(RconError::DataTooLong), "4088 UTF-16 units");
         assert_eq!(rcon.queued(), 0);
+    }
+
+    #[tokio::test]
+    async fn command_length_counts_utf8_bytes() {
+        let rcon = Rcon::new("127.0.0.1:1".parse().unwrap(), "x");
+        // 2044 UTF-16 characters (the C# check let them pass) but 4088 UTF-8 bytes: the packet would be too large.
+        assert_eq!(rcon.send(&"ü".repeat(2044)).await, Err(RconError::DataTooLong));
+        assert_eq!(rcon.queue_data(&"ü".repeat(2044)), Err(RconError::DataTooLong));
+        assert_eq!(rcon.queue_data(&"€".repeat(1400)), Err(RconError::DataTooLong), "4200 bytes");
+        assert_eq!(rcon.queued(), 0);
+        for longest in ["ü".repeat(2043), "x".repeat(4086), "😀".repeat(1021)] {
+            assert!(rcon.queue_data(&longest).is_ok(), "{} bytes", longest.len());
+            assert!(longest.len() as i32 + 10 <= MAX_PACKET_SIZE);
+        }
+        assert_eq!(rcon.queued(), 3);
+    }
+
+    #[tokio::test]
+    async fn send_many_checks_every_command_before_queueing() {
+        let rcon = Rcon::new("127.0.0.1:1".parse().unwrap(), "x");
+        let too_long = "x".repeat(4087);
+        assert_eq!(rcon.send_many(["a", too_long.as_str()]).await, Err(RconError::DataTooLong));
+        assert_eq!(rcon.queued(), 0, "\"a\" is not left behind for the next flush");
+    }
+
+    #[tokio::test]
+    async fn send_many_leaves_nothing_queued_when_the_server_is_unreachable() {
+        let (_holder, address) = reserved_port();
+        let rcon = Rcon::new(address, "test");
+        rcon.queue_data("queued before").unwrap();
+        for _ in 0..3 {
+            let result = tokio::time::timeout(Duration::from_secs(4), rcon.send_many(["a", "b"])).await.unwrap();
+            assert!(matches!(result, Err(RconError::Io { kind: io::ErrorKind::ConnectionRefused, .. })), "{result:?}");
+            assert_eq!(rcon.queued(), 1, "A retrying caller does not pile up duplicates; queue_data keeps its command");
+        }
+    }
+
+    #[tokio::test]
+    async fn send_many_drops_what_a_failed_flush_did_not_send() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let received = Arc::new(StdMutex::new(Vec::new()));
+        let seen = Arc::clone(&received);
+        tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let (auth, _, _) = read_raw(&mut first).await.unwrap();
+            write_raw(&mut first, auth, 2, "").await;
+            let (id, _, body) = read_raw(&mut first).await.unwrap();
+            seen.lock().unwrap().push(body.clone());
+            write_raw(&mut first, id, 0, &body.to_uppercase()).await;
+            let (_, _, body) = read_raw(&mut first).await.unwrap();
+            seen.lock().unwrap().push(body);
+            first.write_all(&5i32.to_le_bytes()).await.unwrap();
+            serve(&listener, move |body| {
+                seen.lock().unwrap().push(body.to_owned());
+                "fine".to_owned()
+            })
+            .await;
+        });
+        let rcon = Rcon::new(address, "secret").with_timeout(Duration::from_secs(5));
+        let answers = rcon.send_many(["first", "second", "third"]).await.unwrap();
+        assert_eq!(answers[0].response, "FIRST");
+        assert!(answers[1].is_empty() && answers[2].is_empty(), "{answers:?}");
+        assert_eq!(rcon.queued(), 0, "\"third\" was reported as not answered and is not sent later");
+        assert_eq!(rcon.send("fourth").await.unwrap().response, "fine");
+        assert!(rcon.flush_queue().await.unwrap().is_empty());
+        assert_eq!(*received.lock().unwrap(), ["first", "second", "fourth"]);
+    }
+
+    #[tokio::test]
+    async fn the_queue_has_a_size_and_an_age_limit() {
+        let mut rcon = Rcon::new("127.0.0.1:1".parse().unwrap(), "x");
+        rcon.queue_max_age = Duration::from_millis(100);
+        rcon.queue_data("stale").unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rcon.queued(), 0, "A command that waited too long is dropped");
+
+        rcon.queue_max_age = MAX_QUEUE_AGE;
+        for index in 0..MAX_QUEUED_COMMANDS {
+            rcon.queue_data(&format!("command {index}")).unwrap();
+        }
+        assert_eq!(rcon.queue_data("one more"), Err(RconError::QueueFull));
+        assert_eq!(rcon.send_many(["more"]).await, Err(RconError::QueueFull));
+        assert_eq!(rcon.queued(), MAX_QUEUED_COMMANDS);
+    }
+
+    #[tokio::test]
+    async fn stale_commands_are_not_sent_by_a_later_flush() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let received = Arc::new(StdMutex::new(Vec::new()));
+        let seen = Arc::clone(&received);
+        tokio::spawn(async move {
+            serve(&listener, move |body| {
+                seen.lock().unwrap().push(body.to_owned());
+                "ok".to_owned()
+            })
+            .await
+        });
+        let mut rcon = Rcon::new(address, "secret");
+        rcon.queue_max_age = Duration::from_millis(100);
+        rcon.queue_data("stale").unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rcon.queue_data("fresh").unwrap();
+        let answers = rcon.flush_queue().await.unwrap();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(*received.lock().unwrap(), ["fresh"]);
     }
 
     // ModListDisplayChecks --console-checks, RunIo: refused connections release the lock.

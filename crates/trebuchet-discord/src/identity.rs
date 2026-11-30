@@ -2,8 +2,8 @@
 //! name (2 to 32 characters) and the picture of the community log. Only what differs is changed, checked at most every 10
 //! minutes, a refused change is not tried again for an hour (Discord allows two name changes an hour), and the hash of the
 //! picture is remembered in `.identity`. The picture is fetched from this computer with care ([`HttpBotAvatarSource`]):
-//! https on port 443 only, no redirects, no proxy, public addresses only (checked at the connection), at most 4 MB, and the
-//! magic bytes of PNG, JPEG, GIF or WebP.
+//! https on port 443 only, no redirects, no proxy, public addresses only (a name is checked at the connection, an address
+//! in the link before), at most 4 MB, and the magic bytes of PNG, JPEG, GIF or WebP.
 
 use crate::discord_log::describe_error;
 use crate::interaction::BotError;
@@ -259,7 +259,8 @@ pub struct HttpBotAvatarSource {
     http: reqwest::Client,
 }
 
-/// Resolves a name and keeps only the addresses on the internet: only those are connected to.
+/// Resolves a name and keeps only the addresses on the internet: only those are connected to. A link with an address
+/// instead of a name never reaches a resolver: [`check_avatar_link`] checks that address.
 struct PublicResolver;
 
 impl reqwest::dns::Resolve for PublicResolver {
@@ -337,7 +338,8 @@ impl BotAvatarSource for HttpBotAvatarSource {
     }
 }
 
-/// An https link on port 443 without a user part (the first check of `FetchAsync`).
+/// An https link on port 443 without a user part (the first check of `FetchAsync`), whose host is a name or an address
+/// on the internet.
 pub fn check_avatar_link(url: &str) -> Result<url::Url, BotAccountError> {
     let refused = || {
         BotAccountError::Failed("The picture link must be an https link without a user part and without a port.".into())
@@ -348,7 +350,26 @@ pub fn check_avatar_link(url: &str) -> Result<url::Url, BotAccountError> {
         && parsed.username().is_empty()
         && parsed.password().is_none()
         && parsed.host_str().is_some_and(|h| !h.is_empty());
-    if ok { Ok(parsed) } else { Err(refused()) }
+    if !ok {
+        return Err(refused());
+    }
+    if !is_public_host(&parsed) {
+        return Err(BotAccountError::Failed(
+            "The picture could not be fetched: the address is not on the internet.".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Whether the host of a link may be on the internet: a name (checked when it is resolved), or an address that
+/// [`is_public_address`]. An address in the link is connected to without asking a resolver, so it is checked here.
+pub fn is_public_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => !name.is_empty(),
+        Some(url::Host::Ipv4(address)) => is_public_address(IpAddr::V4(address)),
+        Some(url::Host::Ipv6(address)) => is_public_address(IpAddr::V6(address)),
+        None => false,
+    }
 }
 
 /// What the first bytes say the picture is (`ImageType`), `None` for anything Discord does not take.
@@ -730,11 +751,43 @@ mod tests {
         assert!(check_avatar_link("https://example.org:443/a.png").is_ok() && check_avatar_link(LINK).is_ok());
     }
 
+    #[test]
+    fn links_with_an_address_must_name_one_on_the_internet() {
+        // An address in the link is connected to without a resolver: the check of the resolver never sees it.
+        for private in [
+            "https://127.0.0.1/a.png",
+            "https://192.168.1.1/a.png",
+            "https://10.0.0.5/a.png",
+            "https://[::1]/a.png",
+            "https://[::ffff:127.0.0.1]/a.png",
+            "https://[fe80::1]/a.png",
+            "https://0.0.0.0/a.png",
+            "https://2130706433/a.png",
+            "https://0x7f.1/a.png",
+        ] {
+            let refused = check_avatar_link(private);
+            assert!(
+                matches!(&refused, Err(BotAccountError::Failed(m)) if m.contains("not on the internet")),
+                "{private}: {refused:?}"
+            );
+        }
+        for public in ["https://8.8.8.8/a.png", "https://[2606:4700:4700::1111]/a.png", "https://example.org/a.png"] {
+            assert!(check_avatar_link(public).is_ok(), "{public}");
+        }
+    }
+
     #[tokio::test]
     async fn the_real_source_refuses_bad_links_without_asking() {
         let source = HttpBotAvatarSource::new().unwrap();
         let result = source.fetch("http://127.0.0.1/a.png", &CancellationToken::new()).await;
         assert!(matches!(result, Err(BotAccountError::Failed(_))));
+        for private in ["https://127.0.0.1/a.png", "https://192.168.1.1/a.png", "https://[::1]/a.png"] {
+            let result = source.fetch(private, &CancellationToken::new()).await;
+            assert!(
+                matches!(&result, Err(BotAccountError::Failed(m)) if m.contains("not on the internet")),
+                "{result:?}"
+            );
+        }
         use reqwest::dns::Resolve;
         let result = PublicResolver.resolve("localhost".parse().unwrap()).await;
         assert!(result.is_err(), "localhost is not on the internet");

@@ -14,6 +14,7 @@ use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use serde_json::{Map, Value, json};
 
+use crate::http_body::{MAX_SHORT_BODY, read_text_limited};
 use crate::text::{fold_ignore_case, utf16_len};
 use crate::time_fmt::iso8601_utc;
 
@@ -238,7 +239,7 @@ impl DiscordWebhookClient {
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
                 let header_wait = retry_after_header(response.headers());
-                let text = response.text().await.unwrap_or_default();
+                let text = read_text_limited(response, MAX_SHORT_BODY).await.unwrap_or_default();
                 if attempt >= MAX_ATTEMPTS {
                     return Err(WebhookError::RateLimited(attempt));
                 }
@@ -246,7 +247,8 @@ impl DiscordWebhookClient {
                 tokio::time::sleep(wait.min(MAX_RETRY_WAIT)).await;
                 continue;
             }
-            let text = response.text().await.unwrap_or_default();
+            // Only a short error answer is read: a longer one is not Discord's and its message is not shown.
+            let text = read_text_limited(response, MAX_SHORT_BODY).await.unwrap_or_default();
             if status == StatusCode::BAD_GATEWAY && attempt < MAX_ATTEMPTS {
                 tokio::time::sleep(RETRY_DELAY).await;
                 continue;
@@ -334,19 +336,25 @@ impl DiscordWebhookClient {
     }
 }
 
-/// Wait asked by the rate limit headers (`X-RateLimit-Reset-After` or `Retry-After`, seconds).
+/// Wait asked by the rate limit headers (`X-RateLimit-Reset-After` or `Retry-After`, seconds), at most
+/// [`MAX_RETRY_WAIT`].
 fn retry_after_header(headers: &HeaderMap) -> Option<Duration> {
     ["x-ratelimit-reset-after", "retry-after"]
         .iter()
         .filter_map(|name| headers.get(*name)?.to_str().ok()?.trim().parse::<f64>().ok())
         .find(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .map(Duration::from_secs_f64)
+        .map(retry_wait)
 }
 
-/// Wait asked in the body of a 429 answer (`retry_after`, seconds).
+/// Wait asked in the body of a 429 answer (`retry_after`, seconds), at most [`MAX_RETRY_WAIT`].
 fn retry_after_body(body: &str) -> Option<Duration> {
     let seconds = serde_json::from_str::<Value>(body).ok()?.get("retry_after")?.as_f64()?;
-    (seconds.is_finite() && seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
+    (seconds.is_finite() && seconds >= 0.0).then(|| retry_wait(seconds))
+}
+
+/// A finite, non-negative number of seconds as a wait, limited before the conversion (a huge number would overflow it).
+fn retry_wait(seconds: f64) -> Duration {
+    Duration::from_secs_f64(seconds.min(MAX_RETRY_WAIT.as_secs_f64()))
 }
 
 /// Crash notice (C# `GetCrashNotification`): `{serverName}` replaced.
@@ -530,5 +538,29 @@ mod tests {
         assert_eq!(retry_after_header(&headers), Some(Duration::from_millis(250)));
         assert_eq!(retry_after_body(r#"{"retry_after": 1.5}"#), Some(Duration::from_millis(1500)));
         assert_eq!(retry_after_body("not json"), None);
+    }
+
+    #[test]
+    fn huge_retry_waits_are_limited_instead_of_overflowing() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", "1e300".parse().unwrap());
+        assert_eq!(retry_after_header(&headers), Some(MAX_RETRY_WAIT));
+        headers.insert("retry-after", "inf".parse().unwrap());
+        assert_eq!(retry_after_header(&headers), None);
+        assert_eq!(retry_after_body(r#"{"retry_after": 1e300}"#), Some(MAX_RETRY_WAIT));
+        assert_eq!(retry_after_body(r#"{"retry_after": 1.7976931348623157e308}"#), Some(MAX_RETRY_WAIT));
+        assert_eq!(retry_after_body(r#"{"retry_after": -1}"#), None);
+    }
+
+    #[tokio::test]
+    async fn long_error_answers_are_not_read() {
+        let padded = format!(r#"{{"message": "Not Discord", "padding": "{}"}}"#, "x".repeat(MAX_SHORT_BODY));
+        let (address, _) = serve(move |_, _| Reply::status(400, &padded)).await;
+        let error = local_client(address).send(HOOK_A, "hello", None, false).await.unwrap_err();
+        assert_eq!(
+            error,
+            WebhookError::Status { status: 400, message: "Bad Request".to_owned() },
+            "Only the status reason"
+        );
     }
 }
