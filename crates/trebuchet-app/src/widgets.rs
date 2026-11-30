@@ -324,6 +324,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
 }
 
 /// A row with a label, an optional explanation and a switch on the right.
+#[allow(dead_code)] // A building block of DESIGN.md; the settings use the field rows now.
 pub fn toggle_row(ui: &mut Ui, label: &str, hint: Option<&str>, on: &mut bool) -> Response {
     let p = Palette::current(ui.ctx());
     ui.horizontal(|ui| {
@@ -561,7 +562,13 @@ pub fn backend_name(kind: trebuchet_steam::BackendKind) -> &'static str {
 }
 
 /// A slider in the look of the design: thin rail, white knob with an accent ring.
-pub fn slider(ui: &mut Ui, value: &mut usize, range: std::ops::RangeInclusive<usize>, width: f32) -> Response {
+pub fn slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    step: f64,
+    width: f32,
+) -> Response {
     let p = Palette::current(ui.ctx());
     ui.scope(|ui| {
         ui.spacing_mut().slider_width = width;
@@ -573,7 +580,7 @@ pub fn slider(ui: &mut Ui, value: &mut usize, range: std::ops::RangeInclusive<us
             w.bg_stroke = Stroke::new(1.0, p.border);
         }
         v.selection.bg_fill = p.accent;
-        ui.add(egui::Slider::new(value, range).show_value(false))
+        ui.add(egui::Slider::new(value, range).step_by(step).show_value(false))
     })
     .inner
 }

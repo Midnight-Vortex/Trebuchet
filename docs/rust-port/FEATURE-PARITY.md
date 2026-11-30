@@ -51,10 +51,10 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | 🟡 | `trebuchet-data` (`ClientProfile`) | Modell mit Namen, Reihenfolge und Standardwerten. Fehlt: Panel an das echte Profil binden |
 | Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | ⬜ | | |
 | Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | 🟡 | `trebuchet-ini` (`client`, `console_hotkey`) | Alle Einträge und Eigenheiten portiert, Yuu.Ini-Verhalten aus dessen Quelle, 64 Tests im Crate. Fehlt: Aufruf beim Spielstart (Launcher) |
-| Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | ⬜ | | |
+| Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | 🟡 | `operations.rs` | Alle vier `Saved`-Zustände wie `OnBoardingApplyConanManagement`, Import über Staging-Ordner, Rücknahme über `replace_with_link`, Neustart als Administrator, Reparatur. Fehlt: `RepairBrokenJunctions` beim Start (mit dem Launcher), Test unter Windows |
 | Kopier-Engine (4–8 Worker, Lastregelung, 300 MB/s-Budget, Temp-Dateien, Abbruch) | 🟡 | `trebuchet-os::copy`, `metrics` | Alle Regeln und DirectoryCopyChecks portiert (Linux-Tests grün). Fehlt: Lauf auf Windows (CI), Anbindung |
-| Verzeichnis für Saves und Profile verschieben (Prüfungen, Marker, Vergleich, Aufräumen, Startschutz) | ⬜ | | |
-| Datenverzeichnis (`Config.DataDirectory`, Standard `%ProgramData%\totchinuko\trebuchet`) | 🟡 | `trebuchet-core::paths`, `boulder --data-dir` | Standardpfad und Workshop-Layout; Einstellung und Prüfung fehlen |
+| Verzeichnis für Saves und Profile verschieben (Prüfungen, Marker, Vergleich, Aufräumen, Startschutz) | ✅ | `trebuchet-migrate::profile_move`, `operations.rs`, `store.rs` (`startup`) | Alle Prüfungen (auch Netzlaufwerk und freier Platz über `trebuchet-os::drive`), Links, Marker, Kopie mit Vergleich, Saved-Links umbiegen, sofort speichern mit Rücknahme, Aufräumen und Startschutz beim nächsten Start; 7 Tests. Abweichung: nur der Schreibschutz wird übernommen (nicht „versteckt“/„System“) |
+| Datenverzeichnis (`Config.DataDirectory`, Standard `%ProgramData%\totchinuko\trebuchet`) | ✅ | `trebuchet-data::files::AppPaths`, `operations.rs`, `boulder --data-dir` | Ändern mit Prüfung (`IsDirectoryValidForData`), Zurücksetzen, Neustart wie im Original |
 
 ## 5. Server-Profile, Instanzen, Automatik
 
@@ -138,7 +138,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Panel Dashboard | 🟡 | `panels/dashboard.rs` | Design: Kennzahlen, Spiel-Karte mit Auslastung (CPU, Speicher, Lastspitze, Betriebszeit, PID; Schalter `DisplayProcessPerformance`), Server-Karten mit Zuständen und Auslastung, Banner, Aktionen, Dialoge für Verzögerung und Pause. Fehlt: echte Werte vom Launcher |
 | Panel Discord Bot | ⬜ | | |
 | Panel Toolbox | ⬜ | | |
-| Panel Settings | 🟡 | `panels/settings.rs` | Design inkl. Auswahl steamroom/DepotDownloader, Fallback, Pfad, parallele Downloads (an `BackendSettings` gebunden). Fehlt: Speichern, Installationen, Instanzanzahl, Autostart |
+| Panel Settings | 🟡 | `panels/settings.rs`, `store.rs`, `operations.rs` | Alle Felder des Originals an `settings.*.json`/`settings.ui*.json` gebunden (kurz nach jeder Änderung gespeichert, Thema und Sprache für alle Editionen), Autostart, Spielordner finden/entfernen mit Verwaltung, Instanzanzahl, Daten- und Profilordner, Downloader (neu, `downloads.json`), Umzug & Sicherung. Sprache und Experimente wirken sofort (Original: Neustart). Fehlt: Server-Download nach Erhöhen der Instanzanzahl (mit dem Launcher) |
 | Einstellungsfelder (alle Arten, Standard + Zurücksetzen) | ⬜ | | |
 | Onboarding und Dialoge (Startablauf, Spieler/Server-Admin/Modder) | ⬜ | | |
 | Fenster (Editionsauswahl, Workshop-Suche, Sequenz-Editor, Konsolen-Pop-out, Bot-Hilfe, Absturz) | ⬜ | | |
@@ -168,7 +168,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Funktion | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Download-Backend wählbar: steamroom (primär) oder DepotDownloader (sekundär) | 🟡 | `BackendSettings`, `ContentDownloader::from_settings`, `boulder --backend` | Einstellung in der GUI fehlt |
+| Download-Backend wählbar: steamroom (primär) oder DepotDownloader (sekundär) | 🟡 | `BackendSettings`, `ContentDownloader::from_settings`, `boulder --backend`, Einstellungen (`downloads.json`) | Einstellung in der GUI gespeichert. Fehlt: Übergabe an den Launcher |
 | Automatischer Fallback auf das andere Backend (nie nach Abbruch) | ✅ | `ContentDownloader` | Tests mit Fake-Backends |
 | DepotDownloader als externes Programm (Pfad, Suche neben Trebuchet/`PATH`, Fortschritt, Manifest aus Ausgabe) | 🟡 | `trebuchet-steam::depotdownloader` | Nicht live getestet |
 | steamroom live auf Windows getestet | ⬜ | | Diese Entwicklungsumgebung erreicht Steam nicht |

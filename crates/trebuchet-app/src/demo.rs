@@ -11,6 +11,13 @@ pub enum ServerState {
     Crashed,
 }
 
+impl ServerState {
+    /// The server runs or starts.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Online | Self::Starting)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Countdown {
     pub reason: (&'static str, &'static str),

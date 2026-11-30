@@ -241,8 +241,8 @@ pub fn int_slider(
 ) -> bool {
     let is_default = *value == default;
     let r = row(ui, lang, f, is_default, |ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(120.0, 320.0);
-        let changed = ui.add(egui::Slider::new(value, min..=max).step_by(step as f64).show_value(false)).changed();
+        let width = (ui.available_width() - 80.0).clamp(120.0, 320.0);
+        let changed = widgets::slider(ui, value, min..=max, step as f64, width).changed();
         widgets::chip(ui, Tone::Neutral, &value.to_string());
         changed
     });
@@ -379,6 +379,41 @@ pub fn map(ui: &mut Ui, lang: Lang, f: Field<'_>, value: &mut String, presets: &
             ui.add(egui::TextEdit::singleline(value).desired_width(260.0).font(egui::FontId::monospace(12.5)));
         }
         before != *value
+    });
+    finish(value, &default.to_owned(), r)
+}
+
+/// A row with a control of its own (title, description and reset like the other fields). Returns
+/// `(changed, reset clicked)`.
+pub fn custom(
+    ui: &mut Ui,
+    lang: Lang,
+    f: Field<'_>,
+    is_default: bool,
+    content: impl FnOnce(&mut Ui) -> bool,
+) -> (bool, bool) {
+    row(ui, lang, f, is_default, content)
+}
+
+/// `FileField`: a file, typed or picked (`filter`: name and extensions of the picker).
+pub fn file(ui: &mut Ui, lang: Lang, f: Field<'_>, value: &mut String, default: &str, filter: (&str, &[&str])) -> bool {
+    let is_default = value == default;
+    let r = row(ui, lang, f, is_default, |ui| {
+        let mut changed = ui
+            .add(
+                egui::TextEdit::singleline(value)
+                    .desired_width((ui.available_width() - 120.0).max(160.0))
+                    .font(egui::FontId::monospace(12.5))
+                    .margin(Margin::symmetric(10, 7)),
+            )
+            .changed();
+        if widgets::button(ui, Kind::Secondary, Some(icon::FOLDER_OPEN), lang.t("Wählen", "Browse")).clicked()
+            && let Some(file) = rfd::FileDialog::new().add_filter(filter.0, filter.1).pick_file()
+        {
+            *value = file.display().to_string();
+            changed = true;
+        }
+        changed
     });
     finish(value, &default.to_owned(), r)
 }

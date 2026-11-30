@@ -86,7 +86,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let d = ClientProfileView::default();
     let mut changed = false;
     let enhanced = s.edition.is_enhanced();
-    let experiments = s.experiments;
+    let experiments = s.store.ui.experiments;
 
     section(ui, icon::SLIDERS_HORIZONTAL, Tone::Accent, l.tr("CatGeneral"), |ui| {
         changed |= fields::toggle(

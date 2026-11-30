@@ -5031,13 +5031,16 @@ dependencies = [
  "image",
  "resvg",
  "rfd",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
  "trebuchet-core",
+ "trebuchet-data",
  "trebuchet-i18n",
  "trebuchet-migrate",
+ "trebuchet-os",
  "trebuchet-steam",
  "winresource",
 ]
@@ -5115,6 +5118,23 @@ dependencies = [
 [[package]]
 name = "trebuchet-launcher"
 version = "0.10.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "trebuchet-core",
+ "trebuchet-data",
+ "trebuchet-ini",
+ "trebuchet-net",
+ "trebuchet-os",
+ "trebuchet-steam",
+ "uuid",
+ "zip",
+]
 
 [[package]]
 name = "trebuchet-migrate"
@@ -5125,8 +5145,10 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio-util",
  "tracing",
  "trebuchet-core",
+ "trebuchet-os",
  "winreg",
  "zip",
 ]

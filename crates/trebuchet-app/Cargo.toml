@@ -16,6 +16,8 @@ trebuchet-core.workspace = true
 trebuchet-steam.workspace = true
 trebuchet-i18n.workspace = true
 trebuchet-migrate.workspace = true
+trebuchet-data.workspace = true
+trebuchet-os.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
@@ -33,6 +35,7 @@ winresource = "0.1"
 [dev-dependencies]
 # Only for `examples/render_icon.rs`, which turns the SVG icon into ICO/PNG.
 resvg = "0.50"
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,694 @@
+//! The set-up flows of the settings (port of `Trebuchet/Services/Operations.cs`): find the game, let Trebuchet manage
+//! its files (the `Saved` link), the number of server instances, the folder of the downloaded data and the folder of
+//! the saves and profiles (moved along).
+//!
+//! The flows run on the flow runtime and talk to the user through the dialogs; what they change in the settings goes
+//! back to the window as [`AppEvent::Config`]. A change of a folder restarts Trebuchet, as in the original.
+
+use crate::app::{AppEvent, AppState};
+use crate::dialogs::Dialogs;
+use crate::i18n::Lang;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use tokio_util::sync::CancellationToken;
+use trebuchet_core::GameEdition;
+use trebuchet_core::constants::{FOLDER_GAME_BINARIES, FOLDER_GAME_SAVE};
+use trebuchet_data::Config;
+use trebuchet_data::files::{AppFiles, AppPaths, default_data_root, default_profile_root, validate_client_save_name};
+use trebuchet_migrate::profile_move::{self, DirectoryCheck, MoveError};
+
+/// A change of the settings, made by the window (the store owns them).
+pub type ConfigEdit = Box<dyn FnOnce(&mut Config) + Send>;
+
+/// `Tools.IsClientInstallValid(directory, edition)`: the client of the edition is in the folder.
+pub fn is_client_install_valid(directory: &str, edition: GameEdition) -> bool {
+    !directory.trim().is_empty() && Path::new(directory).join(FOLDER_GAME_BINARIES).join(edition.client_bin()).is_file()
+}
+
+/// What a flow needs to know of the window.
+#[derive(Clone)]
+struct Context {
+    lang: Lang,
+    edition: GameEdition,
+    config: Config,
+    events: Sender<AppEvent>,
+    /// The game, a server or a download runs (`TaskBlocker`, `Launcher.IsAnythingRunningOrStarting`).
+    busy: Arc<AtomicBool>,
+    sample: bool,
+}
+
+impl Context {
+    fn of(s: &AppState) -> Self {
+        Self {
+            lang: s.lang,
+            edition: s.edition,
+            config: s.store.config.clone(),
+            events: s.events.0.clone(),
+            busy: s.busy.clone(),
+            sample: s.sample,
+        }
+    }
+
+    fn paths(&self) -> AppPaths {
+        AppPaths::from_config(&self.config, self.edition)
+    }
+
+    /// Changes the settings in the window (and here, for the rest of the flow).
+    fn edit(&mut self, edit: impl Fn(&mut Config) + Send + Clone + 'static) {
+        edit(&mut self.config);
+        let _ = self.events.send(AppEvent::Config(Box::new(edit)));
+    }
+
+    fn restart(&self, elevated: bool) {
+        let _ = self.events.send(AppEvent::Restart { elevated });
+    }
+}
+
+/// Opens a folder in the file manager.
+pub fn open_folder(path: &Path) {
+    if let Err(e) = std::fs::create_dir_all(path).and_then(|()| trebuchet_os::files::open_folder(path)) {
+        tracing::warn!("cannot open {}: {e}", path.display());
+    }
+}
+
+/// `ClientInstallationField.Install`: `OnBoardingFindConanExile(force: true)`.
+pub fn find_client(s: &AppState) {
+    let mut cx = Context::of(s);
+    s.spawn(move |dialogs, _| async move {
+        if let Err(Cancelled) = find_conan_exiles(&dialogs, &mut cx, true).await {
+            tracing::info!("finding the game was cancelled");
+        }
+    });
+}
+
+/// `ClientInstallationField.Remove`: the game files go back to the game, then the path is cleared.
+pub fn remove_client(s: &AppState) {
+    let mut cx = Context::of(s);
+    s.spawn(move |dialogs, _| async move {
+        let previous = cx.config.manage_client;
+        cx.config.manage_client = false;
+        match apply_conan_management(&dialogs, &mut cx).await {
+            Ok(true) => cx.edit(|c| {
+                c.manage_client = false;
+                c.client_path.clear();
+            }),
+            Ok(false) | Err(Cancelled) => {
+                tracing::info!(manage_client = previous, "the game files were left as they are")
+            }
+        }
+    });
+}
+
+/// `ServerInstallationField`: another number of server instances. More instances are downloaded with the next
+/// server update (the launcher installs missing instances before it starts one).
+pub fn change_instance_count(s: &AppState, count: i32) {
+    let mut cx = Context::of(s);
+    let count = count.clamp(0, 6);
+    s.spawn(move |dialogs, _| async move {
+        let l = cx.lang;
+        if count > cx.config.server_instance_count && cx.busy.load(Ordering::Relaxed) {
+            dialogs.error(l.tr("OnBoardingServerInstanceCount"), l.tr("ProfileDirectoryBusy")).await;
+            return;
+        }
+        cx.edit(move |c| c.server_instance_count = count);
+    });
+}
+
+/// `AppDataDirectoryField` for `DataDirectory` (`OnBoardingChangeDataDirectory`), then a restart.
+pub fn change_data_directory(s: &AppState) {
+    let mut cx = Context::of(s);
+    s.spawn(move |dialogs, _| async move {
+        let l = cx.lang;
+        let invalid = l.tr("ErrorInvalidDirectory");
+        let validate = Box::new(move |text: &str| {
+            if trebuchet_os::files::is_directory_valid_for_data(Path::new(text.trim())) {
+                Ok(())
+            } else {
+                Err(invalid.to_string())
+            }
+        });
+        let current = cx.paths().data_root().display().to_string();
+        let Some(dir) = dialogs
+            .directory(l.tr("OnBoardingDataDirectory"), l.tr("OnBoardingDataDirectorySub"), current, validate)
+            .await
+        else {
+            return;
+        };
+        let value = dir.display().to_string();
+        tracing::info!(directory = %value, "Changing DataDirectory");
+        cx.edit(move |c| c.data_directory = value.clone());
+        cx.restart(false);
+    });
+}
+
+/// The data folder goes back to its default place, then a restart.
+pub fn reset_data_directory(s: &AppState) {
+    let mut cx = Context::of(s);
+    s.spawn(move |dialogs, _| async move {
+        let l = cx.lang;
+        let text = format!("{}\n{}", l.tr("OnBoardingDataDirectorySub"), default_data_root().display());
+        if !dialogs.confirm(l.tr("OnBoardingDataDirectory"), text, l.tr("Reset")).await {
+            return;
+        }
+        cx.edit(|c| c.data_directory.clear());
+        cx.restart(false);
+    });
+}
+
+/// `AppDataDirectoryField.ForProfiles`: the saves and profiles move to another folder (`to_default`: back to
+/// Documents), then a restart.
+pub fn change_profile_directory(s: &AppState, to_default: bool) {
+    let mut cx = Context::of(s);
+    s.spawn(move |dialogs, _| async move {
+        match move_profiles(&dialogs, &mut cx, to_default).await {
+            Ok(()) => cx.restart(false),
+            Err(Cancelled) => tracing::info!("moving the saves and profiles was cancelled, nothing was changed"),
+        }
+    });
+}
+
+/// The flow was cancelled or failed after telling the user (`OperationCanceledException`).
+#[derive(Debug)]
+struct Cancelled;
+
+type Flow<T> = Result<T, Cancelled>;
+
+/// `OnBoardingFindConanExile`.
+async fn find_conan_exiles(dialogs: &Dialogs, cx: &mut Context, force: bool) -> Flow<bool> {
+    let l = cx.lang;
+    let edition = cx.edition;
+    if is_client_install_valid(&cx.config.client_path, edition) && !force {
+        apply_conan_management(dialogs, cx).await?;
+        return Ok(is_client_install_valid(&cx.config.client_path, edition));
+    }
+    let (empty, wrong) =
+        (l.tr("ErrorValueEmpty"), l.tf("ErrorClientWrongEdition", &[&edition.display_name(), &edition.client_bin()]));
+    let validate = Box::new(move |text: &str| {
+        if text.trim().is_empty() {
+            Err(empty.to_string())
+        } else if !is_client_install_valid(text.trim(), edition) {
+            Err(wrong.clone())
+        } else {
+            Ok(())
+        }
+    });
+    let dir = dialogs
+        .directory(
+            l.tr("OnBoardingLocateConan"),
+            l.tr("OnBoardingLocateConanText"),
+            cx.config.client_path.clone(),
+            validate,
+        )
+        .await
+        .ok_or(Cancelled)?;
+    let path = dir.display().to_string();
+    tracing::info!(client_path = %path, "Changing conan exiles directory");
+    cx.edit(move |c| c.client_path = path.clone());
+    allow_conan_management(dialogs, cx).await?;
+    Ok(is_client_install_valid(&cx.config.client_path, edition))
+}
+
+/// `OnBoardingAllowConanManagement`.
+async fn allow_conan_management(dialogs: &Dialogs, cx: &mut Context) -> Flow<bool> {
+    let l = cx.lang;
+    let choices = vec![
+        (l.tr("OnBoardingManageConanNo").to_string(), l.tr("OnBoardingManageConanNoSub").to_string()),
+        (l.tr("OnBoardingManageConanYes").to_string(), l.tr("OnBoardingManageConanYesSub").to_string()),
+    ];
+    let choice = dialogs
+        .branch(l.tr("OnBoardingManageConan"), l.tr("OnBoardingManageConanText"), choices)
+        .await
+        .ok_or(Cancelled)?;
+    let manage = choice == 1;
+    tracing::info!(manage_client = manage, "Change client management");
+    let previous = cx.config.manage_client;
+    cx.config.manage_client = manage;
+    match apply_conan_management(dialogs, cx).await {
+        Ok(done) => {
+            cx.edit(move |c| c.manage_client = manage);
+            Ok(done)
+        }
+        Err(Cancelled) => {
+            cx.config.manage_client = previous;
+            Err(Cancelled)
+        }
+    }
+}
+
+/// `OnBoardingApplyConanManagement`: makes the `Saved` folder of the game match `ManageClient` (a link to the
+/// Trebuchet save, or a real folder with a save copied back).
+async fn apply_conan_management(dialogs: &Dialogs, cx: &mut Context) -> Flow<bool> {
+    let l = cx.lang;
+    if cx.sample || !is_client_install_valid(&cx.config.client_path, cx.edition) {
+        return Ok(false);
+    }
+    let paths = cx.paths();
+    let files = AppFiles::new(&paths);
+    let client_dir = trebuchet_os::path::full_path(Path::new(&cx.config.client_path)).map_err(|_| Cancelled)?;
+    let saved = client_dir.join(FOLDER_GAME_SAVE);
+    let primary = paths.primary_junction();
+    let manage = cx.config.manage_client;
+    tracing::info!(saved = %saved.display(), "Applying Conan Management");
+    let is_link = trebuchet_os::links::is_link(&saved).unwrap_or(false);
+    // `false`: Trebuchet restarts as administrator to go on.
+    let outcome: Result<bool, Stop> = async {
+        if !saved.exists() && !is_link {
+            if !elevation_request(dialogs, cx, &client_dir).await? {
+                return Ok(false);
+            }
+            if manage {
+                trebuchet_os::links::make_directory_link(&saved, &primary).map_err(|e| e.to_string())?;
+            } else if !files.client.list().is_empty() {
+                let save = choose_client_save(dialogs, cx, &files).await?;
+                std::fs::create_dir_all(&saved).map_err(|e| e.to_string())?;
+                copy(&files.client.directory(&save), &saved).await?;
+            }
+            return Ok(true);
+        }
+        if is_link && !manage {
+            if files.client.list().is_empty() {
+                return Ok(true);
+            }
+            if !elevation_request(dialogs, cx, &client_dir).await? {
+                return Ok(false);
+            }
+            let save = choose_client_save(dialogs, cx, &files).await?;
+            trebuchet_os::links::remove_link(&saved).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&saved).map_err(|e| e.to_string())?;
+            copy(&files.client.directory(&save), &saved).await?;
+            return Ok(true);
+        }
+        if !is_link && manage {
+            if !elevation_request(dialogs, cx, &client_dir).await? {
+                return Ok(false);
+            }
+            let name = choose_client_save_name(dialogs, cx, &files).await?;
+            copy_game_save(dialogs, l, &saved, &files.client.directory(&name), files.client.base_folder()).await?;
+            let backup = trebuchet_os::links::replace_with_link(&saved, &primary).map_err(|e| e.to_string())?;
+            if let Some(backup) = backup {
+                tracing::warn!("Management enabled; original save backup retained at {}", backup.display());
+            }
+            return Ok(true);
+        }
+        if is_link {
+            let target = trebuchet_os::links::link_target(&saved).ok().flatten();
+            let same = target
+                .is_some_and(|t| trebuchet_os::path::paths_equal(&t, &primary, trebuchet_os::path::CaseRule::Platform));
+            if !same {
+                if !elevation_request(dialogs, cx, &client_dir).await? {
+                    return Ok(false);
+                }
+                tracing::warn!("Broken junction found, repairing");
+                trebuchet_os::links::make_directory_link(&saved, &primary).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(true)
+    }
+    .await;
+    match outcome {
+        Ok(done) => Ok(done),
+        Err(Stop::Cancelled) => Err(Cancelled),
+        Err(Stop::Error(message)) => {
+            tracing::error!("Could not change game file management: {message}");
+            dialogs.error(l.tr("OnBoardingManageConan"), message).await;
+            Err(Cancelled)
+        }
+    }
+}
+
+/// Ends a step of a flow: cancelled, or an error the user is told about.
+enum Stop {
+    Cancelled,
+    Error(String),
+}
+
+impl From<Cancelled> for Stop {
+    fn from(_: Cancelled) -> Self {
+        Stop::Cancelled
+    }
+}
+
+impl From<String> for Stop {
+    fn from(message: String) -> Self {
+        Stop::Error(message)
+    }
+}
+
+/// `OnBoardingElevationRequest`: the game folder must be writable; otherwise Trebuchet asks to restart as
+/// administrator (the settings are saved first). `false`: the restart was asked for, stop here.
+async fn elevation_request(dialogs: &Dialogs, cx: &Context, path: &Path) -> Result<bool, Stop> {
+    if trebuchet_os::files::is_directory_writable(path, false) {
+        return Ok(true);
+    }
+    let l = cx.lang;
+    if trebuchet_os::elevation::is_process_elevated() {
+        return Err(Stop::from(format!("Can't write in {}, permission denied", path.display())));
+    }
+    tracing::info!(path = %path.display(), "Requesting elevation");
+    let text = format!("{}\n{}", l.tr("UACDialogText"), l.tr("OnBoardingManageConanUac"));
+    let choices = vec![(l.tr("UACDialog").to_string(), l.tr("OnBoardingUpgradeSub").to_string())];
+    dialogs.branch(l.tr("UACDialog"), text, choices).await.ok_or(Cancelled)?;
+    // The window saves ClientPath and ManageClient before the restart.
+    let manage = cx.config.manage_client;
+    let _ = cx.events.send(AppEvent::Config(Box::new(move |c: &mut Config| c.manage_client = manage)));
+    cx.restart(true);
+    Ok(false)
+}
+
+/// `OnBoardingChooseClientSave`: the save to copy back into the game.
+async fn choose_client_save(dialogs: &Dialogs, cx: &Context, files: &AppFiles) -> Result<String, Stop> {
+    let list = files.client.list();
+    if list.is_empty() {
+        return choose_client_save_name(dialogs, cx, files).await;
+    }
+    let l = cx.lang;
+    let index = dialogs
+        .list(l.tr("OnBoardingGameSave"), l.tr("OnBoardingChooseGameSaveText"), list.clone())
+        .await
+        .ok_or(Cancelled)?;
+    list.get(index).cloned().ok_or(Stop::Cancelled)
+}
+
+/// `OnBoardingChooseClientSaveName`: the name of a new save for the files of the game.
+async fn choose_client_save_name(dialogs: &Dialogs, cx: &Context, files: &AppFiles) -> Result<String, Stop> {
+    let l = cx.lang;
+    let existing = files.client.list();
+    let messages = [l.tr("ErrorNameEmpty"), l.tr("ErrorNameAlreadyTaken"), l.tr("ErrorNameInvalidCharacters")];
+    let validate = Box::new(move |name: &str| {
+        validate_client_save_name(name, &existing).map_err(|e| match e {
+            trebuchet_data::files::NameError::Empty => messages[0].to_string(),
+            trebuchet_data::files::NameError::Taken => messages[1].to_string(),
+            _ => messages[2].to_string(),
+        })
+    });
+    let name = dialogs
+        .input(l.tr("OnBoardingGameSave"), l.tr("OnBoardingNewGameSave"), "", "", validate)
+        .await
+        .ok_or(Cancelled)?;
+    Ok(name.trim().to_string())
+}
+
+/// A deep copy (`Tools.DeepCopyAsync`).
+async fn copy(from: &Path, to: &Path) -> Result<(), Stop> {
+    trebuchet_os::copy::copy_directory(from, to, CancellationToken::new(), Default::default())
+        .await
+        .map_err(|e| if e.is_cancelled() { Stop::Cancelled } else { Stop::from(e.to_string()) })
+}
+
+/// `CopyGameSave`: the `Saved` folder of the game into a new client save, through a staging folder next to the saves
+/// so that an incomplete copy never shows up as a save. The original folder is never touched.
+async fn copy_game_save(
+    dialogs: &Dialogs,
+    l: Lang,
+    source: &Path,
+    destination: &Path,
+    profiles: &Path,
+) -> Result<(), Stop> {
+    let profiles = trebuchet_os::path::full_path(profiles).map_err(|e| Stop::from(e.to_string()))?;
+    let destination = trebuchet_os::path::full_path(destination).map_err(|e| Stop::from(e.to_string()))?;
+    if destination.parent() != Some(profiles.as_path()) || destination.exists() {
+        return Err(Stop::from("A new client profile directory is required for importing saves.".to_string()));
+    }
+    let parent = profiles.parent().unwrap_or(&profiles).to_path_buf();
+    let staging = parent.join(format!(".trebuchet-copy-{}", unique()));
+    let token = CancellationToken::new();
+    let progress = dialogs.progress(l.tr("OnBoardingManageConan"), l.tr("OnBoardingUpgradeCopy"), Some(token.clone()));
+    let options = trebuchet_os::copy::CopyOptions::with_progress(progress.reporter());
+    let result = trebuchet_os::copy::copy_directory(source, &staging, token.clone(), options).await;
+    let result = match result {
+        Ok(()) if token.is_cancelled() => Err(Stop::Cancelled),
+        Ok(()) => std::fs::create_dir_all(&profiles)
+            .and_then(|()| std::fs::rename(&staging, &destination))
+            .map_err(|e| Stop::from(e.to_string())),
+        Err(e) if e.is_cancelled() => Err(Stop::Cancelled),
+        Err(e) => Err(Stop::from(e.to_string())),
+    };
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    progress.close();
+    result
+}
+
+fn unique() -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{:x}{:x}", nanos, std::process::id())
+}
+
+/// `OnBoardingChangeProfileDirectory`.
+async fn move_profiles(dialogs: &Dialogs, cx: &mut Context, to_default: bool) -> Flow<()> {
+    let l = cx.lang;
+    let title = l.tr("SettingProfileDirectory");
+    if cx.sample || cx.busy.load(Ordering::Relaxed) {
+        dialogs.error(title, l.tr("ProfileDirectoryBusy")).await;
+        return Err(Cancelled);
+    }
+    let edition = cx.edition;
+    let paths = cx.paths();
+    let source = paths.profile_root();
+    let forbidden = vec![
+        PathBuf::from(&cx.config.client_path),
+        paths.workshop_folder(),
+        paths.server_instance_path(),
+        paths.primary_junction(),
+    ];
+    let target = if to_default {
+        let target = default_profile_root();
+        let _ = std::fs::create_dir_all(&target);
+        target
+    } else {
+        let (src, forb) = (source.clone(), forbidden.clone());
+        let invalid = l.tr("ErrorInvalidDirectory");
+        let validate = Box::new(move |text: &str| {
+            if text.trim().is_empty() {
+                return Err(invalid.to_string());
+            }
+            match profile_move::check(&src, Path::new(text.trim()), edition, &forb) {
+                DirectoryCheck::Ok | DirectoryCheck::HasData | DirectoryCheck::Unfinished => Ok(()),
+                other => Err(check_error(l, other).to_string()),
+            }
+        });
+        let dir = dialogs.directory(title, l.tr("SettingProfileDirectoryText"), "", validate).await.ok_or(Cancelled)?;
+        trebuchet_os::path::full_path(&dir).unwrap_or(dir)
+    };
+
+    let mut check = blocking({
+        let (s, t, f) = (source.clone(), target.clone(), forbidden.clone());
+        move || profile_move::check(&s, &t, edition, &f)
+    })
+    .await;
+    if check == DirectoryCheck::Unfinished {
+        // What a move that did not finish (crash, power loss) left there was never in use: it goes before a new copy.
+        tracing::info!("Removing what an unfinished move left in {}", target.display());
+        check = blocking({
+            let (s, t, f) = (source.clone(), target.clone(), forbidden.clone());
+            move || {
+                profile_move::discard(&t, edition);
+                profile_move::check(&s, &t, edition, &f)
+            }
+        })
+        .await;
+    }
+    let directory = if to_default { String::new() } else { target.display().to_string() };
+    if check == DirectoryCheck::HasData {
+        let text = l.tf("ProfileDirectoryUseExisting", &[&target.display(), &source.display()]);
+        if !dialogs.confirm(title, text, l.tr("Yes")).await {
+            return Err(Cancelled);
+        }
+        tracing::info!(
+            "Saves and profiles: using the ones in {}, the ones in {} stay",
+            target.display(),
+            source.display()
+        );
+        let _ = std::fs::create_dir_all(target.join(edition.version_folder()));
+        return switch_profile_directory(dialogs, cx, directory, String::new()).await;
+    }
+    if check != DirectoryCheck::Ok {
+        dialogs.error(title, check_error(l, check)).await;
+        return Err(Cancelled);
+    }
+
+    let token = CancellationToken::new();
+    let links = blocking({
+        let (s, t) = (source.clone(), token.clone());
+        move || profile_move::find_links(&s, edition, &t)
+    })
+    .await;
+    match links {
+        Ok(links) if !links.is_empty() => {
+            let list: Vec<String> = links.iter().map(|x| x.display().to_string()).collect();
+            let text = l.tf("ProfileDirectoryLinks", &[&list.join("\n")]);
+            dialogs.error(title, text).await;
+            return Err(Cancelled);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let text = l.tf("ProfileDirectoryFailed", &[&e]);
+            dialogs.error(title, text).await;
+            return Err(Cancelled);
+        }
+    }
+    let size = blocking({
+        let s = source.clone();
+        move || profile_move::measure(&s, edition, None)
+    })
+    .await
+    .unwrap_or((0, 0));
+    if let Some(free) = trebuchet_os::drive::free_space(&target)
+        && free < size.1 + 256 * 1024 * 1024
+    {
+        let text = l.tf("ProfileDirectoryNoSpace", &[&format_size(size.1), &format_size(free)]);
+        dialogs.error(title, text).await;
+        return Err(Cancelled);
+    }
+    let text = l.tf("ProfileDirectoryConfirm", &[&source.display(), &target.display(), &size.0, &format_size(size.1)]);
+    if !dialogs.confirm(title, text, l.tr("Yes")).await {
+        return Err(Cancelled);
+    }
+
+    tracing::info!(
+        "Moving saves and profiles from {} to {} ({} files, {} bytes)",
+        source.display(),
+        target.display(),
+        size.0,
+        size.1
+    );
+    let progress = dialogs.progress(l.tr("ProfileDirectoryMoving"), target.display().to_string(), Some(token.clone()));
+    let report = progress.reporter();
+    let busy = cx.busy.clone();
+    let copied = blocking({
+        let (s, t, token) = (source.clone(), target.clone(), token.clone());
+        move || {
+            profile_move::copy(&s, &t, edition, Some(Arc::new(report)), &token)?;
+            // A start during the copy (the bot, the schedule) uses the old saves: the copy may miss what it wrote.
+            if busy.load(Ordering::Relaxed) {
+                profile_move::discard(&t, edition);
+                return Err(MoveError::Failed("busy".into()));
+            }
+            Ok(())
+        }
+    })
+    .await;
+    progress.close();
+    match copied {
+        Ok(()) => {}
+        Err(MoveError::Cancelled) => return Err(Cancelled),
+        Err(MoveError::Failed(message)) => {
+            let message = if message == "busy" { l.tr("ProfileDirectoryBusy").to_string() } else { message };
+            tracing::error!("Moving saves and profiles failed, nothing was changed: {message}");
+            let text = l.tf("ProfileDirectoryFailed", &[&message]);
+            dialogs.error(title, text).await;
+            return Err(Cancelled);
+        }
+    }
+
+    retarget_save_links(&cx.config, &paths, &source, &target, edition);
+    match switch_profile_directory(dialogs, cx, directory, source.display().to_string()).await {
+        Ok(()) => Ok(()),
+        Err(Cancelled) => {
+            // The settings still name the old directory: the links go back and the copy, which is not in use, goes.
+            retarget_save_links(&cx.config, &paths, &target, &source, edition);
+            blocking(move || profile_move::discard(&target, edition)).await;
+            Err(Cancelled)
+        }
+    }
+}
+
+/// `SwitchProfileDirectory`: the window writes the directory (and the old one to clean up) into the settings and
+/// saves them at once; when that fails, the values go back and the user is told.
+async fn switch_profile_directory(dialogs: &Dialogs, cx: &Context, directory: String, cleanup: String) -> Flow<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = cx.events.send(AppEvent::SwitchProfileDirectory { directory, cleanup, reply: tx });
+    match rx.await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(message)) => {
+            let l = cx.lang;
+            tracing::error!("The directory for saves and profiles could not be saved, nothing was changed: {message}");
+            let text = l.tf("ProfileDirectoryFailed", &[&message]);
+            dialogs.error(l.tr("SettingProfileDirectory"), text).await;
+            Err(Cancelled)
+        }
+        Err(_) => Err(Cancelled),
+    }
+}
+
+/// `RetargetSaveLinks`: the `Saved` links of the game and of the server instances follow the move right away.
+fn retarget_save_links(config: &Config, paths: &AppPaths, source: &Path, target: &Path, edition: GameEdition) {
+    let mut links = vec![paths.primary_junction()];
+    for i in 0..config.server_instance_count.max(0) as usize {
+        links.push(paths.instance_path(i).join(FOLDER_GAME_SAVE));
+    }
+    for link in links {
+        if !trebuchet_os::links::is_link(&link).unwrap_or(false) {
+            continue;
+        }
+        let Ok(Some(current)) = trebuchet_os::links::link_target(&link) else { continue };
+        let Some(mapped) = profile_move::map_path(&current, source, target, edition) else { continue };
+        if !mapped.is_dir() {
+            continue;
+        }
+        match trebuchet_os::links::make_directory_link(&link, &mapped) {
+            Ok(()) => tracing::info!("Saved link {} now points to {}", link.display(), mapped.display()),
+            Err(e) => tracing::warn!(
+                "Saved link {} was not changed, the next start of the game or server sets it: {e}",
+                link.display()
+            ),
+        }
+    }
+}
+
+fn check_error(l: Lang, check: DirectoryCheck) -> &'static str {
+    match check {
+        DirectoryCheck::Same => l.tr("ProfileDirectorySame"),
+        DirectoryCheck::Network => l.tr("ProfileDirectoryNetwork"),
+        DirectoryCheck::Overlap => l.tr("ProfileDirectoryOverlap"),
+        DirectoryCheck::Occupied => l.tr("ProfileDirectoryOccupied"),
+        _ => l.tr("ErrorInvalidDirectory"),
+    }
+}
+
+/// `FormatSize` of the original: MB below a gigabyte (at least 0.1), GB above.
+fn format_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let bytes = bytes as f64;
+    if bytes >= 1024.0 * MB {
+        format!("{:.1} GB", bytes / (1024.0 * MB))
+    } else {
+        format!("{:.1} MB", (bytes / MB).max(0.1))
+    }
+}
+
+/// Runs blocking file work off the flow runtime's workers.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(value) => value,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_like_the_original() {
+        assert_eq!(format_size(0), "0.1 MB");
+        assert_eq!(format_size(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
+    }
+
+    #[test]
+    fn a_client_install_needs_the_client_of_the_edition() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().display().to_string();
+        assert!(!is_client_install_valid(&root, GameEdition::Enhanced));
+        assert!(!is_client_install_valid("", GameEdition::Enhanced));
+        let bin = dir.path().join(FOLDER_GAME_BINARIES);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(GameEdition::Enhanced.client_bin()), "").unwrap();
+        assert!(is_client_install_valid(&root, GameEdition::Enhanced));
+        assert!(!is_client_install_valid(&root, GameEdition::Legacy));
+    }
+}

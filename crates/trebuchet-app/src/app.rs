@@ -8,13 +8,13 @@ use crate::demo::Demo;
 use crate::frame;
 use crate::i18n::{Lang, LangExt};
 use crate::panels;
+use crate::store::{File, Store};
 use crate::theme::{self, Palette, ThemeMode, tint};
 use crate::widgets::{self, Tone, radial_glow, sid, vertical_gradient};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
 use trebuchet_core::GameEdition;
-use trebuchet_steam::BackendSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelId {
@@ -176,13 +176,12 @@ pub struct ConsoleView {
     pub autoscroll: bool,
 }
 
+/// Text being edited in the settings (written to the store when it is valid).
+#[derive(Default)]
 pub struct SettingsView {
-    pub auto_update: usize,
-    pub data_dir: String,
     pub depot_path: String,
-    pub keep_awake: bool,
-    pub warn_on_kill: bool,
-    pub restart_after_crash: bool,
+    /// The Windows logon entry of this edition exists (read once, `None`: not read yet).
+    pub run_on_logon: Option<bool>,
 }
 
 pub struct ClientView {
@@ -199,7 +198,10 @@ pub struct AppState {
     pub edition: GameEdition,
     pub folded: bool,
     pub panel: PanelId,
-    pub backend: BackendSettings,
+    /// The settings files (`settings.*.json`, `settings.ui*.json`, `downloads.json`).
+    pub store: Store,
+    /// Sample data instead of this PC's (`--demo`, screenshots): nothing is written.
+    pub sample: bool,
     pub demo: Demo,
     pub mods: ModsView,
     pub console: ConsoleView,
@@ -209,10 +211,6 @@ pub struct AppState {
     pub client_ready: bool,
     /// The client profile the Game Saves panel edits (sample values until the data layer is connected).
     pub client_profile: crate::panels::game_saves::ClientProfileView,
-    /// Experimental options are shown (`--experiment`, `UIConfig.Experiments`).
-    pub experiments: bool,
-    /// CPU, memory and uptime of the game and the servers are shown (`UIConfig.DisplayProcessPerformance`).
-    pub display_process_performance: bool,
     /// Settings › Move & back up: found once in the background.
     pub migration: Option<crate::panels::migration::MigrationStatus>,
     pub migration_loading: bool,
@@ -222,11 +220,26 @@ pub struct AppState {
     pub rt: tokio::runtime::Handle,
     /// Results of the flows, applied at the start of the next frame.
     pub events: (std::sync::mpsc::Sender<AppEvent>, std::sync::mpsc::Receiver<AppEvent>),
+    /// The game, a server or a download runs: saves and folders must not change (`TaskBlocker`).
+    pub busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What a flow reports back to the window.
-#[derive(Debug)]
 pub enum AppEvent {
+    /// A change of the settings (saved shortly after).
+    Config(crate::operations::ConfigEdit),
+    /// Trebuchet starts again (after a change of a folder; `elevated`: as administrator).
+    Restart { elevated: bool },
+    /// Trebuchet closes (it cannot run, the user was told why).
+    Quit,
+    /// The language chosen at the first start.
+    Language(Lang),
+    /// The folder of the saves and profiles changes: saved at once; the reply tells whether that worked.
+    SwitchProfileDirectory {
+        directory: String,
+        cleanup: String,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     /// A stop or restart was chosen in the delay dialog (sample data until the launcher is connected).
     ServerCountdown { instance: usize, restart: bool, delay: std::time::Duration },
     /// The automatic restarts of an instance pause; `None`: only the countdown was cancelled.
@@ -248,9 +261,43 @@ impl AppState {
     }
 
     /// Applies what the flows reported.
-    fn apply_events(&mut self) {
+    fn apply_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events.1.try_recv() {
             match event {
+                AppEvent::Config(edit) => {
+                    edit(&mut self.store.config);
+                    self.store.changed(File::Config);
+                }
+                AppEvent::Restart { elevated } => {
+                    self.sync_settings();
+                    self.store.flush();
+                    if self.sample {
+                        tracing::info!("sample data: no restart");
+                        continue;
+                    }
+                    match trebuchet_os::elevation::restart_current(self.edition, elevated) {
+                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => {
+                            tracing::error!("cannot restart Trebuchet: {e}");
+                            // The panels still hold the old folders: Trebuchet must not keep running.
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                }
+                AppEvent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                AppEvent::Language(lang) => self.lang = lang,
+                AppEvent::SwitchProfileDirectory { directory, cleanup, reply } => {
+                    let config = &mut self.store.config;
+                    let old = (config.profile_directory.clone(), config.profile_directory_cleanup.clone());
+                    config.profile_directory = directory;
+                    config.profile_directory_cleanup = cleanup;
+                    let result = self.store.save_now(File::Config);
+                    if result.is_err() {
+                        let config = &mut self.store.config;
+                        (config.profile_directory, config.profile_directory_cleanup) = old;
+                    }
+                    let _ = reply.send(result);
+                }
                 AppEvent::ServerCountdown { instance, restart, delay } => {
                     if let Some(server) = self.demo.servers.get_mut(instance) {
                         if delay.is_zero() {
@@ -287,11 +334,34 @@ impl AppState {
     }
 }
 
+impl AppState {
+    /// Carries what the window changes directly (theme, language, folded menu) into the UI settings.
+    fn sync_settings(&mut self) {
+        let theme = self.theme.plateform_theme();
+        if self.store.ui.plateform_theme != theme {
+            self.store.ui.plateform_theme = theme;
+            self.store.theme_changed();
+        }
+        if Lang::from_code(&self.store.ui.ui_culture) != self.lang || self.store.ui.ui_culture.is_empty() {
+            self.store.ui.ui_culture = self.lang.code().to_string();
+            self.store.culture_changed();
+        }
+        if self.store.ui.folded_menu != self.folded {
+            self.store.ui.folded_menu = self.folded;
+            self.store.changed(File::Ui);
+        }
+    }
+}
+
 /// Start options (`--theme`, `--panel`, `--screenshot` …), see `main.rs`.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    pub theme: ThemeMode,
-    pub lang: Lang,
+    /// Overrides the theme of the settings (not saved).
+    pub theme: Option<ThemeMode>,
+    /// Overrides the language of the settings (not saved).
+    pub lang: Option<Lang>,
+    /// Sample data, nothing is read or written (`--demo`; always for `--screenshot`).
+    pub demo: bool,
     pub panel: Option<PanelId>,
     pub edition: GameEdition,
     pub folded: bool,
@@ -318,13 +388,28 @@ pub struct TrebuchetApp {
 
 impl AppState {
     pub fn new(options: &Options, ctx: egui::Context, rt: tokio::runtime::Handle) -> Self {
-        Self {
-            lang: options.lang,
-            theme: options.theme,
+        let mut store = if options.demo { Store::in_memory(options.edition) } else { Store::load(options.edition) };
+        let theme = options.theme.unwrap_or(ThemeMode::from_plateform_theme(store.ui.plateform_theme));
+        let lang = options.lang.unwrap_or_else(|| Lang::from_code(&store.ui.ui_culture));
+        let startup = store.startup(lang);
+        let folded = options.folded || store.ui.folded_menu;
+        let settings = SettingsView {
+            depot_path: store
+                .backend
+                .depot_downloader_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            run_on_logon: None,
+        };
+        let state = Self {
+            lang,
+            theme,
             edition: options.edition,
-            folded: options.folded,
+            folded,
             panel: options.panel.unwrap_or(PanelId::Dashboard),
-            backend: BackendSettings::default(),
+            sample: options.demo,
+            store,
             demo: Demo::new(),
             mods: ModsView::default(),
             console: ConsoleView {
@@ -335,25 +420,32 @@ impl AppState {
                 filters: [true, true, true],
                 autoscroll: true,
             },
-            settings: SettingsView {
-                auto_update: 2,
-                data_dir: r"C:\ProgramData\totchinuko\trebuchet".into(),
-                depot_path: String::new(),
-                keep_awake: true,
-                warn_on_kill: true,
-                restart_after_crash: true,
-            },
+            settings,
             client: ClientView { save: 0, modlist: 0, battleye: false, running: options.demo_client_running },
             client_ready: true,
             client_profile: Default::default(),
-            experiments: false,
-            display_process_performance: true,
             migration: None,
             migration_loading: false,
             dialogs: crate::dialogs::Dialogs::new(ctx),
             rt,
             events: std::sync::mpsc::channel(),
+            busy: Default::default(),
+        };
+        if let Err(message) = startup {
+            tracing::error!("{message}");
+            state.spawn(move |dialogs, events| async move {
+                dialogs.error("Trebuchet", message).await;
+                let _ = events.send(AppEvent::Quit);
+            });
+        } else if state.store.is_persistent() && state.store.ui.ui_culture.is_empty() {
+            // First start: the language, as `SettingsPanel.StartPanel` asks it.
+            state.spawn(move |dialogs, events| async move {
+                if let Some(lang) = dialogs.language(lang).await {
+                    let _ = events.send(AppEvent::Language(lang));
+                }
+            });
         }
+        state
     }
 }
 
@@ -421,7 +513,9 @@ impl eframe::App for TrebuchetApp {
         }
         let p = Palette::current(ui.ctx());
         let state = &mut self.state;
-        state.apply_events();
+        state.apply_events(ui.ctx());
+        let busy = state.sample && (state.client.running || state.demo.servers.iter().any(|x| x.state.is_active()));
+        state.busy.store(busy, std::sync::atomic::Ordering::Relaxed);
         if !state.dialogs.active() {
             shortcuts(ui, state);
         }
@@ -489,7 +583,16 @@ impl eframe::App for TrebuchetApp {
         }
         let lang = self.state.lang;
         self.state.dialogs.show(ui, lang);
+        self.state.sync_settings();
+        if let Some(wait) = self.state.store.flush_due() {
+            ui.ctx().request_repaint_after(wait);
+        }
         self.handle_screenshot(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.state.sync_settings();
+        self.state.store.flush();
     }
 }
 
@@ -810,18 +913,18 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
                 ui.label(RichText::new(format!("{:.0} %", prog * 100.0)).font(theme::semibold(12.0)).color(p.accent));
             })
             .response
-            .on_hover_text(format!("{title} · {done}/{total} · {}", widgets::backend_name(s.backend.primary)));
+            .on_hover_text(format!("{title} · {done}/{total} · {}", widgets::backend_name(s.store.backend.primary)));
         }
         return;
     }
     ui.horizontal(|ui| {
-        widgets::chip(ui, Tone::Accent, widgets::backend_name(s.backend.primary));
-        if s.backend.fallback {
+        widgets::chip(ui, Tone::Accent, widgets::backend_name(s.store.backend.primary));
+        if s.store.backend.fallback {
             ui.label(
                 RichText::new(format!(
                     "{}  {}",
                     icon::ARROW_BEND_DOWN_LEFT,
-                    widgets::backend_name(s.backend.primary.other())
+                    widgets::backend_name(s.store.backend.primary.other())
                 ))
                 .font(theme::regular(11.0))
                 .color(p.text_faint),

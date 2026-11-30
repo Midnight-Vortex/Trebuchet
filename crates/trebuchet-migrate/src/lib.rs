@@ -13,6 +13,9 @@
 //! * [`plan_import`] and [`apply_import`]: such a ZIP file, or a folder copied from another PC, into the places of
 //!   this PC, with a preview, a rule for existing files and a backup of everything that gets replaced.
 //!
+//! * [`profile_move`]: the saves and profiles of an edition to another folder on this PC (Settings › directory for
+//!   saves and profiles), with the clean-up at the next start.
+//!
 //! Secrets (Discord bot token and webhooks) are protected for one Windows user on one PC (DPAPI). They are only
 //! exported on request and only help when imported by the same user on the same PC; elsewhere the token is entered
 //! again.
@@ -20,6 +23,7 @@
 mod archive;
 mod locations;
 mod plan;
+pub mod profile_move;
 
 pub use archive::{ExportOptions, ExportSummary, Manifest, export};
 pub use locations::{EditionInventory, Installed, Inventory, Locations, installed_version, inventory};

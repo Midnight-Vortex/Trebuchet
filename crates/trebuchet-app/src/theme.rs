@@ -28,13 +28,21 @@ impl ThemeMode {
         }
     }
 
-    /// Value of `UIConfig.PlateformTheme` in the C# settings (read and written from phase 1 on).
-    #[allow(dead_code)]
-    pub fn plateform_theme(self) -> u8 {
+    /// Value of `UIConfig.PlateformTheme`: 0 system, 1 dark, 2 light.
+    pub fn plateform_theme(self) -> i32 {
         match self {
             Self::System => 0,
             Self::Schatten => 1,
             Self::Licht => 2,
+        }
+    }
+
+    /// From `UIConfig.PlateformTheme`; unknown values follow the system.
+    pub fn from_plateform_theme(value: i32) -> Self {
+        match value {
+            1 => Self::Schatten,
+            2 => Self::Licht,
+            _ => Self::System,
         }
     }
 

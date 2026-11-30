@@ -8,6 +8,26 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+trebuchet-core.workspace = true
+trebuchet-data.workspace = true
+trebuchet-ini.workspace = true
+trebuchet-net.workspace = true
+trebuchet-os.workspace = true
+trebuchet-steam.workspace = true
+async-trait.workspace = true
+# UTC and local times of the schedule, the start dates and the status (same version line as trebuchet-data).
+chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+# Random names of the mod list files (`Guid.NewGuid().ToString("N")` in the C# version), as in trebuchet-os.
+uuid = { version = "1.26", features = ["v4"] }
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

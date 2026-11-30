@@ -25,6 +25,7 @@ pub mod autostart;
 pub mod copy;
 pub mod ctrl_c;
 pub mod dpapi;
+pub mod drive;
 pub mod elevation;
 pub mod files;
 pub mod instance;

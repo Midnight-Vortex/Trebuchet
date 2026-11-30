@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 trebuchet-core.workspace = true
+trebuchet-os.workspace = true
+tokio-util.workspace = true
 directories.workspace = true
 serde.workspace = true
 serde_json.workspace = true

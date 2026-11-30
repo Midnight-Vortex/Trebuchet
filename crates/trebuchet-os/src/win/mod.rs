@@ -3,6 +3,7 @@
 
 pub(crate) mod console;
 pub(crate) mod dpapi;
+pub(crate) mod drive;
 pub(crate) mod junction;
 pub(crate) mod metrics;
 pub(crate) mod mutex;

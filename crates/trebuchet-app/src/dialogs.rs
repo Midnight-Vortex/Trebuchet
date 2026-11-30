@@ -111,6 +111,21 @@ impl ProgressHandle {
         }
         self.ctx.request_repaint();
     }
+
+    /// Sets the progress from 0 to 1, from any thread; it does not keep the dialog open.
+    pub fn reporter(&self) -> impl Fn(f64) + Send + Sync + 'static {
+        let (state, ctx) = (self.state.clone(), self.ctx.clone());
+        move |value| {
+            if let Ok(mut s) = state.lock() {
+                s.done = value.clamp(0.0, 1.0);
+                s.total = 1.0;
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Closes the dialog (as dropping the handle does).
+    pub fn close(self) {}
 }
 
 impl Drop for ProgressHandle {

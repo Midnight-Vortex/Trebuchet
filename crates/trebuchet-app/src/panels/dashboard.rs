@@ -143,7 +143,7 @@ fn client_card(ui: &mut Ui, s: &mut AppState) {
                 );
             });
         });
-        if s.display_process_performance {
+        if s.store.ui.display_process_performance {
             ui.add_space(8.0);
             client_load(ui, s);
         }
@@ -272,7 +272,7 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
     let p = Palette::current(ui.ctx());
     let saves = s.demo.server_saves.clone();
     let lists = s.demo.modlists.clone();
-    let show_load = s.display_process_performance;
+    let show_load = s.store.ui.display_process_performance;
     let server: &mut Server = &mut s.demo.servers[index];
     let (tone, pulse) = state_tone(server.state);
     let running = matches!(server.state, ServerState::Online | ServerState::Starting);
