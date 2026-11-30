@@ -5042,6 +5042,7 @@ dependencies = [
  "trebuchet-migrate",
  "trebuchet-os",
  "trebuchet-steam",
+ "trebuchet-support",
  "winresource",
 ]
 
@@ -5220,6 +5221,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trebuchet-core",
+ "zip",
 ]
 
 [[package]]

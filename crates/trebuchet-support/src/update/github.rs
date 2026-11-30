@@ -14,6 +14,12 @@ use std::time::Duration;
 pub const DEFAULT_UPDATE_OWNER: &str = "Midnight-Vortex";
 /// Repository of the releases.
 pub const DEFAULT_UPDATE_REPO: &str = "Trebuchet";
+/// Tags of the releases of the Rust version (`rust-v0.10.0`): the Rust app updates from these only.
+pub const RUST_TAG_PREFIX: &str = "rust-v";
+/// Asset types of the Rust setup: it is published zipped, so that the updater of the C# version (which takes the first
+/// release with a `application/x-msdownload` asset) never offers it.
+pub const RUST_SETUP_CONTENT_TYPES: [&str; 3] =
+    ["application/zip", "application/x-zip-compressed", "application/x-zip"];
 /// The owner the C# version hard-codes (`AppConstants.GithubOwnerUpdate`): the upstream project.
 pub const UPSTREAM_UPDATE_OWNER: &str = "Totchinuko";
 /// Content type of the Windows installer asset (`GithubUpdater.WindowsMimeType`).
@@ -42,6 +48,9 @@ pub fn user_agent(current: AppVersion) -> String {
 /// A release of the GitHub API (the fields the updater reads).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GithubRelease {
+    /// The tag (`v0.9.39`, `rust-v0.10.0`).
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub tag_name: String,
     /// Title of the release; the version is read from it. `null` counts as empty.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub name: String,
@@ -118,6 +127,51 @@ pub fn find_update(releases: &[GithubRelease], current: AppVersion, content_type
     })
 }
 
+/// The update of the Rust channel: the newest release tagged [`RUST_TAG_PREFIX`] with a zipped setup, newer than
+/// `current` (the version comes from the tag; the titles carry none, so that the C# version never takes them for an
+/// update). The release notes are those of the Rust releases newer than `current`.
+pub fn find_rust_update(releases: &[GithubRelease], current: AppVersion) -> Option<UpdateInfo> {
+    let rust: Vec<GithubRelease> = releases
+        .iter()
+        .filter(|r| r.tag_name.starts_with(RUST_TAG_PREFIX))
+        .map(|r| GithubRelease { name: format!("{} {}", r.name, r.tag_name).trim().to_owned(), ..r.clone() })
+        .collect();
+    let latest =
+        rust.iter().find(|r| r.assets.iter().any(|a| RUST_SETUP_CONTENT_TYPES.contains(&a.content_type.as_str())))?;
+    let version = AppVersion::parse(&latest.tag_name);
+    if version <= current {
+        return None;
+    }
+    let asset = latest.assets.iter().find(|a| RUST_SETUP_CONTENT_TYPES.contains(&a.content_type.as_str()))?;
+    Some(UpdateInfo {
+        name: latest.name.clone(),
+        version,
+        body: aggregate_release_notes(current, &rust),
+        date: latest.published_at.as_deref().and_then(JsonDateTime::parse).map(|date| date.to_utc()),
+        url: asset.browser_download_url.clone(),
+        size: asset.size,
+    })
+}
+
+/// The installer (`.exe`) of a zipped setup, written into `folder`.
+fn extract_installer(zip_path: &Path, folder: &Path) -> Result<PathBuf, UpdateError> {
+    let invalid = |e: &dyn std::fmt::Display| UpdateError::from(std::io::Error::other(format!("setup archive: {e}")));
+    let mut archive = zip::ZipArchive::new(File::open(zip_path)?).map_err(|e| invalid(&e))?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| invalid(&e))?;
+        let Some(name) = entry.enclosed_name().and_then(|p| p.file_name().map(PathBuf::from)) else { continue };
+        if !entry.is_file() || !name.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) {
+            continue;
+        }
+        let target = folder.join(name);
+        let mut out = File::create(&target)?;
+        std::io::copy(&mut entry, &mut out)?;
+        out.flush()?;
+        return Ok(target);
+    }
+    Err(invalid(&"no installer in the archive"))
+}
+
 /// `AggregatePastUpdates`: `# <name>` and the notes of each release from the top of the list while it is newer
 /// than `current` (the list is newest first), separated by empty lines; lines end with the platform line break.
 pub fn aggregate_release_notes(current: AppVersion, releases: &[GithubRelease]) -> String {
@@ -152,6 +206,8 @@ pub struct GithubUpdater<T> {
     owner: String,
     repo: String,
     content_type: String,
+    /// Rust channel: only releases with a tag of [`RUST_TAG_PREFIX`], the version from the tag, zipped setups.
+    rust_channel: bool,
     transport: T,
 }
 
@@ -162,8 +218,15 @@ impl<T: UpdateTransport> GithubUpdater<T> {
             owner: DEFAULT_UPDATE_OWNER.to_owned(),
             repo: DEFAULT_UPDATE_REPO.to_owned(),
             content_type: default_content_type().to_owned(),
+            rust_channel: false,
             transport,
         }
+    }
+
+    /// The updater of the Rust version: the releases tagged `rust-v<version>` of `Midnight-Vortex/Trebuchet`, whose
+    /// setup is a ZIP file with the installer (see [`RUST_SETUP_CONTENT_TYPES`]).
+    pub fn rust_channel(transport: T) -> Self {
+        Self { rust_channel: true, ..Self::new(transport) }
     }
 
     /// Another repository (e.g. the upstream [`UPSTREAM_UPDATE_OWNER`]).
@@ -193,6 +256,9 @@ impl<T: UpdateTransport> GithubUpdater<T> {
     pub async fn check_for_updates(&self, current: AppVersion) -> Result<Option<UpdateInfo>, UpdateError> {
         let json = self.transport.get_text(&self.releases_url(), &user_agent(current), CHECK_TIMEOUT).await?;
         let releases = parse_releases(&json)?;
+        if self.rust_channel {
+            return Ok(find_rust_update(&releases, current));
+        }
         Ok(find_update(&releases, current, &self.content_type))
     }
 
@@ -223,6 +289,49 @@ impl<T: UpdateTransport> GithubUpdater<T> {
             let _ = fs::remove_file(&path);
             return Err(error);
         }
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
+            let installer = extract_installer(&path, temp_dir);
+            let _ = fs::remove_file(&path);
+            return installer;
+        }
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod rust_channel_tests {
+    use super::*;
+
+    fn release(tag: &str, name: &str, content_type: &str) -> GithubRelease {
+        GithubRelease {
+            tag_name: tag.into(),
+            name: name.into(),
+            body: format!("notes of {tag}"),
+            published_at: None,
+            assets: vec![GithubAsset {
+                name: "Trebuchet-Setup".into(),
+                content_type: content_type.into(),
+                browser_download_url: format!("https://example.invalid/{tag}/setup"),
+                size: 10,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_rust_channel_reads_its_own_tags_and_the_csharp_updater_ignores_them() {
+        let releases = vec![
+            release("rust-v0.10.1", "Trebuchet in Rust (Vorschau)", "application/x-zip-compressed"),
+            release("v0.9.40", "Trebuchet v0.9.40", WINDOWS_MIME_TYPE),
+            release("rust-v0.10.0", "Trebuchet in Rust (Vorschau)", "application/zip"),
+        ];
+        let update = find_rust_update(&releases, AppVersion::parse("0.10.0")).unwrap();
+        assert_eq!(update.version, AppVersion::parse("0.10.1"));
+        assert!(update.url.contains("rust-v0.10.1"));
+        assert!(update.body.contains("notes of rust-v0.10.1") && !update.body.contains("v0.9.40"));
+        assert!(find_rust_update(&releases, AppVersion::parse("0.10.1")).is_none());
+
+        // What the C# updater does: the first release with a Windows installer, compared by its title.
+        let csharp = find_update(&releases, AppVersion::parse("0.9.39"), WINDOWS_MIME_TYPE).unwrap();
+        assert_eq!(csharp.version, AppVersion::parse("0.9.40"));
     }
 }

@@ -13,8 +13,9 @@ pub mod version;
 
 pub use github::{
     CHECK_TIMEOUT, DEFAULT_UPDATE_OWNER, DEFAULT_UPDATE_REPO, DOWNLOAD_TIMEOUT, GithubAsset, GithubRelease,
-    GithubUpdater, UPSTREAM_UPDATE_OWNER, UpdateInfo, WINDOWS_MIME_TYPE, aggregate_release_notes, default_content_type,
-    find_update, installer_file_name, parse_releases, releases_url, user_agent,
+    GithubUpdater, RUST_SETUP_CONTENT_TYPES, RUST_TAG_PREFIX, UPSTREAM_UPDATE_OWNER, UpdateInfo, WINDOWS_MIME_TYPE,
+    aggregate_release_notes, default_content_type, find_rust_update, find_update, installer_file_name, parse_releases,
+    releases_url, user_agent,
 };
 pub use transport::{ReqwestTransport, UpdateError, UpdateTransport};
 pub use version::AppVersion;

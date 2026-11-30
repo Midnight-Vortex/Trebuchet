@@ -83,9 +83,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "rust-v${{ steps.version.outputs.version }}"
-          gh release create $tag Deploy/Trebuchet-Rust-Setup.exe `
+          # Zipped and without a version in the title: the updater of the C# version takes the first release with an
+          # .exe asset and reads the version from the title, so it must never see this one. The Rust app updates
+          # from the rust-v tags (trebuchet-support, GithubUpdater::rust_channel).
+          Compress-Archive -Path Deploy/Trebuchet-Rust-Setup.exe -DestinationPath Deploy/Trebuchet-Rust-Setup.zip -Force
+          gh release create $tag Deploy/Trebuchet-Rust-Setup.zip `
             --repo "${{ github.repository }}" `
             --target "${{ github.sha }}" `
-            --title "Trebuchet (Rust) $tag" `
-            --notes "Rust version of Trebuchet (branch masterinrust). Windows setup: download Trebuchet-Rust-Setup.exe and run it." `
+            --title "Trebuchet in Rust (Vorschau)" `
+            --notes "Rust-Version von Trebuchet (Branch masterinrust, Tag $tag). Windows-Setup: Trebuchet-Rust-Setup.zip herunterladen, entpacken und Trebuchet-Rust-Setup.exe starten." `
             --prerelease

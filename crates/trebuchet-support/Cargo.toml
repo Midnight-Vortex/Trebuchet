@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+zip.workspace = true
 trebuchet-core.workspace = true
 # Local time with its offset (the `zzz` of the log lines) and the dates of the JSON files.
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }

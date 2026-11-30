@@ -28,12 +28,6 @@ use app::{Options, PanelId, TrebuchetApp};
 use trebuchet_core::GameEdition;
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,trebuchet=info".into()),
-        )
-        .init();
-
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut options = Options {
         edition: GameEdition::parse_args(&args).unwrap_or(GameEdition::Enhanced),
@@ -73,6 +67,9 @@ fn main() -> Result<()> {
     if options.screenshot.is_some() && !real {
         options.demo = true;
     }
+    // The logs, the crash handler and the session marker of the original (`App.axaml.cs`); sample data logs to the
+    // console only.
+    let session = if options.demo { console_logging() } else { start_session(options.edition) };
     let title = format!("Tot!Trebuchet — {}", options.edition.display_name());
     let scale = options.scale.max(0.5);
     let mut viewport = egui::ViewportBuilder::default()
@@ -86,8 +83,67 @@ fn main() -> Result<()> {
         viewport = viewport.with_icon(icon);
     }
     let native = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("Trebuchet", native, Box::new(move |cc| Ok(Box::new(TrebuchetApp::new(cc, options)))))
-        .map_err(|e| anyhow!("{e}"))
+    let result =
+        eframe::run_native("Trebuchet", native, Box::new(move |cc| Ok(Box::new(TrebuchetApp::new(cc, options)))))
+            .map_err(|e| anyhow!("{e}"));
+    if let Some(session) = session {
+        trebuchet_support::logging::log_closes();
+        session.marker.end();
+        session.logging.shutdown();
+    }
+    result
+}
+
+/// What lives as long as the window: the logger and the session marker.
+struct Session {
+    logging: trebuchet_support::logging::AppLogging,
+    marker: trebuchet_support::session::SessionMarker,
+}
+
+fn console_logging() -> Option<Session> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,trebuchet=info".into()),
+        )
+        .init();
+    None
+}
+
+/// The app log (`<app config>\logs\app<date>.log`, debug log in debug mode), the session marker that tells an
+/// unclean end of the last session, the crash handler (report, restart after a crash as the settings say) and the
+/// first lines of the original.
+fn start_session(edition: trebuchet_core::GameEdition) -> Option<Session> {
+    use trebuchet_support::{crash, logging, session, update::AppVersion};
+    let config_dir = trebuchet_data::files::app_config_dir();
+    let ui = trebuchet_data::ui_config::load_edition_ui_config(&config_dir, edition, None).config;
+    let log_dir = logging::default_log_dir().unwrap_or_else(|| config_dir.join("logs"));
+    let options = logging::AppLogOptions { debug_mode: ui.debug_mode, ..logging::AppLogOptions::new(&log_dir) };
+    let app_logging = match logging::init_app_logging(&options) {
+        Ok(logging) => logging,
+        Err(e) => {
+            eprintln!("cannot start the log: {e}");
+            return console_logging();
+        }
+    };
+    let version = AppVersion::from_package_version(env!("CARGO_PKG_VERSION"));
+    let marker = session::SessionMarker::begin(&log_dir, &version.to_string());
+    let history =
+        crash::history::crash_restart_history_path().unwrap_or_else(|| config_dir.join("crash-restarts.json"));
+    let mut config = crash::handler::CrashHandlerConfig::for_current_process(&log_dir, history, version);
+    let elevated = trebuchet_os::elevation::is_process_elevated();
+    config.run_as = elevated;
+    let handler = crash::handler::CrashHandler::new(config).with_memory_log(app_logging.memory.clone());
+    handler.set_auto_restart(ui.auto_restart_after_crash);
+    handler.set_edition(edition);
+    handler.set_session_marker(marker.clone());
+    crash::handler::install_panic_hook(std::sync::Arc::new(handler));
+
+    logging::log_starting();
+    if let Some(report) = marker.previous_report() {
+        logging::log_unclean_previous_session(report);
+    }
+    logging::log_selected_edition(edition, elevated);
+    Some(Session { logging: app_logging, marker })
 }
 
 /// The window icon: the elixir, redrawn (`assets/icon/trebuchet.svg`, rendered by `examples/render_icon.rs`).
