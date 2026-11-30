@@ -22,7 +22,7 @@ use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetPriorityClass, GetProcessAffinityMask, GetProcessTimes, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
-    QueryFullProcessImageNameW, SYNCHRONIZE, SetPriorityClass, SetProcessAffinityMask, TerminateProcess,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, SetPriorityClass, SetProcessAffinityMask, TerminateProcess,
     WaitForSingleObject,
 };
 
@@ -144,7 +144,7 @@ pub(crate) fn is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    match open(pid, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION) {
+    match open(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION) {
         Ok(Some(handle)) => !has_exited(&handle),
         Ok(None) => false,
         Err(error) => error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32),
@@ -271,9 +271,9 @@ pub(crate) fn set_affinity(pid: u32, mask: u64) -> io::Result<()> {
 
 /// A handle kept on a process to watch it without being fooled by a reused process id.
 pub(crate) fn open_watch(pid: u32) -> io::Result<Option<OwnedHandle>> {
-    match open(pid, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE) {
+    match open(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE) {
         Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-            open(pid, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)
+            open(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)
         }
         other => other,
     }
