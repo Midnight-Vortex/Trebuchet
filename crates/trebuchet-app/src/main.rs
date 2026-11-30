@@ -121,6 +121,7 @@ fn main() -> Result<()> {
     // The logs, the crash handler and the session marker of the original (`App.axaml.cs`); sample data logs to the
     // console only.
     let session = if options.demo { console_logging() } else { start_session(options.edition) };
+    options.memory_log = session.as_ref().map(|s| s.logging.memory.clone());
     let title = format!("Tot!Trebuchet — {}", options.edition.display_name());
     let scale = options.scale.max(0.5);
     let mut viewport = egui::ViewportBuilder::default()

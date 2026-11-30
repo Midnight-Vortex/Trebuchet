@@ -602,6 +602,8 @@ pub struct Options {
     pub demo_dialog: Option<String>,
     /// `--demo-client-running`: the sample game client runs (for screenshots of its load).
     pub demo_client_running: bool,
+    /// The kept events of the app log (`AppLogging.memory`) for the Trebuchet and Steam tabs of the consoles.
+    pub memory_log: Option<trebuchet_support::logging::InMemoryLog>,
 }
 
 pub struct TrebuchetApp {
@@ -745,6 +747,9 @@ impl AppState {
                 crate::panels::discord_bot::BotLauncher::of(bridge),
             );
         }
+        if let Some(log) = &options.memory_log {
+            state.console.attach_log(log);
+        }
         if state.catapult {
             tracing::info!("--catapult: every server instance that is not running starts at the first tick");
         }
@@ -829,6 +834,7 @@ impl eframe::App for TrebuchetApp {
         let p = Palette::current(ui.ctx());
         let state = &mut self.state;
         state.apply_events(ui.ctx());
+        crate::panels::console::background(ui.ctx(), state);
         if state.sample {
             let busy = state.client.running || state.demo.servers.iter().any(|x| x.state.is_active());
             state.busy.store(busy, std::sync::atomic::Ordering::Relaxed);

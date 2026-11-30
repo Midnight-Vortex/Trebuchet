@@ -69,6 +69,12 @@ pub struct InMemoryLog {
     shared: Arc<Shared>,
 }
 
+impl std::fmt::Debug for InMemoryLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InMemoryLog").finish_non_exhaustive()
+    }
+}
+
 impl InMemoryLog {
     /// A log with the batching of Trebuchet (20 events or 500 ms, 100 events kept).
     pub fn new() -> Self {
