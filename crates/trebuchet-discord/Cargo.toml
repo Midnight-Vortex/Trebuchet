@@ -1,0 +1,13 @@
+[package]
+name = "trebuchet-discord"
+description = "The Discord bot of Trebuchet (port of TrebuchetLib/DiscordBot)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -7,8 +7,10 @@ resolver = "3"
 members = [
     "crates/trebuchet-core",
     "crates/trebuchet-data",
+    "crates/trebuchet-discord",
     "crates/trebuchet-i18n",
     "crates/trebuchet-ini",
+    "crates/trebuchet-launcher",
     "crates/trebuchet-net",
     "crates/trebuchet-os",
     "crates/trebuchet-steam",
@@ -33,6 +35,8 @@ trebuchet-ini = { path = "crates/trebuchet-ini" }
 trebuchet-net = { path = "crates/trebuchet-net" }
 trebuchet-os = { path = "crates/trebuchet-os" }
 trebuchet-support = { path = "crates/trebuchet-support" }
+trebuchet-launcher = { path = "crates/trebuchet-launcher" }
+trebuchet-discord = { path = "crates/trebuchet-discord" }
 
 # Steam: steamroom is the primary backend, an external DepotDownloader the secondary one.
 steamroom = "0.3"
