@@ -1,0 +1,13 @@
+[package]
+name = "trebuchet-support"
+description = "Logging, crash reports, session marker, self-update and the upgrade from old installations (port of the support code of Trebuchet, tot-lib and tot-gui-lib)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

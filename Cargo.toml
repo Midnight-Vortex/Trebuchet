@@ -12,6 +12,7 @@ members = [
     "crates/trebuchet-net",
     "crates/trebuchet-os",
     "crates/trebuchet-steam",
+    "crates/trebuchet-support",
     "crates/boulder",
     "crates/trebuchet-app",
 ]
@@ -31,6 +32,7 @@ trebuchet-i18n = { path = "crates/trebuchet-i18n" }
 trebuchet-ini = { path = "crates/trebuchet-ini" }
 trebuchet-net = { path = "crates/trebuchet-net" }
 trebuchet-os = { path = "crates/trebuchet-os" }
+trebuchet-support = { path = "crates/trebuchet-support" }
 
 # Steam: steamroom is the primary backend, an external DepotDownloader the secondary one.
 steamroom = "0.3"
