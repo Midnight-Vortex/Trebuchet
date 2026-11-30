@@ -69,6 +69,7 @@ impl InstancePaths {
         Self { data_dir: data_dir.into(), edition }
     }
 
+    /// Edition whose version folder holds the instances (`AppSetup.VersionFolder`).
     pub fn edition(&self) -> GameEdition {
         self.edition
     }
@@ -93,6 +94,7 @@ impl InstancePaths {
         join_relative(&self.instance(instance), FOLDER_GAME_SAVE)
     }
 
+    /// `buildid` of an instance (`Constants.FileBuildID`).
     pub fn build_id_file(&self, instance: usize) -> PathBuf {
         self.instance(instance).join(FILE_BUILD_ID)
     }
@@ -115,10 +117,12 @@ impl std::fmt::Debug for ServerInstances {
 }
 
 impl ServerInstances {
+    /// Instances below `paths`, links and copies through `fs`.
     pub fn new(paths: InstancePaths, fs: std::sync::Arc<dyn InstanceFs>) -> Self {
         Self { paths, fs }
     }
 
+    /// Folders of the instances.
     pub fn paths(&self) -> &InstancePaths {
         &self.paths
     }

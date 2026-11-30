@@ -51,6 +51,7 @@ impl Default for OperationGate {
 }
 
 impl OperationGate {
+    /// Idle (`StandBy`).
     pub fn new() -> Self {
         Self { state: Mutex::new(GateState::default()), status_tx: watch::channel(SteamStatus::StandBy).0 }
     }
@@ -176,6 +177,7 @@ impl std::fmt::Debug for ProgressHub {
 }
 
 impl ProgressHub {
+    /// Without a sink: reports are only kept as the last value.
     pub fn new() -> Self {
         Self::default()
     }
@@ -278,6 +280,7 @@ pub struct ModProgress {
 }
 
 impl ModProgress {
+    /// Starts a mod update on `hub` (reports `Progress.Empty` like `DownloadSteam3Async`).
     pub fn new(hub: Arc<ProgressHub>) -> Self {
         hub.report(SteamProgress::EMPTY);
         Self { hub, totals: Arc::default() }

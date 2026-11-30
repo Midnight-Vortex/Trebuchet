@@ -28,6 +28,7 @@ pub struct UgcFileStatus {
 }
 
 impl UgcFileStatus {
+    /// `new UGCFileStatus(publishedId, status)`.
     pub fn new(published_id: u64, status: UgcStatus) -> Self {
         Self { published_id, status }
     }
@@ -58,6 +59,7 @@ pub struct PublishedMod {
 }
 
 impl PublishedMod {
+    /// `new PublishedMod(published, status)`.
     pub fn new(file: &PublishedFile, status: UgcFileStatus) -> Self {
         let content = file.manifest_id();
         Self {
@@ -175,10 +177,12 @@ fn has_tags(file: &PublishedFile) -> bool {
 }
 
 impl ModDetails {
+    /// Details from `web`, tags and change notes over `cm`, install state from the store of `layout`.
     pub fn new(web: SteamWebApi, cm: Arc<dyn SteamCm>, layout: WorkshopLayout) -> Self {
         Self::with_clock(web, cm, layout, Arc::new(Instant::now))
     }
 
+    /// Like [`ModDetails::new`] with another clock for the cache lifetime (tests).
     pub fn with_clock(web: SteamWebApi, cm: Arc<dyn SteamCm>, layout: WorkshopLayout, clock: Clock) -> Self {
         Self {
             web,
@@ -190,6 +194,7 @@ impl ModDetails {
         }
     }
 
+    /// The workshop folder whose `depot.config` gives the install state.
     pub fn layout(&self) -> &WorkshopLayout {
         &self.layout
     }

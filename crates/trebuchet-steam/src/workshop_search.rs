@@ -93,6 +93,7 @@ pub struct WorkshopSearchResult {
 }
 
 impl WorkshopSearchResult {
+    /// The row of a search result (`new WorkshopSearchResult(PublishedFileDetails)`).
     pub fn from_details(file: &PublishedFileDetails) -> Self {
         let (votes_up, votes_down) =
             file.vote_data.as_ref().map_or((0, 0), |v| (v.votes_up.unwrap_or(0), v.votes_down.unwrap_or(0)));

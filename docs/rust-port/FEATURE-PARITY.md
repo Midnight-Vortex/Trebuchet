@@ -28,10 +28,10 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Sitzung und Login (anonym, eine Operation zugleich, Abbruch, Fortschritt, Reconnect) | 🟡 | `trebuchet-steam::steamroom_backend`, `JobContext` | Anonymer Login, Abbruch, Fortschritts-Events, Neuaufbau nach Fehler. Fehlt: Status „eine Operation zugleich“, Steam-Widget, Reconnect nach 3× Build 0 |
-| Server installieren/aktualisieren (Instanz 0, `buildid`, Kopien 1..N, Kopier-Marker, Junctions entfernen) | 🟡 | `ContentDownloader::download_app` | Über DepotDownloader; steamroom noch nicht (PICS). Instanz-Kopien, `buildid` fehlen |
-| Workshop-Mods (Download, Status, Pfadauflösung, Details, Änderungsnotizen, Suche, Kompatibilität) | 🟡 | `update_workshop_items`, `DepotConfigStore::ugc_status`, `WorkshopLayout::resolve_mod_file`, `trebuchet-core::workshop` | Download mit beiden Backends + Fallback, Status, Pfadauflösung, Kompatibilitätsregeln. Fehlt: Web-API-Details (Cache 15 min), Tags nachladen, Änderungsnotizen, Suche, Prüfung vor Client-Start |
-| Update-Prüfung und Dateiprüfung (Verify files, unbenutzte Mods entfernen, Ordner-Watcher, Web-API-Client) | ⬜ | | |
+| Sitzung und Login (anonym, eine Operation zugleich, Abbruch, Fortschritt, Reconnect) | 🟡 | `trebuchet-steam::{session, status, steam}` | Eine gemeinsame anonyme Verbindung, eine Operation zugleich mit Abbruch, Fortschritt global und je Mod, Reconnect nach 3× Build 0; Tests mit Fakes. Fehlt: Steam-Widget mit echten Daten, Live-Test |
+| Server installieren/aktualisieren (Instanz 0, `buildid`, Kopien 1..N, Kopier-Marker, Junctions entfernen) | 🟡 | `trebuchet-steam::{steamroom_backend, app_info, instances, steam}` | Server-Download über steamroom (PICS, Windows-Depots, Delta mit gespeichertem Manifest), Fallback DepotDownloader, `buildid`, Kopien mit Marker, Links entfernen über Trait. Fehlt: Live-Test, Anbindung an das OS-Crate |
+| Workshop-Mods (Download, Status, Pfadauflösung, Details, Änderungsnotizen, Suche, Kompatibilität) | 🟡 | `trebuchet-steam::{webapi, mod_details, workshop_search, downloader}`, `trebuchet-core::workshop` | Download mit beiden Backends + Fallback, Status, Pfadauflösung, Web-API-Details mit 15-min-Cache, Tags nachladen, Änderungsnotizen, Suche mit Seiten und Editionsfilter, Kompatibilitätsprüfung. Fehlt: Delta beim Mod-Update (gelöschte Dateien), Live-Test |
+| Update-Prüfung und Dateiprüfung (Verify files, unbenutzte Mods entfernen, Ordner-Watcher, Web-API-Client) | 🟡 | `trebuchet-steam::{storage, steam, webapi}` | Web-API-Client, Update-Status inkl. „fehlt“, unbenutzte Mods entfernen (ganze Ordner), Steam-Cache leeren für „Daten prüfen“. Fehlt: Ordner-Watcher, Anbindung |
 
 ## 3. Modlisten, Sync-Listen, Import/Export
 

@@ -64,6 +64,7 @@ impl SteamroomBackend {
         Self { session }
     }
 
+    /// The connection of this backend.
     pub fn session(&self) -> &Arc<SteamroomSession> {
         &self.session
     }

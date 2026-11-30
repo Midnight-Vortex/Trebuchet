@@ -20,6 +20,7 @@ pub struct ItemOutcome {
     pub result: Result<(BackendKind, UgcInstall), BackendError>,
 }
 
+/// The selected backend with the other one as fallback (`ContentDownloader` of the DepotDownloader fork).
 pub struct ContentDownloader {
     primary: Arc<dyn ContentBackend>,
     secondary: Option<Arc<dyn ContentBackend>>,
@@ -27,6 +28,7 @@ pub struct ContentDownloader {
 }
 
 impl ContentDownloader {
+    /// `primary` first; `secondary` after a failure (not a cancel) when `fallback` is on.
     pub fn new(primary: Arc<dyn ContentBackend>, secondary: Option<Arc<dyn ContentBackend>>, fallback: bool) -> Self {
         Self { primary, secondary, fallback }
     }
@@ -49,6 +51,7 @@ impl ContentDownloader {
         Self::new(primary, Some(secondary), settings.fallback)
     }
 
+    /// The backend tried first.
     pub fn primary_kind(&self) -> BackendKind {
         self.primary.kind()
     }

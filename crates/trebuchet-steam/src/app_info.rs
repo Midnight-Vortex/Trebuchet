@@ -66,10 +66,12 @@ impl AppInfo {
         Ok(Self::new(app_id, root))
     }
 
+    /// The app this info belongs to.
     pub fn app_id(&self) -> u32 {
         self.app_id
     }
 
+    /// The raw key values (`SteamApps.PICSProductInfo.KeyValues`).
     pub fn root(&self) -> &KeyValue {
         &self.root
     }

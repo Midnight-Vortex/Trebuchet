@@ -96,6 +96,7 @@ impl std::fmt::Debug for Steam {
 }
 
 impl Steam {
+    /// The service on the given parts (the constructor of `Steam.cs`).
     pub fn new(parts: SteamParts) -> Self {
         let layout = WorkshopLayout::in_data_dir(&parts.data_dir);
         let paths = InstancePaths::new(&parts.data_dir, parts.edition);
@@ -131,6 +132,7 @@ impl Steam {
         Ok(steam)
     }
 
+    /// `AppSetup.Edition`.
     pub fn edition(&self) -> GameEdition {
         self.edition
     }
@@ -140,6 +142,7 @@ impl Steam {
         &self.layout
     }
 
+    /// The server instances of the edition.
     pub fn instances(&self) -> &ServerInstances {
         &self.instances
     }
@@ -288,9 +291,16 @@ impl Steam {
         storage::remove_unused_mods(&self.layout, used, progress)
     }
 
-    /// `Steam.ClearSteamCache`, the first step of "Verify files".
+    /// `Steam.ClearSteamCache`, the first step of "Verify files": forgets the installed manifests of the mods and
+    /// of the server, so the next updates verify every file. The C# version kept both in the workshop
+    /// `depot.config`; here the server's are in `Instance_0/.DepotDownloader` (where DepotDownloader keeps them).
     pub fn clear_steam_cache(&self) -> io::Result<()> {
-        storage::clear_steam_cache(&self.layout)
+        storage::clear_steam_cache(&self.layout)?;
+        let server_config = self.instances.paths().instance(0).join(crate::depot_config::CONFIG_DIR);
+        match std::fs::remove_dir_all(server_config) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// `Steam.QueryWorkshopSearch`: `None` when Steam gave no answer.
@@ -749,7 +759,13 @@ mod tests {
         let paths = s.steam.instances().paths().clone();
         install(&paths, 0, Some(5));
         install(&paths, 1, Some(5));
+        let server_store = paths.instance(0).join(".DepotDownloader").join("depot.config");
+        let mut store = crate::depot_config::DepotConfigStore::load(&server_store);
+        store.installed_manifest_ids.insert(443_031, 1);
+        store.save().unwrap();
         s.steam.clear_steam_cache().unwrap();
+        assert!(!server_store.exists(), "the server is verified too");
+        assert!(paths.server_binary(0).exists());
         s.steam.invalidate_instance_copies(2);
         s.steam.clear_mod_details_cache();
         assert_eq!(s.steam.mod_status(2, 22), UgcStatus::Missing);

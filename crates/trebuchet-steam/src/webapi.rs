@@ -58,6 +58,7 @@ pub struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
+    /// A client with Trebuchet as user agent (the C# version made a new `HttpClient` per call).
     pub fn new() -> Result<Self, String> {
         let client = reqwest::Client::builder().user_agent("Trebuchet").build().map_err(|e| e.to_string())?;
         Ok(Self { client })
@@ -109,6 +110,7 @@ impl std::fmt::Debug for SteamWebApi {
 }
 
 impl SteamWebApi {
+    /// Client over any HTTP layer.
     pub fn new(http: Arc<dyn HttpTransport>) -> Self {
         Self { http }
     }
@@ -298,18 +300,27 @@ pub struct CollectionDetailsResponse {
 
 /// `PublishedFileQueryType` (`query_type` of `QueryFiles`).
 pub mod query_type {
+    /// `RankedByVote` (the default).
     pub const RANKED_BY_VOTE: u32 = 0;
+    /// `RankedByPublicationDate`.
     pub const RANKED_BY_PUBLICATION_DATE: u32 = 1;
+    /// `RankedByTrend`.
     pub const RANKED_BY_TREND: u32 = 3;
+    /// `RankedByTotalUniqueSubscriptions`.
     pub const RANKED_BY_TOTAL_UNIQUE_SUBSCRIPTIONS: u32 = 9;
+    /// `RankedByTextSearch`.
     pub const RANKED_BY_TEXT_SEARCH: u32 = 12;
+    /// `RankedByLastUpdatedDate`.
     pub const RANKED_BY_LAST_UPDATED_DATE: u32 = 21;
 }
 
 /// `PublishedFileType` (`filetype` of `QueryFiles`).
 pub mod file_type {
+    /// `Items` (the default).
     pub const ITEMS: u32 = 0;
+    /// `Collections`.
     pub const COLLECTIONS: u32 = 1;
+    /// `Items_ReadyToUse`.
     pub const ITEMS_READY_TO_USE: u32 = 18;
 }
 

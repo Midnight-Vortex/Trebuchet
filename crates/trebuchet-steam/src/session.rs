@@ -66,6 +66,7 @@ fn classify(request: &str, error: SteamroomError) -> (CmError, bool) {
 }
 
 impl SteamroomSession {
+    /// Not connected yet; the first request logs on anonymously (`ContentDownloader.InitializeSteam3`).
     pub fn new() -> Self {
         Self { client: Mutex::new(None), connected: watch::channel(false).0, request_timeout: REQUEST_TIMEOUT }
     }
