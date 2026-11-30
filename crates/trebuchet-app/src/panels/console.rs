@@ -41,7 +41,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         (icon::NOTE_PENCIL, "ServerSettings.ini"),
         (icon::NOTE_PENCIL, "Game.ini"),
     ];
-    ui.horizontal(|ui| {
+    // The tabs wrap in a narrow window.
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (i, (glyph, label)) in tabs.iter().enumerate() {
             if tab(ui, glyph, label, s.console.tab == i).clicked() {
@@ -98,6 +99,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                     continue;
                 }
                 let mut job = LayoutJob::default();
+                // Long lines wrap inside the console instead of running out of it.
+                job.wrap.max_width = ui.available_width();
                 let mono = egui::FontId::monospace(12.5);
                 let fmt = |color: Color32| egui::TextFormat { font_id: mono.clone(), color, ..Default::default() };
                 job.append(line.time, 0.0, fmt(p.text_faint));

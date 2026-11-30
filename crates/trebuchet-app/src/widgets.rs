@@ -123,9 +123,10 @@ pub fn status_card<R>(ui: &mut Ui, edge: Color32, add: impl FnOnce(&mut Ui) -> R
 }
 
 /// Title and subtitle of a section, actions on the right.
+/// In a narrow window the actions move below the title instead of covering it.
 pub fn section_header(ui: &mut Ui, title: &str, subtitle: Option<&str>, actions: impl FnOnce(&mut Ui)) {
     let p = Palette::current(ui.ctx());
-    ui.horizontal(|ui| {
+    let heading = |ui: &mut Ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(RichText::new(title).font(theme::semibold(16.0)).color(p.text));
@@ -133,8 +134,18 @@ pub fn section_header(ui: &mut Ui, title: &str, subtitle: Option<&str>, actions:
                 ui.label(RichText::new(sub).font(theme::regular(12.5)).color(p.text_muted));
             }
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
-    });
+    };
+    if ui.available_width() < 1000.0 {
+        heading(ui);
+        // A row of its own, only as high as the buttons.
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::right_to_left(egui::Align::Center), actions);
+    } else {
+        ui.horizontal(|ui| {
+            heading(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+        });
+    }
 }
 
 /// A small label in capitals above a value or a control.

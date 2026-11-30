@@ -129,7 +129,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Hauptfenster (Menü, Steam-Widget, Verfügbarkeit der Panels) | 🟡 | `trebuchet-app::app` | Navigation oben/unten, einklappbar, Steam-Widget mit Backend und Download; Verfügbarkeit der Panels fehlt ([DESIGN.md](DESIGN.md)) |
+| Hauptfenster (Menü, Steam-Widget, Verfügbarkeit der Panels) | 🟡 | `trebuchet-app::app` | Navigation mit Dashboard oben und Gruppen (bewusst anders geordnet als im Original, siehe [DESIGN.md](DESIGN.md#navigation)), einklappbar, Strg+1…9/Strg+B, Verfügbarkeit der Panels wie `CanBeOpened` (mit Tests), Steam-Widget mit Backend und Download. Fehlt: echte Daten statt Beispielen |
 | Panel Mods | 🟡 | `panels/mods.rs` | Design mit Beispieldaten: Status, Größe, Fortschritt, Suche, Sortierung nur Ansicht. Fehlt: echte Listen, Drag & Drop, Datei-Menü, Workshop-Suche |
 | Panel Game Saves | ⬜ | | |
 | Panel Synchronize | ⬜ | | |

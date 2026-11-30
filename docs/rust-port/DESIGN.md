@@ -1,7 +1,7 @@
 # Design: Schatten & Licht
 
 Das neue Aussehen von Trebuchet (Crate `crates/trebuchet-app`, egui/eframe). Es lehnt sich an das Original an:
-gleiche Struktur (Navigation links, oben die Inhalts-Panels, unten die Betriebs-Panels, Steam-Status dabei), gleiche
+dieselben Panels in einer Navigation links (jetzt mit dem Dashboard ganz oben, siehe unten), Steam-Status dabei, gleiche
 Bedeutung der Farben, das rote Elixier als Marke. Neu sind zwei ausgearbeitete Themes, ruhigere Flächen und
 Karten statt Listenblöcken.
 
@@ -35,6 +35,27 @@ hellen und dunklen Taskleisten gleich gut.
   für Fenster, Taskleiste und Installer), `trebuchet-256.png` (Fenstericon) und `docs/rust-port/design/icon.png`.
 - Das Logo in der Navigation ist dieselbe Zeichnung, aber lebendig (`src/logo.rs`): Das Elixier steigt mit dem
   Download, die Bläschen steigen, der Funke funkelt, solange Steam lädt.
+
+## Navigation
+
+Reihenfolge nach Bedeutung, nicht mehr nach „oben Inhalte, unten Betrieb“ wie im Original:
+
+| Gruppe | Panels | Tastenkürzel |
+|---|---|---|
+| (Übersicht, oben) | Dashboard | Strg+1 |
+| Spiel & Mods | Mods, Synchronisieren, Spiel-Speicherstände | Strg+2 … Strg+4 |
+| Server | Server-Speicherstände, Serverkonsole, Discord-Bot | Strg+5 … Strg+7 |
+| (unten) | Werkzeugkiste, Einstellungen, darunter Steam | Strg+8, Strg+9 |
+
+- Über dem Seitentitel steht die Gruppe (z. B. „SERVER“), damit klar ist, wo man ist.
+- Abzeichen: Mods zählt Updates und Probleme (gelb), das Dashboard zeigt abgestürzte Server (rot).
+- Beim Zeigen erscheint rechts das Tastenkürzel. Strg+B klappt das Menü ein; der Knopf dafür sitzt neben dem Logo.
+- Panels, die noch nicht gehen, sind blass und sagen beim Zeigen, was fehlt (wie `CanBeOpened` im Original):
+  Spiel-Speicherstände brauchen den Spielordner, Server-Panels mindestens eine Instanz. Ist das offene Panel nicht mehr
+  verfügbar, öffnet sich das erste verfügbare.
+- Ist das Fenster niedrig, rücken die Einträge zusammen und Steam zeigt nur Status und Fortschritt; reicht es nicht,
+  scrollen die Gruppen, Werkzeugkiste, Einstellungen und Steam bleiben unten.
+- Eingeklappt bleiben die Icons; feine Linien trennen die Gruppen.
 
 ## Titelleiste
 

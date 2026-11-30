@@ -1,5 +1,8 @@
-//! The window: navigation on the left (as in the original: content panels on top, operation panels below),
-//! the Steam widget at the bottom of the navigation, the active panel on the right.
+//! The window: navigation on the left, the active panel on the right.
+//!
+//! The navigation starts with the Dashboard, then two labelled groups (game and mods, servers), Toolbox and
+//! Settings at the bottom above the Steam widget. The original had the Dashboard among the lower panels; the
+//! panels and their availability are the same. Ctrl+1 … Ctrl+9 open the panels in this order, Ctrl+B folds the menu.
 
 use crate::demo::Demo;
 use crate::frame;
@@ -26,9 +29,71 @@ pub enum PanelId {
     Settings,
 }
 
+/// A group of the navigation; the label is German/English.
+pub struct NavGroup {
+    pub label: (&'static str, &'static str),
+    /// Shown above the panels in the navigation (the overview needs no heading).
+    pub heading: bool,
+    pub panels: &'static [PanelId],
+}
+
 impl PanelId {
-    pub const TOP: [PanelId; 5] = [Self::Mods, Self::GameSaves, Self::Sync, Self::ServerSaves, Self::Consoles];
-    pub const BOTTOM: [PanelId; 4] = [Self::Dashboard, Self::DiscordBot, Self::Toolbox, Self::Settings];
+    /// Order of the navigation: the overview first, then the game side, then the server side.
+    pub const GROUPS: [NavGroup; 3] = [
+        NavGroup { label: ("Übersicht", "Overview"), heading: false, panels: &[Self::Dashboard] },
+        NavGroup {
+            label: ("Spiel & Mods", "Game & mods"),
+            heading: true,
+            panels: &[Self::Mods, Self::Sync, Self::GameSaves],
+        },
+        NavGroup {
+            label: ("Server", "Servers"),
+            heading: true,
+            panels: &[Self::ServerSaves, Self::Consoles, Self::DiscordBot],
+        },
+    ];
+    /// At the bottom, above the Steam widget.
+    pub const FOOTER: NavGroup =
+        NavGroup { label: ("System", "System"), heading: false, panels: &[Self::Toolbox, Self::Settings] };
+
+    /// All panels in the order of the navigation (Ctrl+1 … Ctrl+9).
+    pub fn ordered() -> impl Iterator<Item = PanelId> {
+        Self::GROUPS.iter().chain(std::iter::once(&Self::FOOTER)).flat_map(|g| g.panels.iter().copied())
+    }
+
+    /// Number of the keyboard shortcut (Ctrl+n).
+    pub fn shortcut(self) -> usize {
+        Self::ordered().position(|p| p == self).unwrap_or(0) + 1
+    }
+
+    pub fn group(self) -> &'static NavGroup {
+        Self::GROUPS
+            .iter()
+            .chain(std::iter::once(&Self::FOOTER))
+            .find(|g| g.panels.contains(&self))
+            .unwrap_or(&Self::FOOTER)
+    }
+
+    /// Whether the panel can be opened, and if not, why (`CanBeOpened` of the original panels).
+    pub fn availability(self, s: &AppState) -> Result<(), &'static str> {
+        let l = s.lang;
+        let instances = s.demo.servers.len();
+        match self {
+            Self::GameSaves if !s.client_ready => Err(l.t(
+                "Zuerst in den Einstellungen den Spielordner wählen und die Spieldateien verwalten lassen.",
+                "Choose the game folder and let Trebuchet manage the game files in the settings first.",
+            )),
+            Self::ServerSaves | Self::Consoles if instances == 0 => Err(l.t(
+                "Zuerst in den Einstellungen Server-Instanzen einrichten.",
+                "Set up server instances in the settings first.",
+            )),
+            Self::Dashboard if !s.client_ready && instances == 0 => Err(l.t(
+                "Zuerst in den Einstellungen das Spiel oder Server einrichten.",
+                "Set up the game or servers in the settings first.",
+            )),
+            _ => Ok(()),
+        }
+    }
 
     pub fn icon(self) -> &'static str {
         match self {
@@ -140,6 +205,8 @@ pub struct AppState {
     pub console: ConsoleView,
     pub settings: SettingsView,
     pub client: ClientView,
+    /// The client installation is valid and its files are managed (`ManageClient`).
+    pub client_ready: bool,
 }
 
 /// Start options (`--theme`, `--panel`, `--screenshot` …), see `main.rs`.
@@ -165,14 +232,9 @@ pub struct TrebuchetApp {
     requested: bool,
 }
 
-impl TrebuchetApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
-        theme::install_fonts(&cc.egui_ctx);
-        theme::install_styles(&cc.egui_ctx);
-        if options.scale > 0.0 && (options.scale - 1.0).abs() > f32::EPSILON {
-            cc.egui_ctx.set_zoom_factor(options.scale);
-        }
-        let state = AppState {
+impl AppState {
+    pub fn new(options: &Options) -> Self {
+        Self {
             lang: options.lang,
             theme: options.theme,
             edition: options.edition,
@@ -198,7 +260,19 @@ impl TrebuchetApp {
                 restart_after_crash: true,
             },
             client: ClientView { save: 0, modlist: 0, battleye: false, running: false },
-        };
+            client_ready: true,
+        }
+    }
+}
+
+impl TrebuchetApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
+        theme::install_styles(&cc.egui_ctx);
+        if options.scale > 0.0 && (options.scale - 1.0).abs() > f32::EPSILON {
+            cc.egui_ctx.set_zoom_factor(options.scale);
+        }
+        let state = AppState::new(&options);
         Self {
             state,
             native_frame: options.native_frame,
@@ -245,6 +319,7 @@ impl eframe::App for TrebuchetApp {
         }
         let p = Palette::current(ui.ctx());
         let state = &mut self.state;
+        shortcuts(ui, state);
         let custom_frame = !self.native_frame;
         let window = ui.max_rect();
 
@@ -340,57 +415,174 @@ fn sidebar(ui: &mut Ui, s: &mut AppState, folded: bool) {
                         .color(p.text_muted),
                 );
             });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| fold_button(ui, s, false));
         }
     });
-    ui.add_space(22.0);
-
-    let mods_badge = s.demo.count(|m| m.status != crate::demo::ModStatus::UpToDate);
-    for panel in PanelId::TOP {
-        let badge = (panel == PanelId::Mods && mods_badge > 0).then(|| (mods_badge.to_string(), Tone::Warning));
-        if nav_item(ui, panel.icon(), panel.label(l), s.panel == panel, folded, badge).clicked() {
-            s.panel = panel;
-        }
+    if folded {
+        ui.vertical_centered(|ui| fold_button(ui, s, true));
     }
+    ui.add_space(if compact_nav(ui) { 8.0 } else { 18.0 });
 
-    // The lower group sits at the bottom: push it down by the height it had in the last frame.
-    let height_id = sid(("bottom-group", folded));
-    let last_height = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(330.0);
-    ui.add_space((ui.available_height() - last_height).max(12.0));
+    // The groups scroll when the window is too low (with a visible bar); the footer stays at the bottom.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
+    let footer_id = sid(("nav-footer", folded));
+    let footer_height = ui.ctx().data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(300.0);
+    let middle = (ui.available_height() - footer_height).max(60.0);
+    let used = egui::ScrollArea::vertical()
+        .id_salt("nav-groups")
+        .max_height(middle)
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for group in &PanelId::GROUPS {
+                if group.heading {
+                    group_heading(ui, l.t(group.label.0, group.label.1), folded);
+                }
+                for panel in group.panels {
+                    nav_panel(ui, s, *panel, folded);
+                }
+            }
+        })
+        .content_size
+        .y
+        .min(middle);
+    ui.add_space((middle - used).max(0.0));
+
     let start = ui.cursor().top();
-    for panel in PanelId::BOTTOM {
-        let badge = (panel == PanelId::Dashboard).then(|| ("2".to_string(), Tone::Success));
-        if nav_item(ui, panel.icon(), panel.label(l), s.panel == panel, folded, badge).clicked() {
-            s.panel = panel;
-        }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for panel in PanelId::FOOTER.panels {
+        nav_panel(ui, s, *panel, folded);
     }
-    ui.add_space(14.0);
+    ui.add_space(10.0);
     steam_widget(ui, s, folded);
-    ui.add_space(6.0);
-    let glyph = if folded { icon::CARET_DOUBLE_RIGHT } else { icon::CARET_DOUBLE_LEFT };
-    let label = if folded { l.t("Menü ausklappen", "Expand menu") } else { l.t("Menü einklappen", "Collapse menu") };
-    if nav_item(ui, glyph, label, false, folded, None).clicked() {
-        s.folded = !s.folded;
-    }
     let height = ui.min_rect().bottom().max(ui.cursor().top()) - start;
-    if (height - last_height).abs() > 0.5 {
-        ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
+    if (height - footer_height).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(footer_id, height));
         ui.ctx().request_repaint();
     }
 }
 
-fn nav_item(
-    ui: &mut Ui,
-    glyph: &str,
-    label: &str,
-    active: bool,
-    folded: bool,
-    badge: Option<(String, Tone)>,
-) -> egui::Response {
+/// Ctrl+1 … Ctrl+9 open the panels in the order of the navigation, Ctrl+B folds the menu.
+fn shortcuts(ui: &Ui, s: &mut AppState) {
+    use egui::{Key, Modifiers};
+    const KEYS: [Key; 9] =
+        [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    for (panel, key) in PanelId::ordered().zip(KEYS) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) && panel.availability(s).is_ok() {
+            s.panel = panel;
+        }
+    }
+    if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+        s.folded = !s.folded;
+    }
+    // A panel that cannot be opened (any more) gives way to the first one that can, as in the original.
+    if s.panel.availability(s).is_err()
+        && let Some(first) = PanelId::ordered().find(|p| p.availability(s).is_ok())
+    {
+        s.panel = first;
+    }
+}
+
+/// Whether the window is so low that the navigation tightens up.
+fn compact_nav(ui: &Ui) -> bool {
+    ui.ctx().content_rect().height() < 820.0
+}
+
+/// Folds or unfolds the navigation (Ctrl+B): next to the logo, or below it when folded.
+fn fold_button(ui: &mut Ui, s: &mut AppState, folded: bool) {
+    let l = s.lang;
+    let (glyph, label) = if folded {
+        (icon::CARET_DOUBLE_RIGHT, l.t("Menü ausklappen", "Expand menu"))
+    } else {
+        (icon::SIDEBAR_SIMPLE, l.t("Menü einklappen", "Collapse menu"))
+    };
+    let tooltip = format!("{label}  ·  {}", shortcut_text(l, "B"));
+    if widgets::button(ui, widgets::Kind::Ghost, Some(glyph), "").on_hover_text(tooltip).clicked() {
+        s.folded = !s.folded;
+    }
+}
+
+fn shortcut_text(l: Lang, key: &str) -> String {
+    format!("{}+{key}", l.t("Strg", "Ctrl"))
+}
+
+/// The heading of a group; a short line when the menu is folded.
+fn group_heading(ui: &mut Ui, text: &str, folded: bool) {
     let p = Palette::current(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-    let t = ui.ctx().animate_bool_with_time(response.id, active, 0.15);
+    ui.add_space(if compact_nav(ui) { 6.0 } else { 12.0 });
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    if folded {
+        let y = rect.center().y;
+        ui.painter().line_segment(
+            [pos2(rect.center().x - 12.0, y), pos2(rect.center().x + 12.0, y)],
+            Stroke::new(1.0, p.border_strong),
+        );
+    } else {
+        ui.painter().text(
+            pos2(rect.left() + 12.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text.to_uppercase(),
+            theme::semibold(10.5),
+            p.text_faint,
+        );
+    }
+    ui.add_space(2.0);
+}
+
+/// One panel in the navigation, with its badge, shortcut and availability.
+fn nav_panel(ui: &mut Ui, s: &mut AppState, panel: PanelId, folded: bool) {
+    let l = s.lang;
+    let badge = match panel {
+        PanelId::Mods => {
+            let n = s.demo.count(|m| {
+                matches!(
+                    m.status,
+                    crate::demo::ModStatus::Update
+                        | crate::demo::ModStatus::Missing
+                        | crate::demo::ModStatus::Corrupted
+                )
+            });
+            (n > 0).then(|| (n.to_string(), Tone::Warning))
+        }
+        PanelId::Dashboard => {
+            let crashed = s.demo.servers.iter().filter(|x| x.state == crate::demo::ServerState::Crashed).count();
+            (crashed > 0).then(|| (crashed.to_string(), Tone::Danger))
+        }
+        _ => None,
+    };
+    let item = NavItem {
+        glyph: panel.icon(),
+        label: panel.label(l),
+        active: s.panel == panel,
+        badge,
+        shortcut: Some(shortcut_text(l, &panel.shortcut().to_string())),
+        disabled: panel.availability(s).err(),
+    };
+    if nav_item(ui, item, folded).clicked() {
+        s.panel = panel;
+    }
+}
+
+struct NavItem<'a> {
+    glyph: &'a str,
+    label: &'a str,
+    active: bool,
+    badge: Option<(String, Tone)>,
+    shortcut: Option<String>,
+    /// Why the panel cannot be opened.
+    disabled: Option<&'a str>,
+}
+
+fn nav_item(ui: &mut Ui, item: NavItem<'_>, folded: bool) -> egui::Response {
+    let p = Palette::current(ui.ctx());
+    let enabled = item.disabled.is_none();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let height = if compact_nav(ui) { 34.0 } else { 40.0 };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    let t = ui.ctx().animate_bool_with_time(response.id, item.active, 0.15);
+    let hovered = enabled && response.hovered();
     let painter = ui.painter();
-    let hovered = response.hovered();
     if t > 0.0 {
         painter.rect_filled(rect, CornerRadius::same(10), tint(p.accent, (if p.dark { 0.16 } else { 0.11 }) * t));
         let bar =
@@ -399,36 +591,56 @@ fn nav_item(
     } else if hovered {
         painter.rect_filled(rect, CornerRadius::same(10), tint(p.raised, if p.dark { 0.8 } else { 0.9 }));
     }
-    let fg = if active {
+    let alpha = if enabled { 1.0 } else { 0.45 };
+    let fg = if item.active {
         p.accent
     } else if hovered {
         p.text
     } else {
-        p.text_muted
+        tint(p.text_muted, alpha)
     };
     let icon_x = if folded { rect.center().x } else { rect.left() + 22.0 };
     // The active panel shows its icon filled.
-    let icon_font = if active { theme::icon_fill(19.0) } else { egui::FontId::proportional(19.0) };
-    painter.text(pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, glyph, icon_font, fg);
+    let icon_font = if item.active { theme::icon_fill(19.0) } else { egui::FontId::proportional(19.0) };
+    painter.text(pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, item.glyph, icon_font, fg);
     if !folded {
-        let font = if active { theme::semibold(13.5) } else { theme::regular(13.5) };
-        let color = if active || hovered { p.text } else { p.text_muted };
-        painter.text(pos2(rect.left() + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font, color);
+        let font = if item.active { theme::semibold(13.5) } else { theme::regular(13.5) };
+        let color = if item.active || hovered { p.text } else { tint(p.text_muted, alpha) };
+        painter.text(pos2(rect.left() + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, item.label, font, color);
     }
-    if let Some((text, tone)) = badge {
+    if let Some((text, tone)) = &item.badge {
         let color = tone.color(p);
         if folded {
             painter.circle_filled(pos2(rect.center().x + 11.0, rect.top() + 11.0), 4.0, color);
         } else {
-            let galley = painter.layout_no_wrap(text, theme::semibold(11.0), color);
+            let galley = painter.layout_no_wrap(text.clone(), theme::semibold(11.0), color);
             let size = vec2((galley.size().x + 12.0).max(22.0), 20.0);
             let r = Rect::from_center_size(pos2(rect.right() - 10.0 - size.x / 2.0, rect.center().y), size);
             painter.rect_filled(r, CornerRadius::same(10), p.soft(color));
             painter.galley(r.center() - galley.size() / 2.0, galley, color);
         }
+    } else if let (Some(keys), true, false) = (&item.shortcut, hovered, folded) {
+        // The shortcut appears where the badge would be, while the pointer is on the entry.
+        painter.text(
+            pos2(rect.right() - 12.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            keys,
+            theme::regular(11.0),
+            p.text_faint,
+        );
     }
-    let response = if folded { response.on_hover_text(label) } else { response };
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let tooltip = match (item.disabled, folded, &item.shortcut) {
+        (Some(reason), true, _) => Some(format!("{}\n{reason}", item.label)),
+        (Some(reason), false, _) => Some(reason.to_owned()),
+        (None, true, Some(keys)) => Some(format!("{}  ·  {keys}", item.label)),
+        (None, true, None) => Some(item.label.to_owned()),
+        (None, false, _) => None,
+    };
+    let response = match tooltip {
+        Some(text) => response.on_hover_text(text),
+        None => response,
+    };
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
 /// Steam state, the active download backend and the running download.
@@ -471,6 +683,8 @@ fn steam_widget(ui: &mut Ui, s: &mut AppState, folded: bool) {
 fn steam_card(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::current(ui.ctx());
     let l = s.lang;
+    // In a low window the card keeps only the essentials, so the navigation keeps its room.
+    let compact = ui.ctx().content_rect().height() < 820.0;
     ui.set_width(ui.available_width());
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.horizontal(|ui| {
@@ -482,6 +696,17 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
             ui.painter().circle_filled(r.center(), 3.5, p.success);
         });
     });
+    if compact {
+        if let Some((title, prog, done, total, _)) = s.demo.download {
+            ui.horizontal(|ui| {
+                widgets::progress(ui, prog, p.accent, ui.available_width() - 44.0);
+                ui.label(RichText::new(format!("{:.0} %", prog * 100.0)).font(theme::semibold(12.0)).color(p.accent));
+            })
+            .response
+            .on_hover_text(format!("{title} · {done}/{total} · {}", widgets::backend_name(s.backend.primary)));
+        }
+        return;
+    }
     ui.horizontal(|ui| {
         widgets::chip(ui, Tone::Accent, widgets::backend_name(s.backend.primary));
         if s.backend.fallback {
@@ -530,6 +755,14 @@ fn topbar(ui: &mut Ui, s: &mut AppState) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
+            // Where the panel sits in the navigation.
+            let group = s.panel.group();
+            ui.label(
+                RichText::new(l.t(group.label.0, group.label.1).to_uppercase())
+                    .font(theme::semibold(10.5))
+                    .color(p.accent)
+                    .extra_letter_spacing(0.8),
+            );
             ui.label(RichText::new(s.panel.label(l)).font(theme::bold(27.0)).color(p.text));
             ui.label(RichText::new(s.panel.subtitle(l)).font(theme::regular(13.5)).color(p.text_muted));
         });
@@ -552,4 +785,46 @@ fn topbar(ui: &mut Ui, s: &mut AppState) {
         });
     });
     ui.add_space(14.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> AppState {
+        AppState::new(&Options::default())
+    }
+
+    #[test]
+    fn dashboard_comes_first_and_every_panel_once() {
+        let order: Vec<PanelId> = PanelId::ordered().collect();
+        assert_eq!(order.first(), Some(&PanelId::Dashboard));
+        assert_eq!(order.last(), Some(&PanelId::Settings));
+        assert_eq!(order.len(), 9);
+        for panel in &order {
+            assert_eq!(order.iter().filter(|p| *p == panel).count(), 1, "{panel:?}");
+        }
+        assert_eq!(PanelId::Dashboard.shortcut(), 1);
+        assert_eq!(PanelId::Mods.shortcut(), 2);
+        assert_eq!(PanelId::Settings.shortcut(), 9);
+        assert_eq!(PanelId::Consoles.group().label.0, "Server");
+    }
+
+    #[test]
+    fn availability_follows_the_original() {
+        let mut s = state();
+        assert!(PanelId::ordered().all(|p| p.availability(&s).is_ok()));
+
+        s.client_ready = false;
+        assert!(PanelId::GameSaves.availability(&s).is_err());
+        assert!(PanelId::Dashboard.availability(&s).is_ok(), "servers are there");
+
+        s.demo.servers.clear();
+        assert!(PanelId::ServerSaves.availability(&s).is_err());
+        assert!(PanelId::Consoles.availability(&s).is_err());
+        assert!(PanelId::Dashboard.availability(&s).is_err());
+        for always in [PanelId::Mods, PanelId::Sync, PanelId::DiscordBot, PanelId::Toolbox, PanelId::Settings] {
+            assert!(always.availability(&s).is_ok(), "{always:?}");
+        }
+    }
 }

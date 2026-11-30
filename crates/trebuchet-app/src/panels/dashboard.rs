@@ -143,6 +143,8 @@ fn client_card(ui: &mut Ui, s: &mut AppState) {
             });
         });
         ui.add_space(10.0);
+        // In a narrow window the buttons get a row of their own.
+        let narrow = ui.available_width() < 1000.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let saves = s.demo.saves.clone();
@@ -159,25 +161,31 @@ fn client_card(ui: &mut Ui, s: &mut AppState) {
                     widgets::toggle(ui, &mut s.client.battleye);
                 })
             });
-            ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
-                if running {
-                    if button(ui, Kind::Danger, Some(icon::SKULL), l.t("Beenden", "Kill")).clicked() {
-                        s.client.running = false;
-                    }
-                } else {
-                    if button(ui, Kind::Primary, Some(icon::PLAY), l.t("Spiel starten", "Launch game")).clicked() {
-                        s.client.running = true;
-                    }
-                    button(
-                        ui,
-                        Kind::Secondary,
-                        Some(icon::PLUGS_CONNECTED),
-                        l.t("Starten & verbinden", "Launch & connect"),
-                    );
-                }
-            });
+            if !narrow {
+                ui.with_layout(Layout::right_to_left(Align::Max), |ui| client_actions(ui, s));
+            }
         });
+        if narrow {
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| client_actions(ui, s));
+        }
     });
+}
+
+/// Launch, launch & connect, or kill the game.
+fn client_actions(ui: &mut Ui, s: &mut AppState) {
+    let l = s.lang;
+    let running = s.client.running;
+    if running {
+        if button(ui, Kind::Danger, Some(icon::SKULL), l.t("Beenden", "Kill")).clicked() {
+            s.client.running = false;
+        }
+    } else {
+        if button(ui, Kind::Primary, Some(icon::PLAY), l.t("Spiel starten", "Launch game")).clicked() {
+            s.client.running = true;
+        }
+        button(ui, Kind::Secondary, Some(icon::PLUGS_CONNECTED), l.t("Starten & verbinden", "Launch & connect"));
+    }
 }
 
 fn state_tone(state: ServerState) -> (Tone, bool) {
