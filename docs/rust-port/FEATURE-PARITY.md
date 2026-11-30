@@ -50,7 +50,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |---|---|---|---|
 | Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | ⬜ | | |
 | Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | ⬜ | | |
-| Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | ⬜ | | |
+| Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | 🟡 | `trebuchet-ini` (`client`, `console_hotkey`) | Alle Einträge und Eigenheiten portiert, Yuu.Ini-Verhalten aus dessen Quelle, 64 Tests im Crate. Fehlt: Aufruf beim Spielstart (Launcher) |
 | Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | ⬜ | | |
 | Kopier-Engine (4–8 Worker, Lastregelung, 300 MB/s-Budget, Temp-Dateien, Abbruch) | ⬜ | | |
 | Verzeichnis für Saves und Profile verschieben (Prüfungen, Marker, Vergleich, Aufräumen, Startschutz) | ⬜ | | |
@@ -71,7 +71,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | `RequiresRestart.txt` | ⬜ | | |
 | Externe IP (Dienste, Cache, Benachrichtigung) | ⬜ | | |
 | Makros (`{servername}` usw.) | ⬜ | | |
-| Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | ⬜ | | |
+| Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | 🟡 | `trebuchet-ini` (`server`, `server_infos`, `editor`) | Alle Einträge, Lesen der Server-Infos laufender Instanzen, Speichern aus dem Konsolen-Editor (.bak). Fehlt: Aufruf beim Serverstart. Wie im Original werden Zeilenumbrüche in Werten nicht gefiltert (prüfen) |
 | Backups (Shutdown-Backup im DSL-Stil, Sequenz-Backup als Zip) | ⬜ | | |
 | Netzwerk-Helfer (Adapter, Port-Test, Verbindungsinfo kopieren) | ⬜ | | |
 | Dashboard-Serverkarten und Download-Freigaben (`TaskBlocker`) | ⬜ | | |
@@ -173,4 +173,5 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | DepotDownloader als externes Programm (Pfad, Suche neben Trebuchet/`PATH`, Fortschritt, Manifest aus Ausgabe) | 🟡 | `trebuchet-steam::depotdownloader` | Nicht live getestet |
 | steamroom live auf Windows getestet | ⬜ | | Diese Entwicklungsumgebung erreicht Steam nicht |
 | Design „Schatten & Licht“ mit Themes Schatten/Licht/System | 🟡 | `trebuchet-app` | Entwurf mit Beispieldaten, [DESIGN.md](DESIGN.md) |
+| Umzug & Sicherung: Daten des installierten Trebuchet erkennen, Export als ZIP (Einstellungen, Bot, Saves, Modlisten, Sync; Spielstände und Geheimnisse wählbar), Import aus ZIP oder kopiertem Ordner mit Vorschau, Regel für Vorhandenes und Sicherung vorher | 🟡 | `trebuchet-migrate` | Logik mit 13 Tests; Bereich in den Einstellungen folgt |
 | Neues App-Icon (Elixier neu gezeichnet, SVG-Quelle, ICO 16–256 px) | ✅ | `assets/icon/`, `examples/render_icon.rs` | Ersetzt `app.red.ico`; Logo in der App füllt sich beim Download |

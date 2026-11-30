@@ -5116,6 +5116,21 @@ name = "trebuchet-launcher"
 version = "0.10.0"
 
 [[package]]
+name = "trebuchet-migrate"
+version = "0.10.0"
+dependencies = [
+ "directories",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "trebuchet-core",
+ "winreg",
+ "zip",
+]
+
+[[package]]
 name = "trebuchet-net"
 version = "0.10.0"
 dependencies = [
@@ -6123,6 +6138,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winreg"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

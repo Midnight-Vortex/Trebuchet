@@ -588,4 +588,35 @@ mod tests {
         assert_eq!(document.section("OnlineSubsystem").expect("s").value("ServerName"), Some("Sérveur 🐉 ünïcode"));
         assert_eq!(document.to_string(), "[OnlineSubsystem]\nServerName = Sérveur 🐉 ünïcode\n");
     }
+
+    #[test]
+    fn key_and_value_split_like_the_yuu_regex() {
+        let document = parse("[S]\nMy Key = v\nKey==v\nTab=\tv\n Paths=../../Content\nEmpty =\n[]=x\n");
+        let section = document.section("S").expect("section");
+        let pairs: Vec<_> = section.parameters().map(|p| (p.key(), p.value())).collect();
+        assert_eq!(
+            pairs,
+            [("My Key", "v"), ("Key", "=v"), ("Tab", "\tv"), ("Paths", "../../Content"), ("Empty", ""), ("[]", "x")]
+        );
+        assert_eq!(
+            document.to_string(),
+            "[S]\nMy Key = v\nKey = =v\nTab = \tv\nPaths = ../../Content\nEmpty =\n[] = x\n"
+        );
+        // Written back and read again, the values stay the same.
+        assert_eq!(IniDocument::parse(&document.to_string()).expect("reparse"), document);
+    }
+
+    #[test]
+    fn edits_survive_a_write_read_cycle() {
+        let mut document = parse("; Funcom\r\n[]\r\n[A]\r\nk=1\r\n");
+        let section = document.get_or_add_section("B").expect("valid");
+        section.add_parameter("+Arr", "1").expect("valid");
+        section.add_parameter("-Arr", "2").expect("valid");
+        document.merge_duplicate_sections();
+        let written = document.to_string();
+        assert_eq!(written, "; Funcom\n[A]\nk = 1\n[B]\n+Arr = 1\n-Arr = 2\n");
+        let mut again = parse(&written);
+        again.merge_duplicate_sections();
+        assert_eq!(again.to_string(), written, "a second launch writes the same file");
+    }
 }

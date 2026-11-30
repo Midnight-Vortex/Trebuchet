@@ -93,9 +93,8 @@ pub fn ensure_binding(content: &str, hotkey: &str) -> Result<String, IniError> {
         let name = text[..equals].trim();
         let value = text[equals + 1..].trim().trim_matches('"');
         let matches_key = value.eq_ignore_ascii_case(key);
-        if name.eq_ignore_ascii_case("!ConsoleKeys") {
-            has_key = false;
-        } else if name.eq_ignore_ascii_case("-ConsoleKeys") && matches_key {
+        // `!ConsoleKeys` clears the array, `-ConsoleKeys=<key>` removes the key.
+        if name.eq_ignore_ascii_case("!ConsoleKeys") || (name.eq_ignore_ascii_case("-ConsoleKeys") && matches_key) {
             has_key = false;
         } else if name.eq_ignore_ascii_case("ConsoleKeys") {
             has_key = matches_key;
@@ -299,7 +298,8 @@ mod tests {
         fs::write(&path, b"[X]\nk=\xFF\n").expect("write");
         assert!(matches!(ensure_file(&path, "Insert"), Err(IniError::Io { .. })));
         assert_eq!(fs::read(&path).expect("read"), b"[X]\nk=\xFF\n");
-        assert!(matches!(ensure_file(&path, "Nope"), Err(IniError::Io { .. }) | Err(IniError::UnsupportedHotkey(_))));
+        // The file is read before the key is checked, as in C#.
+        assert!(matches!(ensure_file(&path, "Nope"), Err(IniError::Io { .. })));
     }
 
     #[test]

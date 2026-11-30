@@ -76,7 +76,7 @@ impl TextEncoding {
                 });
                 let mut text: String =
                     char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
-                if body.len() % 2 != 0 {
+                if !body.len().is_multiple_of(2) {
                     text.push(char::REPLACEMENT_CHARACTER);
                 }
                 text
@@ -91,7 +91,7 @@ impl TextEncoding {
                         char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER)
                     })
                     .collect();
-                if body.len() % 4 != 0 {
+                if !body.len().is_multiple_of(4) {
                     text.push(char::REPLACEMENT_CHARACTER);
                 }
                 text

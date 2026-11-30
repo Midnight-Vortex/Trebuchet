@@ -408,7 +408,7 @@ mod tests {
             assert!(!engine.to_string().contains("SystemSettings"), "Without the option no section is added");
             mod_mounting(&on, &mut engine).expect("edit");
             mod_mounting(&on, &mut engine).expect("edit");
-            let written = engine.to_string().replace(' ', "").replace('\r', "");
+            let written = engine.to_string().replace([' ', '\r'], "");
             assert_eq!(written.contains("[SystemSettings]\ndw.MountModsInPlace=1\n"), enhanced, "{edition}");
             assert_eq!(written.split("dw.MountModsInPlace").count(), if enhanced { 2 } else { 1 }, "{edition}");
             assert!(written.contains("[Audio]"));
