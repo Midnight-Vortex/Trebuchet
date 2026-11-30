@@ -60,7 +60,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Server-Profil (Felder und Standardwerte, Pflicht-Logfilter, lokalisierte Standardtexte, Beispiel-Save, Standardprofil-Regel) | 🟡 | `trebuchet-data` (`ServerProfile`, `log_filters`, `localized`, `example_profile`) | Modell, Pflichtfilter, lokalisierte Standardtexte, Beispiel-Save, GetDefault; Tests. Fehlt: Panel |
+| Server-Profil (Felder und Standardwerte, Pflicht-Logfilter, lokalisierte Standardtexte, Beispiel-Save, Standardprofil-Regel) | 🟡 | `trebuchet-data` (`ServerProfile`, `log_filters`, `localized`, `example_profile`) | Modell, Pflichtfilter, lokalisierte Standardtexte, Beispiel-Save, GetDefault; Tests. Panel gebunden (`panels/server_saves.rs`) |
 | Server-Start (Ablauf 1–10, Prozess-Watcher, Wiederholung, Anhängen an laufende Server, erster Tick) | ⬜ | | |
 | Prozesszustände, Hänger-Erkennung, Stopp-Kette (Strg+C → RCon → Fenster → Kill), Statistiken | ⬜ | | |
 | Launcher-Tick (Reihenfolge, Watchdogs, Wachhalten) | ⬜ | | |
@@ -80,9 +80,9 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Modell und Ablauf (`ActionType`-Diskriminator, Abbruch, eine Sequenz je Instanz) | 🟡 | `trebuchet-data` (`Sequence`) | Modell mit allen 10 Aktionen, `ActionType` zuerst. Fehlt: Ablauf (Launcher) |
+| Modell und Ablauf (`ActionType`-Diskriminator, Abbruch, eine Sequenz je Instanz) | 🟡 | `trebuchet-data` (`Sequence`) | Modell mit allen 10 Aktionen, `ActionType` zuerst. Editor in der GUI. Fehlt: Ablauf (Launcher) |
 | Aktionstypen: MainAction, Wait, WaitOnline, WaitOffline, Broadcast, RConCommand, DiscordWebhook, ExecuteProcess, RestRequest, BackupServer | ⬜ | | |
-| Sequenz-Editor | ⬜ | | GUI-Phase |
+| Sequenz-Editor | ✅ | `panels/sequence_editor.rs` | Alle 10 Aktionen mit ihren Feldern, Hinzufügen (sortiert nach Namen), Entfernen, Verschieben (neu), Speichern bei jeder Änderung; im Panel statt eigenem Fenster |
 
 ## 7. RCon, Source Query, Logs, Konsole, Webhooks
 
@@ -133,7 +133,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Panel Mods | 🟡 | `panels/mods.rs` | Design mit Beispieldaten: Status, Größe, Fortschritt, Suche, Sortierung nur Ansicht. Fehlt: echte Listen, Drag & Drop, Datei-Menü, Workshop-Suche |
 | Panel Game Saves | ✅ | `panels/game_saves.rs`, `profile_menu.rs` | An `ClientProfiles` gebunden, Auswahl in `CurrentClientProfile` |
 | Panel Synchronize | ⬜ | | |
-| Panel Server Saves | ⬜ | | |
+| Panel Server Saves | 🟡 | `panels/server_saves.rs`, `panels/sequence_editor.rs` | Alle Felder in Gruppen, Reihenfolge, Standardwerten und Sichtbarkeitsregeln des Originals, lokalisierte Standardtexte, Pflicht-Logfilter, Beispiel-Save einmalig, gemeinsame Benachrichtigungstexte und Update-Skripte (Einstellungen), Sequenz-Editor mit allen 10 Aktionen (hinzufügen, entfernen, verschieben). Fehlt: RCon-Testnachricht und Netzwerk-Werkzeuge (brauchen den Launcher bzw. `trebuchet-net`) |
 | Panel Server Consoles | 🟡 | `panels/console.rs` | Design: Server-Auswahl, Tabs, Quellen-Filter, Senden mit Methode. Fehlt: echte Logs, RCon, Verlauf, Pop-out, INI-Editor |
 | Panel Dashboard | 🟡 | `panels/dashboard.rs` | Design: Kennzahlen, Spiel-Karte mit Auslastung (CPU, Speicher, Lastspitze, Betriebszeit, PID; Schalter `DisplayProcessPerformance`), Server-Karten mit Zuständen und Auslastung, Banner, Aktionen, Dialoge für Verzögerung und Pause. Fehlt: echte Werte vom Launcher |
 | Panel Discord Bot | ⬜ | | |

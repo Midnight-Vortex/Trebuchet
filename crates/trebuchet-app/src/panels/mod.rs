@@ -1,11 +1,13 @@
-//! The panels of the window. Dashboard, Mods, Consoles and Settings show the design with sample data; the other
-//! panels show what they will hold (from docs/rust-port/FEATURE-INVENTORY.md) until they are built in phase 5.
+//! The panels of the window. Settings, Game Saves and Server Saves work on the files of this PC; Dashboard, Mods and
+//! Consoles show sample data until the launcher is connected; the other panels show what they will hold.
 
 mod console;
 pub mod dashboard;
 pub mod game_saves;
 pub mod migration;
 mod mods;
+mod sequence_editor;
+pub mod server_saves;
 mod settings;
 
 use crate::app::{AppState, PanelId};
@@ -35,24 +37,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 l.t("Als Mod-Liste für Spiel und Server wählbar", "Selectable as mod list for game and servers"),
             ],
         ),
-        PanelId::ServerSaves => empty_state(
-            ui,
-            PanelId::ServerSaves.icon(),
-            l.t("Server-Speicherstände", "Server saves"),
-            l.t(
-                "Welt, Neustarts, Warnungen, Backups und Automatik je Save.",
-                "World, restarts, warnings, backups and automation per save.",
-            ),
-            &[
-                l.t(
-                    "Tägliche Neustarts mit Warnungen, früher wenn leer",
-                    "Daily restarts with warnings, earlier when empty",
-                ),
-                l.t("Start- und Stopp-Sequenzen", "Starting and stopping sequences"),
-                l.t("Backups, Skripte, RCon, Discord-Webhooks", "Backups, scripts, RCon, Discord webhooks"),
-                l.t("Ports, MultiHome, Anti-Cheat, Thrall-Distanz", "Ports, MultiHome, anti-cheat, thrall distance"),
-            ],
-        ),
+        PanelId::ServerSaves => server_saves::show(ui, s),
         PanelId::DiscordBot => empty_state(
             ui,
             PanelId::DiscordBot.icon(),

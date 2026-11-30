@@ -212,6 +212,11 @@ pub struct AppState {
     /// The game saves (`ClientProfiles`) and the one the Game Saves panel edits.
     pub client_saves: crate::profile_menu::ProfileMenu<trebuchet_data::ClientProfile>,
     pub game_saves: crate::panels::game_saves::GameSavesView,
+    /// The server saves (`ServerProfiles`) and what the Server Saves panel edits.
+    pub server_saves: crate::profile_menu::ProfileMenu<trebuchet_data::ServerProfile>,
+    pub server_view: crate::panels::server_saves::ServerSavesView,
+    /// The maps of the map field (`maps.json` next to Trebuchet, or the built-in list).
+    pub maps: Vec<trebuchet_data::maps::MapPreset>,
     /// Settings › Move & back up: found once in the background.
     pub migration: Option<crate::panels::migration::MigrationStatus>,
     pub migration_loading: bool,
@@ -365,6 +370,13 @@ impl AppState {
                     self.store.changed(File::Ui);
                 }
             }
+            ProfileKind::Server => {
+                self.server_saves.select(name);
+                if let Some(uri) = self.server_saves.selected_uri() {
+                    self.store.ui.current_server_profile = uri;
+                    self.store.changed(File::Ui);
+                }
+            }
             other => tracing::warn!("no menu for {other:?} yet"),
         }
     }
@@ -383,6 +395,41 @@ impl AppState {
         if self.store.ui.folded_menu != self.folded {
             self.store.ui.folded_menu = self.folded;
             self.store.changed(File::Ui);
+        }
+    }
+}
+
+/// What `ServerProfilePanel` does when it is made: the example save once (`CreateExampleProfileOnce`), then the
+/// untouched default texts of the settings and of every save in the UI language and the required log filters
+/// (`UpdateStoredDefaults`).
+fn prepare_server_saves(
+    store: &mut Store,
+    servers: &trebuchet_data::files::ProfileStore<trebuchet_data::ServerProfile>,
+    lang: Lang,
+) {
+    let language = trebuchet_data::UiLanguage::from_culture(lang.code());
+    if !store.ui.example_server_profile_created {
+        match trebuchet_data::example_profile::create_example_if_missing(servers, language) {
+            Ok(created) => {
+                if let Some(name) = created {
+                    tracing::info!("Created the example server save {name}");
+                }
+                store.ui.example_server_profile_created = true;
+                store.changed(File::Ui);
+            }
+            Err(e) => tracing::warn!("Could not create the example server save: {e}"),
+        }
+    }
+    if trebuchet_data::localized::localize_config(&mut store.config, language) {
+        store.changed(File::Config);
+    }
+    for name in servers.list() {
+        let Ok(mut profile) = servers.load(&name) else { continue };
+        if trebuchet_data::localized::localize_profile(&mut profile, language)
+            | trebuchet_data::log_filters::ensure_required_server_filters(&mut profile.log_filters)
+            && let Err(e) = servers.save(&name, &profile)
+        {
+            tracing::warn!("Could not update the stored default texts and log filters of {name}: {e}");
         }
     }
 }
@@ -427,12 +474,21 @@ impl AppState {
         let lang = options.lang.unwrap_or_else(|| Lang::from_code(&store.ui.ui_culture));
         let startup = store.startup(lang);
         let demo = Demo::new();
-        let client_saves = if options.demo || startup.is_err() {
-            crate::profile_menu::ProfileMenu::sample(&demo.saves)
+        let (client_saves, server_saves) = if options.demo || startup.is_err() {
+            let servers: Vec<&str> = demo.servers.iter().map(|x| x.name).collect();
+            (crate::profile_menu::ProfileMenu::sample(&demo.saves), crate::profile_menu::ProfileMenu::sample(&servers))
         } else {
             let files = trebuchet_data::files::AppFiles::new(&store.paths());
-            crate::profile_menu::ProfileMenu::new(files.client, &store.ui.current_client_profile, false)
+            prepare_server_saves(&mut store, &files.server, lang);
+            (
+                crate::profile_menu::ProfileMenu::new(files.client, &store.ui.current_client_profile, false),
+                crate::profile_menu::ProfileMenu::new(files.server, &store.ui.current_server_profile, false),
+            )
         };
+        let maps = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(trebuchet_data::maps::load_map_list))
+            .unwrap_or_else(trebuchet_data::maps::default_map_list);
         let folded = options.folded || store.ui.folded_menu;
         let settings = SettingsView {
             depot_path: store
@@ -466,6 +522,9 @@ impl AppState {
             client_ready: true,
             client_saves,
             game_saves: Default::default(),
+            server_saves,
+            server_view: Default::default(),
+            maps,
             migration: None,
             migration_loading: false,
             dialogs: crate::dialogs::Dialogs::new(ctx),
