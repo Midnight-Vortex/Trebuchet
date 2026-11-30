@@ -1,7 +1,7 @@
 //! Settings of one edition, `settings.<live|enhanced|enhanced.ptc>.json` (port of `TrebuchetLib/Config.cs`).
 
 use crate::dotnet::TimeSpan;
-use crate::json::null_as_default;
+use crate::json::{null_as_default, null_items_as_default};
 use serde::{Deserialize, Serialize};
 
 /// Values of [`Config::auto_update_status`] (port of the C# class `AutoUpdateStatus`).
@@ -51,10 +51,10 @@ pub struct Config {
     #[serde(rename = "SelectedClientProfile", deserialize_with = "null_as_default")]
     pub selected_client_profile: String,
     /// `SelectedServerModlists`: mod list reference per server instance.
-    #[serde(rename = "SelectedServerModlists", deserialize_with = "null_as_default")]
+    #[serde(rename = "SelectedServerModlists", deserialize_with = "null_items_as_default")]
     pub selected_server_modlists: Vec<String>,
     /// `SelectedServerProfiles`: server save reference per server instance.
-    #[serde(rename = "SelectedServerProfiles", deserialize_with = "null_as_default")]
+    #[serde(rename = "SelectedServerProfiles", deserialize_with = "null_items_as_default")]
     pub selected_server_profiles: Vec<String>,
     /// `DataDirectory`: server instances and the workshop. Empty: `%ProgramData%\totchinuko\trebuchet`.
     #[serde(rename = "DataDirectory", deserialize_with = "null_as_default")]

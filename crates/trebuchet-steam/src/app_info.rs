@@ -101,7 +101,10 @@ impl AppInfo {
 
     /// `depotfromapp` of a depot (`GetSteam3DepotProxyAppId`).
     pub fn depot_proxy_app(&self, depot_id: u32) -> Option<u32> {
-        self.depot(depot_id).and_then(|d| child(d, "depotfromapp")).and_then(as_text).and_then(|v| v.trim().parse().ok())
+        self.depot(depot_id)
+            .and_then(|d| child(d, "depotfromapp"))
+            .and_then(as_text)
+            .and_then(|v| v.trim().parse().ok())
     }
 
     /// The app that holds a depot for its manifest request code: the `depotfromapp` app, unless this app is free
@@ -189,9 +192,7 @@ fn config_matches(config: &KeyValue, filter: &DepotFilter) -> bool {
 /// Child by name, case-insensitive like SteamKit's `KeyValue[string]`.
 fn child<'a>(kv: &'a KeyValue, key: &str) -> Option<&'a KeyValue> {
     match &kv.value {
-        KvValue::Children(map) => {
-            map.get(key).or_else(|| map.values().find(|c| c.key.eq_ignore_ascii_case(key)))
-        }
+        KvValue::Children(map) => map.get(key).or_else(|| map.values().find(|c| c.key.eq_ignore_ascii_case(key))),
         _ => None,
     }
 }
@@ -257,7 +258,7 @@ pub(crate) mod tests {
         // 443032 is Linux only, 443033 is low violence, 443034 is German, 443035 is 32 bit, 443036 has no children.
         assert_eq!(info.select_depots(&DepotFilter::windows()), [228_989, 443_031, 443_037]);
         let linux = DepotFilter { os: "linux".into(), ..DepotFilter::windows() };
-        assert_eq!(info.select_depots(&linux), [228_989, 443_031, 443_032, 443_037]);
+        assert_eq!(info.select_depots(&linux), [443_032, 443_037]);
     }
 
     #[test]

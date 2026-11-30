@@ -93,7 +93,6 @@ pub(crate) mod fake {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    #[derive(Default)]
     pub(crate) struct FakeCm {
         pub connectable: AtomicBool,
         pub connected: AtomicBool,
@@ -115,10 +114,22 @@ pub(crate) mod fake {
 
     impl FakeCm {
         pub(crate) fn online() -> Self {
-            let fake = Self::default();
-            fake.connectable.store(true, Ordering::SeqCst);
-            *fake.changes.lock().unwrap() = Ok(Vec::new());
-            fake
+            Self {
+                connectable: AtomicBool::new(true),
+                connected: AtomicBool::new(false),
+                connects: AtomicUsize::new(0),
+                disconnects: AtomicUsize::new(0),
+                details: Mutex::default(),
+                details_calls: Mutex::default(),
+                details_error: Mutex::default(),
+                changes: Mutex::new(Ok(Vec::new())),
+                change_calls: Mutex::default(),
+                query: Mutex::default(),
+                query_calls: Mutex::default(),
+                apps: Mutex::default(),
+                app_calls: Mutex::default(),
+                denied_depots: Mutex::default(),
+            }
         }
 
         pub(crate) fn offline() -> Self {
@@ -153,11 +164,7 @@ pub(crate) mod fake {
             self.connected.store(false, Ordering::SeqCst);
         }
 
-        async fn published_file_details(
-            &self,
-            app_id: u32,
-            ids: &[u64],
-        ) -> Result<Vec<PublishedFileDetails>, CmError> {
+        async fn published_file_details(&self, app_id: u32, ids: &[u64]) -> Result<Vec<PublishedFileDetails>, CmError> {
             self.check("details")?;
             self.details_calls.lock().unwrap().push((app_id, ids.to_vec()));
             if let Some(e) = self.details_error.lock().unwrap().clone() {

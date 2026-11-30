@@ -305,11 +305,8 @@ impl ModProgress {
                         t.current_total = total;
                     }
                     t.current_done = done.min(total);
-                    let global = SteamProgress {
-                        current: t.finished + t.current_done,
-                        total: t.known_total,
-                        published_id: 0,
-                    };
+                    let global =
+                        SteamProgress { current: t.finished + t.current_done, total: t.known_total, published_id: 0 };
                     (SteamProgress { current: done, total, published_id }, Some(global))
                 }
                 ProgressEvent::Percent(pct) => (percent_progress(pct, published_id), None),

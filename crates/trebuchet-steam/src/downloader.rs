@@ -6,6 +6,7 @@ use crate::backend::{
 };
 use crate::depotdownloader::DepotDownloaderBackend;
 use crate::layout::WorkshopLayout;
+use crate::session::SteamroomSession;
 use crate::steamroom_backend::SteamroomBackend;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -32,7 +33,13 @@ impl ContentDownloader {
 
     /// steamroom and DepotDownloader in the order of the settings.
     pub fn from_settings(settings: &BackendSettings) -> Self {
-        let steamroom: Arc<dyn ContentBackend> = Arc::new(SteamroomBackend::new());
+        Self::from_settings_with_session(settings, Arc::new(SteamroomSession::new()))
+    }
+
+    /// Like [`ContentDownloader::from_settings`], with steamroom on a connection shared with the other Steam
+    /// requests (the single `Steam3Session` of the C# version).
+    pub fn from_settings_with_session(settings: &BackendSettings, session: Arc<SteamroomSession>) -> Self {
+        let steamroom: Arc<dyn ContentBackend> = Arc::new(SteamroomBackend::with_session(session));
         let depot: Arc<dyn ContentBackend> =
             Arc::new(DepotDownloaderBackend::new(settings.depot_downloader_path.clone()));
         let (primary, secondary) = match settings.primary {
@@ -83,6 +90,21 @@ impl ContentDownloader {
         items: &[WorkshopItem],
         ctx: &JobContext,
     ) -> Vec<ItemOutcome> {
+        self.update_workshop_items_with(layout, items, ctx, |_, ctx| ctx.clone()).await
+    }
+
+    /// [`ContentDownloader::update_workshop_items`] with a context per item, made by `item_ctx` from the shared one
+    /// (progress per mod for the mod list rows).
+    pub async fn update_workshop_items_with<F>(
+        &self,
+        layout: &WorkshopLayout,
+        items: &[WorkshopItem],
+        ctx: &JobContext,
+        item_ctx: F,
+    ) -> Vec<ItemOutcome>
+    where
+        F: Fn(&WorkshopItem, &JobContext) -> JobContext + Send + Sync,
+    {
         let mut store = layout.load_store();
         let mut seen = HashSet::new();
         let mut outcomes = Vec::new();
@@ -99,7 +121,7 @@ impl ContentDownloader {
             }
             store.mark_ugc_started(id);
             save(&store);
-            let result = self.download_workshop_item(item, &dir, ctx).await;
+            let result = self.download_workshop_item(item, &dir, &item_ctx(item, ctx)).await;
             if let Ok((kind, install)) = &result {
                 info!("workshop item {id} installed with {kind} (manifest {})", install.manifest_id);
                 store.set_ugc_manifest(id, install.manifest_id);

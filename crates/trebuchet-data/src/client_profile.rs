@@ -1,7 +1,7 @@
 //! Client save, `ClientProfiles/<name>/profile.json` (port of `TrebuchetLib/ClientProfile.cs` and
 //! `ClientConnection.cs`).
 
-use crate::json::null_as_default;
+use crate::json::{null_as_default, null_items_as_default};
 use serde::{Deserialize, Serialize};
 use trebuchet_core::GameEdition;
 use trebuchet_core::constants::{
@@ -98,7 +98,7 @@ pub struct ClientProfile {
     #[serde(rename = "Log")]
     pub log: bool,
     /// `LogFilters` ([`CLIENT_LOG_FILTERS_DEFAULT`]).
-    #[serde(rename = "LogFilters", deserialize_with = "null_as_default")]
+    #[serde(rename = "LogFilters", deserialize_with = "null_items_as_default")]
     pub log_filters: Vec<String>,
     /// `MountModsInPlace`: Enhanced only, `dw.MountModsInPlace=1` in the user Engine.ini.
     #[serde(rename = "MountModsInPlace")]
@@ -119,7 +119,7 @@ pub struct ClientProfile {
     #[serde(rename = "UseAllCores")]
     pub use_all_cores: bool,
     /// `ClientConnections`.
-    #[serde(rename = "ClientConnections", deserialize_with = "null_as_default")]
+    #[serde(rename = "ClientConnections", deserialize_with = "null_items_as_default")]
     pub client_connections: Vec<ClientConnection>,
 }
 

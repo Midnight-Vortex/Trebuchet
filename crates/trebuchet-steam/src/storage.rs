@@ -6,8 +6,8 @@ use crate::layout::WorkshopLayout;
 use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
-use trebuchet_core::constants::WORKSHOP_CLIENT_APPS;
 use tracing::{info, warn};
+use trebuchet_core::constants::WORKSHOP_CLIENT_APPS;
 
 /// Workshop items recorded in `depot.config`, sorted (`Steam.GetUGCFileIdsFromStorage`).
 pub fn installed_ugc_ids(layout: &WorkshopLayout) -> Vec<u64> {

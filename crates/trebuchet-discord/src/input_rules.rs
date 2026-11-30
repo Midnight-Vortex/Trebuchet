@@ -47,8 +47,8 @@ pub fn try_parse_delay_choice(value: Option<&str>, command: BotCommand) -> Optio
 /// A name for a server instance: one clean line of at most [`MAX_NAME_LENGTH`] characters without anything Discord would
 /// turn into a mention, a link, a channel or formatting, and without the braces of the macros (`SanitizeName`).
 pub fn sanitize_name(text: Option<&str>) -> String {
-    let clean = clean(text, MAX_NAME_LENGTH * 3);
-    let kept: String = clean.chars().filter(|c| !"{}<>@#[]`|*~\\:".contains(*c)).collect();
+    let cleaned = clean(text, MAX_NAME_LENGTH * 3);
+    let kept: String = cleaned.chars().filter(|c| !"{}<>@#[]`|*~\\:".contains(*c)).collect();
     // Taking characters out can leave two spaces next to each other.
     truncate(clean(Some(&kept), MAX_NAME_LENGTH * 3).trim(), MAX_NAME_LENGTH)
 }
@@ -76,8 +76,8 @@ pub fn try_parse_postpone_choice(value: Option<&str>, policy: &BotPolicy) -> Opt
 /// A free text (the reason of an action): no control or invisible characters, no line breaks, no braces, at most
 /// [`MAX_REASON_LENGTH`] characters (`SanitizeReason`).
 pub fn sanitize_reason(text: Option<&str>) -> String {
-    let clean = clean(text, MAX_REASON_LENGTH * 2).replace(['{', '}'], "");
-    truncate(clean.trim(), MAX_REASON_LENGTH)
+    let cleaned = clean(text, MAX_REASON_LENGTH * 2).replace(['{', '}'], "");
+    truncate(cleaned.trim(), MAX_REASON_LENGTH)
 }
 
 const LAUNCHER_REASON_PUNCTUATION: &str = ".,:-()?";
@@ -86,9 +86,9 @@ const LAUNCHER_REASON_PUNCTUATION: &str = ".,:-()?";
 /// arguments): only letters, digits, spaces and `. , : - ( ) ?` stay, at most [`MAX_REASON_LENGTH`] characters
 /// (`SanitizeLauncherReason`).
 pub fn sanitize_launcher_reason(text: Option<&str>) -> String {
-    let clean = clean(text, MAX_REASON_LENGTH * 4);
+    let cleaned = clean(text, MAX_REASON_LENGTH * 4);
     // C# looks at UTF-16 units: a character outside the basic plane (two units) is never a letter there.
-    let kept: String = clean
+    let kept: String = cleaned
         .chars()
         .filter(|c| c.len_utf16() == 1 && (is_letter_or_digit(*c) || *c == ' ' || LAUNCHER_REASON_PUNCTUATION.contains(*c)))
         .collect();

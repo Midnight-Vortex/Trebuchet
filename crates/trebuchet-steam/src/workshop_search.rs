@@ -8,10 +8,10 @@
 use crate::cm::{CmError, SteamCm};
 use crate::webapi::workshop_page_url;
 use steamroom::generated::{CPublishedFileQueryFilesRequest, CPublishedFileQueryFilesResponse, PublishedFileDetails};
+use tracing::{info, warn};
 use trebuchet_core::GameEdition;
 use trebuchet_core::constants::APP_ID_LIVE_CLIENT;
 use trebuchet_core::workshop::{excluded_tag, is_mod_compatible};
-use tracing::{info, warn};
 
 /// Results per page (`WorkshopSearchViewModel`).
 pub const RESULTS_PER_PAGE: u32 = 20;
@@ -166,7 +166,10 @@ pub fn passes_tag_filter(file: &PublishedFileDetails, required: Option<&str>, ex
 }
 
 /// Filters a Steam answer and turns it into a page.
-pub fn page_from_response(request: &WorkshopSearchRequest, response: CPublishedFileQueryFilesResponse) -> WorkshopSearchPage {
+pub fn page_from_response(
+    request: &WorkshopSearchRequest,
+    response: CPublishedFileQueryFilesResponse,
+) -> WorkshopSearchPage {
     let total = response.total.unwrap_or(0);
     let before = response.publishedfiledetails.len();
     let results: Vec<WorkshopSearchResult> = response

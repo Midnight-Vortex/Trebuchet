@@ -46,8 +46,7 @@ pub struct HttpResponse {
 #[async_trait]
 pub trait HttpTransport: Send + Sync {
     /// POST with form-encoded arguments. `Err` only when no answer came (connection, timeout).
-    async fn post_form(&self, url: &str, form: &[(String, String)], timeout: Duration)
-    -> Result<HttpResponse, String>;
+    async fn post_form(&self, url: &str, form: &[(String, String)], timeout: Duration) -> Result<HttpResponse, String>;
     /// GET with query arguments. `Err` only when no answer came (connection, timeout).
     async fn get(&self, url: &str, query: &[(String, String)], timeout: Duration) -> Result<HttpResponse, String>;
 }
@@ -67,12 +66,7 @@ impl ReqwestTransport {
 
 #[async_trait]
 impl HttpTransport for ReqwestTransport {
-    async fn post_form(
-        &self,
-        url: &str,
-        form: &[(String, String)],
-        timeout: Duration,
-    ) -> Result<HttpResponse, String> {
+    async fn post_form(&self, url: &str, form: &[(String, String)], timeout: Duration) -> Result<HttpResponse, String> {
         let response = self.client.post(url).form(form).timeout(timeout).send().await.map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
         let body = response.bytes().await.map_err(|e| e.to_string())?;
@@ -603,7 +597,9 @@ fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
         serde_json::Value::Null => Ok(false),
         serde_json::Value::Bool(b) => Ok(b),
         serde_json::Value::Number(n) => Ok(n.as_f64().is_some_and(|v| v != 0.0)),
-        serde_json::Value::String(s) => Ok(s.eq_ignore_ascii_case("true") || s.trim().parse::<i64>().is_ok_and(|v| v != 0)),
+        serde_json::Value::String(s) => {
+            Ok(s.eq_ignore_ascii_case("true") || s.trim().parse::<i64>().is_ok_and(|v| v != 0))
+        }
         other => Err(de::Error::custom(format!("expected a boolean, got {other}"))),
     }
 }
@@ -645,10 +641,13 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// URL, arguments and timeout of one request.
+    type Request = (String, Vec<(String, String)>, Duration);
+
     /// Answers every request with the same response and remembers the requests.
     struct FakeHttp {
         answer: Result<HttpResponse, String>,
-        requests: Mutex<Vec<(String, Vec<(String, String)>, Duration)>>,
+        requests: Mutex<Vec<Request>>,
     }
 
     impl FakeHttp {

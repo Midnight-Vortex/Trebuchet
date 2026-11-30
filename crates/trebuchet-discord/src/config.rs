@@ -145,8 +145,9 @@ pub struct DiscordBotConfig {
     /// Which defaults of the limits the file was written with.
     #[serde(default)]
     pub limits_version: i32,
+    /// Where the settings are saved (not part of the file).
     #[serde(skip)]
-    file_path: PathBuf,
+    pub file_path: PathBuf,
 }
 
 fn default_language() -> String {

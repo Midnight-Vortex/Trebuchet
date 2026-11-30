@@ -10,10 +10,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tracing::{debug, info, warn};
 use trebuchet_core::GameEdition;
 use trebuchet_core::constants::WORKSHOP_CLIENT_APPS;
 use trebuchet_core::workshop::{is_mod_compatible, title_implies_enhanced};
-use tracing::{debug, info, warn};
 
 /// How long details are kept (`Steam.GetCache`: older than 15 minutes clears the cache).
 pub const CACHE_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -92,10 +92,7 @@ pub struct IncompatibleMods {
 }
 
 /// Status of each pair (published file, current manifest) against the store (`Steam.GetUpdatedUGCFileIDs`).
-pub fn ugc_statuses(
-    store: &DepotConfigStore,
-    pairs: impl IntoIterator<Item = (u64, u64)>,
-) -> Vec<UgcFileStatus> {
+pub fn ugc_statuses(store: &DepotConfigStore, pairs: impl IntoIterator<Item = (u64, u64)>) -> Vec<UgcFileStatus> {
     pairs.into_iter().map(|(id, manifest)| UgcFileStatus::new(id, store.ugc_status(id, manifest))).collect()
 }
 

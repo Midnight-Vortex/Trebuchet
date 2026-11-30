@@ -106,7 +106,9 @@ impl SteamroomSession {
             let (error, reconnect) = match tokio::time::timeout(self.request_timeout, make(client)).await {
                 Ok(Ok(value)) => return Ok(value),
                 Ok(Err(e)) => classify(request, e),
-                Err(_) => (CmError::Failed { request: request.to_string(), reason: "no answer from Steam".into() }, true),
+                Err(_) => {
+                    (CmError::Failed { request: request.to_string(), reason: "no answer from Steam".into() }, true)
+                }
             };
             if !reconnect {
                 return Err(error);
@@ -132,8 +134,7 @@ impl SteamroomSession {
 
     /// CDN servers for downloads (cell 0, like the C# version).
     pub(crate) async fn cdn_servers(&self, max: u32) -> Result<Vec<CdnServer>, CmError> {
-        self.call("CDN servers", move |client| async move { client.get_cdn_servers(CellId(0), Some(max)).await })
-            .await
+        self.call("CDN servers", move |client| async move { client.get_cdn_servers(CellId(0), Some(max)).await }).await
     }
 
     /// Manifest request code (0 when Steam has none, old manifests need none).

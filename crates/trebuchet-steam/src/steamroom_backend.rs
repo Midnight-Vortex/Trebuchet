@@ -1,33 +1,50 @@
 //! Primary backend: the `steamroom` crates, inside the process, with an anonymous login
 //! (the C# Trebuchet logs on anonymously too).
+//!
+//! Requests to Steam go through a shared [`SteamroomSession`]; the files come from the CDN with a `DepotJob` per
+//! depot that verifies what is already there, so an update only fetches what changed.
 
+use crate::app_info::{AppInfo, DEFAULT_BRANCH, DepotFilter, ManifestLookup};
 use crate::backend::{
     AppInstall, AppRequest, BackendError, BackendKind, ContentBackend, JobContext, ProgressEvent, UgcInstall,
     WorkshopItem,
 };
+use crate::cm::{CmError, SteamCm};
+use crate::depot_config::{CONFIG_DIR, DEPOT_CONFIG, DepotConfigStore, INVALID_MANIFEST_ID};
+use crate::session::SteamroomSession;
 use async_trait::async_trait;
+use std::collections::HashMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use steamroom::cdn::{CdnClient, CdnServerPool};
-use steamroom::client::{LoggedIn, SteamClient};
-use steamroom::depot::manifest::DepotManifest;
-use steamroom::depot::{AppId, CellId, DepotId, ManifestId};
-use steamroom_client::download::{CdnChunkFetcher, DepotJob};
+use steamroom::cdn::{CdnClient, CdnServer, CdnServerPool};
+use steamroom::depot::manifest::{DepotManifest, ManifestFile};
+use steamroom::depot::{DepotId, DepotKey, ManifestId};
+use steamroom::enums::DepotFileFlags;
+use steamroom_client::download::{CdnChunkFetcher, DepotJob, OldChunkLoc};
 use steamroom_client::event::DownloadEvent;
-use steamroom_client::login::LoginBuilder;
-use tokio::sync::Mutex;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 const KIND: BackendKind = BackendKind::Steamroom;
+/// CDN servers asked for per job.
+const CDN_SERVERS: u32 = 20;
+/// Folder of the saved manifests below the install directory (the one steamroom uses).
+pub const MANIFEST_CACHE_DIR: &str = "manifests";
 
 fn failed(e: impl std::fmt::Display) -> BackendError {
     BackendError::failed(KIND, e)
 }
 
-/// Keeps one logged-in connection and opens a new one after an error.
+fn from_cm(e: CmError) -> BackendError {
+    match e {
+        CmError::NotConnected(reason) => BackendError::unavailable(KIND, reason),
+        other => failed(other),
+    }
+}
+
+/// steamroom backend; all its requests share one [`SteamroomSession`].
 pub struct SteamroomBackend {
-    client: Mutex<Option<Arc<SteamClient<LoggedIn>>>>,
+    session: Arc<SteamroomSession>,
 }
 
 impl Default for SteamroomBackend {
@@ -37,30 +54,26 @@ impl Default for SteamroomBackend {
 }
 
 impl SteamroomBackend {
+    /// Backend with a connection of its own.
     pub fn new() -> Self {
-        Self { client: Mutex::new(None) }
+        Self::with_session(Arc::new(SteamroomSession::new()))
     }
 
-    async fn client(&self) -> Result<Arc<SteamClient<LoggedIn>>, BackendError> {
-        let mut guard = self.client.lock().await;
-        if let Some(client) = guard.as_ref() {
-            return Ok(client.clone());
+    /// Backend on a connection that the other Steam requests use too (one session, like the C# version).
+    pub fn with_session(session: Arc<SteamroomSession>) -> Self {
+        Self { session }
+    }
+
+    pub fn session(&self) -> &Arc<SteamroomSession> {
+        &self.session
+    }
+
+    async fn cdn_servers(&self) -> Result<Vec<CdnServer>, BackendError> {
+        let servers = self.session.cdn_servers(CDN_SERVERS).await.map_err(from_cm)?;
+        if servers.is_empty() {
+            return Err(failed("Steam returned no CDN servers"));
         }
-        info!("connecting to Steam (anonymous)");
-        let client = LoginBuilder::new()
-            .device_name("trebuchet")
-            .anonymous()
-            .login()
-            .await
-            .map_err(|e| BackendError::unavailable(KIND, format!("Steam login failed: {e}")))?;
-        let client = Arc::new(client);
-        *guard = Some(client.clone());
-        Ok(client)
-    }
-
-    /// Drops the connection, so the next job connects again.
-    async fn reset(&self) {
-        *self.client.lock().await = None;
+        Ok(servers)
     }
 
     async fn workshop_item(
@@ -69,19 +82,11 @@ impl SteamroomBackend {
         dir: &Path,
         ctx: &JobContext,
     ) -> Result<UgcInstall, BackendError> {
-        let client = self.client().await?;
-
-        let request = steamroom::generated::CPublishedFileGetDetailsRequest {
-            publishedfileids: vec![item.published_file_id],
-            ..Default::default()
-        };
-        let response = client
-            .call_service_method("PublishedFile.GetDetails#1", &prost::Message::encode_to_vec(&request))
+        let details = self
+            .session
+            .published_file_details(item.consumer_app_id, &[item.published_file_id])
             .await
-            .map_err(failed)?;
-        let details: steamroom::generated::CPublishedFileGetDetailsResponse = response.decode().map_err(failed)?;
-        let details = details
-            .publishedfiledetails
+            .map_err(from_cm)?
             .into_iter()
             .next()
             .ok_or_else(|| failed(format!("workshop item {} is unknown", item.published_file_id)))?;
@@ -93,88 +98,402 @@ impl SteamroomBackend {
             return Err(failed(format!("workshop item {} has no depot content", item.published_file_id)));
         }
         let app = details.consumer_appid.filter(|&a| a != 0).unwrap_or(item.consumer_app_id);
-        let (app_id, depot_id) = (AppId(app), DepotId(app));
         let title = details.title.unwrap_or_default();
         debug!("workshop item {} \"{title}\": manifest {manifest_id}", item.published_file_id);
 
-        let depot_key = client.get_depot_decryption_key(depot_id, app_id).await.map_err(failed)?;
-        let servers = client.get_cdn_servers(CellId(0), Some(5)).await.map_err(failed)?;
-        if servers.is_empty() {
-            return Err(failed("Steam returned no CDN servers"));
-        }
-        let pool = CdnServerPool::new(servers);
+        let depot_key = self.session.depot_key(app, app).await.map_err(from_cm)?;
+        let servers = self.cdn_servers().await?;
+        let depot = DepotPlan { depot_id: app, manifest_id, key: depot_key, containing_app: app, branch: None };
         let cdn = CdnClient::new().map_err(failed)?;
-        let request_code = client
-            .get_manifest_request_code(app_id, depot_id, ManifestId(manifest_id), None, None)
+        let fetched = self.fetch_manifest(&cdn, &servers, &depot, false).await?;
+
+        let label = if title.is_empty() { item.published_file_id.to_string() } else { title };
+        let total = manifest_size(&fetched.manifest);
+        ctx.report(ProgressEvent::Started { label: label.clone(), total_bytes: total });
+        let stats = self.run_depot_job(&depot, &fetched, None, dir, ctx, &servers, (0, total)).await?;
+        ctx.report(ProgressEvent::Finished { label });
+        debug!(
+            "workshop item {}: {} files written, {} kept, {} bytes",
+            item.published_file_id, stats.files_completed, stats.files_skipped, stats.bytes_downloaded
+        );
+        Ok(UgcInstall {
+            published_file_id: item.published_file_id,
+            consumer_app_id: app,
+            manifest_id,
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    /// Downloads a manifest from the CDN and decrypts its file names.
+    async fn fetch_manifest(
+        &self,
+        cdn: &CdnClient,
+        servers: &[CdnServer],
+        depot: &DepotPlan,
+        with_auth_token: bool,
+    ) -> Result<FetchedManifest, BackendError> {
+        let pool = CdnServerPool::new(servers.to_vec());
+        let request_code = match self
+            .session
+            .manifest_request_code(depot.containing_app, depot.depot_id, depot.manifest_id, depot.branch.clone())
             .await
-            .map_err(failed)?
-            .unwrap_or(0);
+        {
+            Ok(code) => code,
+            Err(e @ CmError::NotConnected(_)) => return Err(from_cm(e)),
+            Err(e) => {
+                debug!("manifest request code failed ({e}), trying without");
+                0
+            }
+        };
+        let auth_token = if with_auth_token {
+            self.session.cdn_auth_token(depot.containing_app, depot.depot_id, &servers[0].host).await
+        } else {
+            None
+        };
         let data = cdn
-            .download_manifest_pooled(&pool, depot_id, ManifestId(manifest_id), request_code, None)
+            .download_manifest_pooled(
+                &pool,
+                DepotId(depot.depot_id),
+                ManifestId(depot.manifest_id),
+                request_code,
+                auth_token.as_deref(),
+            )
             .await
             .map_err(failed)?;
-        let mut manifest = DepotManifest::parse(&unzip_manifest(&data)?).map_err(failed)?;
-        if manifest.filenames_encrypted {
-            manifest.decrypt_filenames(&depot_key).map_err(failed)?;
-        }
+        let bytes = unzip_manifest(&data)?;
+        let manifest = parse_manifest(&bytes, &depot.key)?;
+        Ok(FetchedManifest { manifest, bytes: Some(bytes), auth_token })
+    }
 
+    /// Runs one `DepotJob` with verification; `old` is the installed manifest, whose files that are gone from the
+    /// new one are deleted. Progress is reported as `done_before + done` of `grand_total`.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_depot_job(
+        &self,
+        depot: &DepotPlan,
+        fetched: &FetchedManifest,
+        old: Option<&DepotManifest>,
+        dir: &Path,
+        ctx: &JobContext,
+        servers: &[CdnServer],
+        (done_before, grand_total): (u64, u64),
+    ) -> Result<steamroom_client::download::DownloadStats, BackendError> {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let job = DepotJob::builder()
-            .depot_id(depot_id)
-            .depot_key(depot_key)
+        let mut builder = DepotJob::builder()
+            .depot_id(DepotId(depot.depot_id))
+            .depot_key(depot.key.clone())
             .install_dir(dir.to_path_buf())
             .max_downloads(ctx.max_downloads.max(1))
             // Files that already match the manifest are kept: an update only fetches what changed.
             .verify(true)
-            .event_sender(event_tx)
-            .build()
-            .map_err(failed)?;
+            .event_sender(event_tx);
+        if let Some(old) = old {
+            builder = builder
+                .old_manifest_files(old.files.iter().map(ManifestFile::normalized_path).collect())
+                .old_file_layouts(old_file_layouts(old));
+        }
+        let job = builder.build().map_err(failed)?;
 
-        let label = if title.is_empty() { item.published_file_id.to_string() } else { title };
         let progress_ctx = ctx.clone();
-        let progress_label = label.clone();
         let forward = tokio::spawn(async move {
             while let Some(event) = event_rx.recv().await {
-                match event {
-                    DownloadEvent::DownloadStarted { total_bytes, .. } => {
-                        progress_ctx.report(ProgressEvent::Started { label: progress_label.clone(), total_bytes })
-                    }
-                    DownloadEvent::DepotProgress { completed_bytes, total_bytes } => {
-                        progress_ctx.report(ProgressEvent::Bytes { done: completed_bytes, total: total_bytes })
-                    }
-                    _ => {}
+                if let DownloadEvent::DepotProgress { completed_bytes, .. } = event {
+                    progress_ctx
+                        .report(ProgressEvent::Bytes { done: done_before + completed_bytes, total: grand_total })
                 }
             }
         });
 
-        let fetcher = Arc::new(CdnChunkFetcher::new(cdn, pool, None));
+        let pool = CdnServerPool::new(servers.to_vec());
+        let cdn = CdnClient::new().map_err(failed)?;
+        let fetcher = Arc::new(CdnChunkFetcher::new(cdn, pool, fetched.auth_token.clone()));
         let result = {
-            let download = job.download(&manifest, fetcher);
+            let download = job.download(&fetched.manifest, fetcher);
             tokio::pin!(download);
             tokio::select! {
                 result = &mut download => Some(result),
                 _ = ctx.cancel.cancelled() => None,
             }
         };
+        // The job owns the sender: dropping it ends the forwarding task.
+        drop(job);
         let _ = forward.await;
         match result {
             None => Err(BackendError::Cancelled),
             Some(Err(e)) => Err(failed(e)),
-            Some(Ok(stats)) => {
-                ctx.report(ProgressEvent::Finished { label });
-                debug!(
-                    "workshop item {}: {} files written, {} kept, {} bytes",
-                    item.published_file_id, stats.files_completed, stats.files_skipped, stats.bytes_downloaded
-                );
-                Ok(UgcInstall {
-                    published_file_id: item.published_file_id,
-                    consumer_app_id: app,
-                    manifest_id,
-                    dir: dir.to_path_buf(),
-                })
+            Some(Ok(stats)) => Ok(stats),
+        }
+    }
+
+    /// `DownloadAppAsync` of the DepotDownloader fork over steamroom: PICS app info, the depots of the branch for
+    /// Windows, their manifests, one verifying `DepotJob` per depot. The installed manifests are recorded in
+    /// `<install dir>/.DepotDownloader/depot.config` like DepotDownloader does, so both backends agree on them.
+    async fn app(&self, request: &AppRequest, ctx: &JobContext) -> Result<AppInstall, BackendError> {
+        let plan = plan_app_download(self.session.as_ref(), request, &DepotFilter::windows()).await?;
+        let dir = &request.install_dir;
+        std::fs::create_dir_all(dir)?;
+        let store_path = dir.join(CONFIG_DIR).join(DEPOT_CONFIG);
+        let mut store = DepotConfigStore::load(&store_path);
+
+        let servers = self.cdn_servers().await?;
+        let cdn = CdnClient::new().map_err(failed)?;
+        let mut work = Vec::new();
+        for depot in &plan.depots {
+            if ctx.cancel.is_cancelled() {
+                return Err(BackendError::Cancelled);
+            }
+            let installed =
+                store.installed_manifest_ids.get(&depot.depot_id).copied().filter(|&m| m != INVALID_MANIFEST_ID);
+            let old = installed.and_then(|m| load_cached_manifest(dir, depot.depot_id, m, &depot.key));
+            let fetched = match (&old, installed == Some(depot.manifest_id)) {
+                (Some(old), true) => {
+                    info!("Already have manifest {} for depot {}.", depot.manifest_id, depot.depot_id);
+                    FetchedManifest { manifest: old.clone(), bytes: None, auth_token: None }
+                }
+                _ => self.fetch_manifest(&cdn, &servers, depot, true).await?,
+            };
+            if !request.validate && installed == Some(depot.manifest_id) && files_present(dir, &fetched.manifest.files)
+            {
+                debug!("depot {} is up to date", depot.depot_id);
+                // Installed by DepotDownloader: keep the manifest for the next update.
+                if let Some(bytes) = &fetched.bytes {
+                    let _ = store_cached_manifest(dir, depot.depot_id, depot.manifest_id, bytes);
+                }
+                continue;
+            }
+            let old = old.filter(|_| installed != Some(depot.manifest_id));
+            work.push((depot, fetched, old));
+        }
+
+        let grand_total: u64 = work.iter().map(|(_, fetched, _)| manifest_size(&fetched.manifest)).sum();
+        let label = format!("app {}", request.app_id);
+        ctx.report(ProgressEvent::Started { label: label.clone(), total_bytes: grand_total });
+        let mut done = 0;
+        for (depot, fetched, old) in work {
+            info!("Processing depot {} (manifest {})", depot.depot_id, depot.manifest_id);
+            // Marked as unfinished right before its files change, like DepotDownloader.
+            store.installed_manifest_ids.insert(depot.depot_id, INVALID_MANIFEST_ID);
+            save(&store);
+            let stats =
+                self.run_depot_job(depot, &fetched, old.as_ref(), dir, ctx, &servers, (done, grand_total)).await?;
+            debug!(
+                "depot {}: {} files written, {} kept, {} removed",
+                depot.depot_id, stats.files_completed, stats.files_skipped, stats.files_removed
+            );
+            done += manifest_size(&fetched.manifest);
+            store.installed_manifest_ids.insert(depot.depot_id, depot.manifest_id);
+            save(&store);
+            if let Some(bytes) = &fetched.bytes
+                && let Err(e) = store_cached_manifest(dir, depot.depot_id, depot.manifest_id, bytes)
+            {
+                warn!("cannot keep the manifest of depot {}: {e}", depot.depot_id);
+            }
+        }
+        ctx.report(ProgressEvent::Finished { label });
+
+        let mut depots: Vec<(u32, u64)> = plan.depots.iter().map(|d| (d.depot_id, d.manifest_id)).collect();
+        depots.sort_unstable();
+        Ok(AppInstall { build_id: (plan.build_id != 0).then_some(plan.build_id), depots })
+    }
+}
+
+fn save(store: &DepotConfigStore) {
+    if let Err(e) = store.save() {
+        warn!("cannot save {}: {e}", store.path().display());
+    }
+}
+
+struct FetchedManifest {
+    manifest: DepotManifest,
+    /// Decompressed bytes as they came from the CDN, `None` when the manifest came from the local copy.
+    bytes: Option<Vec<u8>>,
+    auth_token: Option<String>,
+}
+
+/// One depot to download.
+#[derive(Debug, Clone)]
+pub(crate) struct DepotPlan {
+    pub depot_id: u32,
+    pub manifest_id: u64,
+    pub key: DepotKey,
+    /// App whose manifest request code and CDN token the depot uses (`DepotDownloadInfo.AppId`).
+    pub containing_app: u32,
+    /// Branch the manifest belongs to (`None` for workshop items).
+    pub branch: Option<String>,
+}
+
+/// What an app download fetches.
+#[derive(Debug, Clone)]
+pub(crate) struct AppPlan {
+    /// Build of the requested branch in the app info the download uses, 0 when unknown.
+    pub build_id: u32,
+    pub depots: Vec<DepotPlan>,
+}
+
+/// Picks the depots and their manifests (`DownloadAppAsync` and `GetDepotInfo` of the DepotDownloader fork):
+/// a depot without a manifest in the branch falls back to `public`, then is skipped; a depot whose key Steam
+/// refuses is skipped; no depot left is an error.
+pub(crate) async fn plan_app_download(
+    cm: &dyn SteamCm,
+    request: &AppRequest,
+    filter: &DepotFilter,
+) -> Result<AppPlan, BackendError> {
+    let app_id = request.app_id;
+    let info = cm
+        .app_info(app_id)
+        .await
+        .map_err(from_cm)?
+        .ok_or_else(|| failed(format!("Steam has no app info for app {app_id}")))?;
+    info!("Using app branch: '{}'.", request.branch);
+    let selected = info.select_depots(filter);
+    if selected.is_empty() {
+        return Err(failed(format!("Couldn't find any depots to download for app {app_id}")));
+    }
+
+    let mut other_apps: HashMap<u32, Option<AppInfo>> = HashMap::new();
+    let mut depots = Vec::new();
+    for depot_id in selected {
+        let mut branch = request.branch.clone();
+        let mut manifest = resolve_manifest(cm, &info, depot_id, &branch, &mut other_apps).await?;
+        if manifest.is_none() && !branch.eq_ignore_ascii_case(DEFAULT_BRANCH) {
+            warn!("Depot {depot_id} does not have branch named \"{branch}\". Trying {DEFAULT_BRANCH} branch.");
+            branch = DEFAULT_BRANCH.to_string();
+            manifest = resolve_manifest(cm, &info, depot_id, &branch, &mut other_apps).await?;
+        }
+        let Some(manifest_id) = manifest else {
+            warn!("Depot {depot_id} missing public subsection or manifest section.");
+            continue;
+        };
+        let key = match cm.depot_key(depot_id, app_id).await {
+            Ok(key) => key,
+            Err(CmError::Refused { reason, .. }) => {
+                warn!("No valid depot key for {depot_id}, unable to download: {reason}");
+                continue;
+            }
+            Err(e) => return Err(from_cm(e)),
+        };
+        depots.push(DepotPlan {
+            depot_id,
+            manifest_id,
+            key,
+            containing_app: info.containing_app(depot_id),
+            branch: Some(branch),
+        });
+    }
+    if depots.is_empty() {
+        return Err(failed(format!("no depot of app {app_id} can be downloaded")));
+    }
+    Ok(AppPlan { build_id: info.build_id(&request.branch), depots })
+}
+
+/// `GetSteam3DepotManifest`, following `depotfromapp` to the app that holds the manifests.
+async fn resolve_manifest(
+    cm: &dyn SteamCm,
+    info: &AppInfo,
+    depot_id: u32,
+    branch: &str,
+    other_apps: &mut HashMap<u32, Option<AppInfo>>,
+) -> Result<Option<u64>, BackendError> {
+    let mut app = info.app_id();
+    for _ in 0..4 {
+        let lookup = if app == info.app_id() {
+            info.depot_manifest(depot_id, branch)
+        } else {
+            other_apps
+                .get(&app)
+                .and_then(Option::as_ref)
+                .map_or(ManifestLookup::Missing, |other| other.depot_manifest(depot_id, branch))
+        };
+        match lookup {
+            ManifestLookup::Found(manifest) => return Ok(Some(manifest)),
+            ManifestLookup::Missing => return Ok(None),
+            ManifestLookup::FromApp(other) => {
+                if let std::collections::hash_map::Entry::Vacant(entry) = other_apps.entry(other) {
+                    entry.insert(cm.app_info(other).await.map_err(from_cm)?);
+                }
+                app = other;
             }
         }
     }
+    Ok(None)
+}
+
+/// Sum of the file sizes of a manifest.
+fn manifest_size(manifest: &DepotManifest) -> u64 {
+    manifest.files.iter().map(|f| f.size).sum()
+}
+
+/// Every regular file of the manifest is there with its size (the check DepotDownloader makes for files that
+/// did not change).
+pub(crate) fn files_present(dir: &Path, files: &[ManifestFile]) -> bool {
+    files.iter().all(|file| {
+        let flags = DepotFileFlags::from_bits_retain(file.flags);
+        if flags.is_directory() || flags.is_symlink() || file.link_target.is_some() {
+            return true;
+        }
+        std::fs::metadata(dir.join(file.normalized_path())).is_ok_and(|m| m.is_file() && m.len() == file.size)
+    })
+}
+
+/// `<install dir>/.DepotDownloader/manifests/<depot>_<manifest>.manifest`.
+pub fn manifest_cache_path(dir: &Path, depot_id: u32, manifest_id: u64) -> PathBuf {
+    dir.join(CONFIG_DIR).join(MANIFEST_CACHE_DIR).join(format!("{depot_id}_{manifest_id}.manifest"))
+}
+
+fn load_cached_manifest(dir: &Path, depot_id: u32, manifest_id: u64, key: &DepotKey) -> Option<DepotManifest> {
+    let bytes = std::fs::read(manifest_cache_path(dir, depot_id, manifest_id)).ok()?;
+    match parse_manifest(&bytes, key) {
+        Ok(manifest) => Some(manifest),
+        Err(e) => {
+            debug!("saved manifest of depot {depot_id} is unusable: {e}");
+            None
+        }
+    }
+}
+
+/// Keeps the decompressed manifest of an installed depot (for the next update: unchanged depots need no
+/// download, files that left the depot are deleted) and deletes older ones of the same depot.
+pub(crate) fn store_cached_manifest(dir: &Path, depot_id: u32, manifest_id: u64, bytes: &[u8]) -> std::io::Result<()> {
+    let path = manifest_cache_path(dir, depot_id, manifest_id);
+    let folder = path.parent().expect("manifest path has a folder");
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(&path, bytes)?;
+    let prefix = format!("{depot_id}_");
+    for entry in std::fs::read_dir(folder)?.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix) && name.ends_with(".manifest") && entry.path() != path {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn parse_manifest(bytes: &[u8], key: &DepotKey) -> Result<DepotManifest, BackendError> {
+    let mut manifest = DepotManifest::parse(bytes).map_err(failed)?;
+    if manifest.filenames_encrypted {
+        manifest.decrypt_filenames(key).map_err(failed)?;
+    }
+    Ok(manifest)
+}
+
+/// Chunk layout of each file of the installed manifest, for reusing unchanged chunks (as steamroom's CLI does).
+fn old_file_layouts(old: &DepotManifest) -> HashMap<String, Vec<OldChunkLoc>> {
+    let mut map = HashMap::with_capacity(old.files.len());
+    for file in old.files.iter().filter(|f| !f.chunks.is_empty()) {
+        let mut running = 0u64;
+        let locs = file
+            .chunks
+            .iter()
+            .map(|chunk| {
+                let offset = chunk.offset.unwrap_or(running);
+                running = offset + u64::from(chunk.uncompressed_size);
+                OldChunkLoc { id: chunk.id.clone(), offset, size: chunk.uncompressed_size }
+            })
+            .collect();
+        map.insert(file.normalized_path(), locs);
+    }
+    map
 }
 
 /// Manifests come from the CDN as a zip archive with one entry.
@@ -203,20 +522,113 @@ impl ContentBackend for SteamroomBackend {
         dir: &Path,
         ctx: &JobContext,
     ) -> Result<UgcInstall, BackendError> {
-        let result = self.workshop_item(item, dir, ctx).await;
-        if matches!(result, Err(BackendError::Failed { .. })) {
-            // The connection may be the cause; never reuse it after a failure.
-            self.reset().await;
-        }
-        result
+        self.workshop_item(item, dir, ctx).await
     }
 
-    async fn download_app(&self, request: &AppRequest, _ctx: &JobContext) -> Result<AppInstall, BackendError> {
-        // TODO(phase 2, docs/rust-port/PLAN.md): PICS app info -> depots of the branch -> DepotJob per depot,
-        // build ID from the branch. Until then the server comes from DepotDownloader through the fallback.
-        Err(BackendError::unavailable(
-            KIND,
-            format!("installing app {} through steamroom is not implemented yet", request.app_id),
-        ))
+    async fn download_app(&self, request: &AppRequest, ctx: &JobContext) -> Result<AppInstall, BackendError> {
+        self.app(request, ctx).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_info::tests::{redist_info, server_info};
+    use crate::cm::fake::FakeCm;
+
+    fn request(branch: &str) -> AppRequest {
+        AppRequest { app_id: 443_030, branch: branch.into(), install_dir: "unused".into(), validate: false }
+    }
+
+    fn fake_with_apps() -> FakeCm {
+        let cm = FakeCm::online();
+        cm.apps.lock().unwrap().insert(443_030, Ok(server_info()));
+        cm.apps.lock().unwrap().insert(228_980, Ok(redist_info()));
+        cm
+    }
+
+    #[tokio::test]
+    async fn plans_the_windows_depots_of_the_branch() {
+        let cm = fake_with_apps();
+        let plan = plan_app_download(&cm, &request("public"), &DepotFilter::windows()).await.unwrap();
+        assert_eq!(plan.build_id, 20_512_345);
+        let depots: Vec<(u32, u64, u32)> =
+            plan.depots.iter().map(|d| (d.depot_id, d.manifest_id, d.containing_app)).collect();
+        assert_eq!(
+            depots,
+            [
+                (228_989, 3_514_306_556_860_204_959, 228_980),
+                (443_031, 4_096_371_402_424_113_497, 443_030),
+                (443_037, 1_111, 443_030)
+            ]
+        );
+        assert_eq!(plan.depots[1].key.0, [443_031u32 as u8; 32]);
+        assert_eq!(plan.depots[1].branch.as_deref(), Some("public"));
+        assert_eq!(*cm.app_calls.lock().unwrap(), [443_030, 228_980], "the redist app is asked once");
+    }
+
+    #[tokio::test]
+    async fn unknown_branch_falls_back_to_public_and_refused_keys_are_skipped() {
+        let cm = fake_with_apps();
+        cm.denied_depots.lock().unwrap().push(228_989);
+        let plan = plan_app_download(&cm, &request("testlive"), &DepotFilter::windows()).await.unwrap();
+        assert_eq!(plan.build_id, 20_600_000, "the build of the requested branch");
+        assert_eq!(plan.depots.iter().map(|d| d.depot_id).collect::<Vec<_>>(), [443_031, 443_037]);
+        assert!(plan.depots.iter().all(|d| d.branch.as_deref() == Some("public")));
+    }
+
+    #[tokio::test]
+    async fn plan_errors() {
+        let cm = FakeCm::online();
+        let err = plan_app_download(&cm, &request("public"), &DepotFilter::windows()).await.unwrap_err();
+        assert_eq!(err.to_string(), "steamroom failed: Steam has no app info for app 443030");
+
+        let linux_only = r#""appinfo" { "depots" { "1" { "config" { "oslist" "linux" } "manifests" { "public" { "gid" "5" } } } } }"#;
+        cm.apps.lock().unwrap().insert(443_030, Ok(AppInfo::parse(443_030, linux_only.as_bytes()).unwrap()));
+        let err = plan_app_download(&cm, &request("public"), &DepotFilter::windows()).await.unwrap_err();
+        assert_eq!(err.to_string(), "steamroom failed: Couldn't find any depots to download for app 443030");
+
+        let cm = fake_with_apps();
+        cm.denied_depots.lock().unwrap().extend([228_989, 443_031, 443_037]);
+        let err = plan_app_download(&cm, &request("public"), &DepotFilter::windows()).await.unwrap_err();
+        assert_eq!(err.to_string(), "steamroom failed: no depot of app 443030 can be downloaded");
+
+        let offline = FakeCm::offline();
+        assert!(matches!(
+            plan_app_download(&offline, &request("public"), &DepotFilter::windows()).await,
+            Err(BackendError::Unavailable { .. })
+        ));
+    }
+
+    #[test]
+    fn manifest_cache_keeps_one_per_depot() {
+        let dir = tempfile::tempdir().unwrap();
+        store_cached_manifest(dir.path(), 443_031, 1, b"one").unwrap();
+        store_cached_manifest(dir.path(), 228_989, 7, b"redist").unwrap();
+        store_cached_manifest(dir.path(), 443_031, 2, b"two").unwrap();
+        assert_eq!(
+            manifest_cache_path(dir.path(), 443_031, 2),
+            dir.path().join(".DepotDownloader").join("manifests").join("443031_2.manifest")
+        );
+        assert!(!manifest_cache_path(dir.path(), 443_031, 1).exists());
+        assert!(manifest_cache_path(dir.path(), 443_031, 2).exists());
+        assert!(manifest_cache_path(dir.path(), 228_989, 7).exists());
+        // Not a manifest: unusable, the depot is downloaded again.
+        assert!(load_cached_manifest(dir.path(), 443_031, 2, &DepotKey([0; 32])).is_none());
+    }
+
+    #[test]
+    fn present_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ConanSandbox/Binaries")).unwrap();
+        std::fs::write(dir.path().join("ConanSandbox/Binaries/Server.exe"), b"12345").unwrap();
+        let exe = ManifestFile::new("ConanSandbox\\Binaries\\Server.exe".into(), 5);
+        let mut folder = ManifestFile::new("ConanSandbox\\Content".into(), 0);
+        folder.flags = DepotFileFlags::DIRECTORY.bits();
+        assert!(files_present(dir.path(), &[exe.clone(), folder]));
+        let wrong_size = ManifestFile::new("ConanSandbox\\Binaries\\Server.exe".into(), 6);
+        assert!(!files_present(dir.path(), &[wrong_size]));
+        let missing = ManifestFile::new("ConanSandbox\\Binaries\\Other.dll".into(), 1);
+        assert!(!files_present(dir.path(), &[exe, missing]));
     }
 }

@@ -29,3 +29,15 @@ where
 {
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
+
+/// Serde helper for lists (`#[serde(deserialize_with = "null_items_as_default")]`): a `null` list is empty and a
+/// `null` entry is the empty value. C# writes null entries itself, for example the instances below a selected one
+/// in `SelectedServerModlists` (`Array.Resize`).
+pub fn null_items_as_default<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    let items = Option::<Vec<Option<T>>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(items.into_iter().map(Option::unwrap_or_default).collect())
+}

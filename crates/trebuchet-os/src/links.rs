@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(windows, ignore = "file symbolic links need developer mode or elevation on Windows")]
-    fn file_links_replace_files_and_resolve_relative_targets() {
+    fn file_links_replace_files() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("target.ini");
         fs::write(&target, "content").unwrap();
@@ -474,6 +474,16 @@ mod tests {
         remove_link(&link).unwrap();
         assert!(!link.exists());
         assert!(target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_link_targets_are_taken_from_the_link_folder() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("data")).unwrap();
+        let link = root.path().join("data").join("link.ini");
+        make_file_link(&link, Path::new("../target.ini")).unwrap();
+        assert_eq!(link_target(&link).unwrap(), Some(full_path(&root.path().join("target.ini")).unwrap()));
     }
 
     #[test]

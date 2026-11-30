@@ -1,7 +1,7 @@
 //! Settings of the user interface, `settings.ui[.enhanced][.ptc].json` (port of `Trebuchet/UIConfig.cs` and the UI
 //! settings parts of `Trebuchet/App.axaml.cs` and `Utils/AppConstants.cs`).
 
-use crate::json::{JsonFileError, load_file, null_as_default, save_file};
+use crate::json::{JsonFileError, load_file, null_as_default, null_items_as_default, save_file};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -94,10 +94,10 @@ pub struct UiConfig {
     #[serde(rename = "ExampleServerProfileCreated")]
     pub example_server_profile_created: bool,
     /// `ConsoleHistory`: last commands and messages sent from the server console.
-    #[serde(rename = "ConsoleHistory", deserialize_with = "null_as_default")]
+    #[serde(rename = "ConsoleHistory", deserialize_with = "null_items_as_default")]
     pub console_history: Vec<String>,
     /// `ConsoleFilters`: one value per instance, bit `1 << source` per [`ConsoleLogSource`], bit 31 popped out.
-    #[serde(rename = "ConsoleFilters", deserialize_with = "null_as_default")]
+    #[serde(rename = "ConsoleFilters", deserialize_with = "null_items_as_default")]
     pub console_filters: Vec<i32>,
 }
 
