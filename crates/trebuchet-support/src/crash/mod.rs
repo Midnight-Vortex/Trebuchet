@@ -12,8 +12,8 @@ pub use handler::{
     CRASH_EXIT_CODE, CrashHandler, CrashHandlerConfig, CrashOutcome, RestartResult, install_panic_hook, spawn_process,
 };
 pub use history::{
-    CRASH_RESTART_HISTORY_FILE, CRASH_RESTART_WINDOW, MAX_CRASH_RESTARTS, RestartDecision, decide_restart,
-    read_restart_history, write_restart_history,
+    CRASH_RESTART_HISTORY_FILE, CRASH_RESTART_WINDOW, MAX_CRASH_RESTARTS, RestartDecision, crash_restart_history_path,
+    decide_restart, read_restart_history, write_restart_history,
 };
 
 use crate::dates::{JsonDateTime, format_utc};

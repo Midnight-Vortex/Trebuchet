@@ -118,11 +118,11 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Selbst-Update über GitHub-Releases | ⬜ | | Im Original fest auf `Totchinuko/Trebuchet` verdrahtet, dieser Fork veröffentlicht woanders: im Port richtig einstellen |
-| Absturzbehandlung (Auto-Neustart 3 in 30 min, Bericht, Absturzfenster, unsauberes Ende erkennen) | ⬜ | | |
-| Logging (App-Log, Rotation, Debug-Modus, Speicher-Ring) | ⬜ | | `tracing` |
+| Selbst-Update über GitHub-Releases | 🟡 | `trebuchet-support::update` | Ablauf wie im Original (Asset-Typ, Version aus dem Namen, Notizen gesammelt, Download, Installer starten); Repository jetzt `Midnight-Vortex/Trebuchet` statt fest Upstream. Fehlt: Dialog in der GUI beim Start |
+| Absturzbehandlung (Auto-Neustart 3 in 30 min, Bericht, Absturzfenster, unsauberes Ende erkennen) | 🟡 | `trebuchet-support::{crash, session}` | Panic-Hook, Bericht, Neustart-Historie 3 in 30 min, Sitzungsmarker und unsauberes Ende; Tests. Fehlt: Absturzfenster in der GUI, Anbindung in `main` |
+| Logging (App-Log, Rotation, Debug-Modus, Speicher-Ring) | 🟡 | `trebuchet-support::logging` | Serilog-Dateinamen, Rotation und Aufbewahrung, Zeilenformat, Server-Log-Zeilen ausgeschlossen, Debug-Log, Ring der letzten 100, Boulder-Log mit Konsole; Tests. Fehlt: Anbindung in App und Boulder |
 | Sprachen (en, de, fr; Auswahl beim ersten Start) | ⬜ | | fr ist im Original unvollständig |
-| Einstellungsdateien und Ordnerlayout, Upgrade von alter Installation | 🟡 | `trebuchet-core::paths`, `constants` | Ordner- und Dateinamen; Lesen/Schreiben fehlt |
+| Einstellungsdateien und Ordnerlayout, Upgrade von alter Installation | 🟡 | `trebuchet-core::paths`, `trebuchet-support::legacy`, `trebuchet-migrate` | Ordner- und Dateinamen, Umstieg von `Live.Config.json` (Umwandlung und Plan wie im Original, alte Logs werden gelöscht), Umzug & Sicherung. Fehlt: Lesen/Schreiben der Einstellungen (trebuchet-data), Dialog beim Start |
 | Windows-spezifisch (Junctions, Reparse-Ketten, WMI, Strg+C-Helfer, DPAPI, Wachhalten, Autostart, Elevation, Fokus, ACL, Systemlast, Hänger-Probe, Explorer) | ⬜ | | Eigenes Modul hinter einer Schnittstelle |
 
 ## 10. GUI
