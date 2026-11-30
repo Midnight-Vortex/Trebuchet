@@ -104,14 +104,30 @@ impl SteamroomBackend {
 
         let depot_key = self.session.depot_key(app, app).await.map_err(from_cm)?;
         let servers = self.cdn_servers().await?;
+        // The manifest of the installed version is kept in the folder of the item (each item has its own): files the
+        // update no longer has are deleted, unchanged ones are kept.
+        let old = load_installed_manifest(dir, app, &depot_key);
         let depot = DepotPlan { depot_id: app, manifest_id, key: depot_key, containing_app: app, branch: None };
-        let cdn = CdnClient::new().map_err(failed)?;
-        let fetched = self.fetch_manifest(&cdn, &servers, &depot, false).await?;
+        let fetched = match old {
+            Some((installed, ref manifest)) if installed == manifest_id => {
+                FetchedManifest { manifest: manifest.clone(), bytes: None, auth_token: None }
+            }
+            _ => {
+                let cdn = CdnClient::new().map_err(failed)?;
+                self.fetch_manifest(&cdn, &servers, &depot, false).await?
+            }
+        };
+        let old = old.as_ref().filter(|(installed, _)| *installed != manifest_id).map(|(_, manifest)| manifest);
 
         let label = if title.is_empty() { item.published_file_id.to_string() } else { title };
         let total = manifest_size(&fetched.manifest);
         ctx.report(ProgressEvent::Started { label: label.clone(), total_bytes: total });
-        let stats = self.run_depot_job(&depot, &fetched, None, dir, ctx, &servers, (0, total)).await?;
+        let stats = self.run_depot_job(&depot, &fetched, old, dir, ctx, &servers, (0, total)).await?;
+        if let Some(bytes) = &fetched.bytes
+            && let Err(e) = store_cached_manifest(dir, app, manifest_id, bytes)
+        {
+            warn!("cannot keep the manifest of workshop item {}: {e}", item.published_file_id);
+        }
         ctx.report(ProgressEvent::Finished { label });
         debug!(
             "workshop item {}: {} files written, {} kept, {} bytes",
@@ -452,6 +468,22 @@ fn load_cached_manifest(dir: &Path, depot_id: u32, manifest_id: u64, key: &Depot
     }
 }
 
+/// The kept manifest of the depot in `dir`, whatever its id (an item folder keeps only the installed one), with that
+/// id; `None` when there is none or it cannot be read.
+fn load_installed_manifest(dir: &Path, depot_id: u32, key: &DepotKey) -> Option<(u64, DepotManifest)> {
+    let id = kept_manifest_id(dir, depot_id)?;
+    load_cached_manifest(dir, depot_id, id, key).map(|manifest| (id, manifest))
+}
+
+/// The id of the manifest kept for `depot_id` in `dir`.
+fn kept_manifest_id(dir: &Path, depot_id: u32) -> Option<u64> {
+    let prefix = format!("{depot_id}_");
+    std::fs::read_dir(dir.join(CONFIG_DIR).join(MANIFEST_CACHE_DIR)).ok()?.filter_map(Result::ok).find_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        name.strip_prefix(&prefix)?.strip_suffix(".manifest")?.parse::<u64>().ok()
+    })
+}
+
 /// Keeps the decompressed manifest of an installed depot (for the next update: unchanged depots need no
 /// download, files that left the depot are deleted) and deletes older ones of the same depot.
 pub(crate) fn store_cached_manifest(dir: &Path, depot_id: u32, manifest_id: u64, bytes: &[u8]) -> std::io::Result<()> {
@@ -599,6 +631,19 @@ mod tests {
             plan_app_download(&offline, &request("public"), &DepotFilter::windows()).await,
             Err(BackendError::Unavailable { .. })
         ));
+    }
+
+    #[test]
+    fn an_item_folder_knows_its_installed_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(kept_manifest_id(dir.path(), 440_900), None);
+        store_cached_manifest(dir.path(), 440_900, 5, b"first").unwrap();
+        assert_eq!(kept_manifest_id(dir.path(), 440_900), Some(5));
+        store_cached_manifest(dir.path(), 440_900, 6, b"update").unwrap();
+        assert_eq!(kept_manifest_id(dir.path(), 440_900), Some(6), "the older manifest is gone");
+        assert_eq!(kept_manifest_id(dir.path(), 443_030), None);
+        // The folder of the files (*.pak / IoStore) gets no extra file: the manifest sits in a sub folder.
+        assert!(std::fs::read_dir(dir.path()).unwrap().all(|e| e.unwrap().file_type().unwrap().is_dir()));
     }
 
     #[test]
