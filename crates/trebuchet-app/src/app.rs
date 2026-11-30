@@ -907,11 +907,60 @@ impl eframe::App for TrebuchetApp {
     }
 }
 
+/// What the Steam card shows: the connection and the download that runs.
+struct SteamInfo {
+    connected: bool,
+    download: Option<Download>,
+}
+
+/// Title, progress 0..1, done and total items (when known), speed in MB/s (when known).
+type Download = (String, f32, Option<(u32, u32)>, Option<f32>);
+
+impl AppState {
+    fn steam_info(&self) -> SteamInfo {
+        let l = self.lang;
+        if self.sample {
+            return SteamInfo {
+                connected: true,
+                download: self.demo.download.map(|(title, prog, done, total, speed)| {
+                    (title.to_string(), prog, Some((done, total)), Some(speed))
+                }),
+            };
+        }
+        let Some(steam) = &self.steam else { return SteamInfo { connected: false, download: None } };
+        let status = steam.status();
+        let progress = steam.progress().last();
+        let download = (status != trebuchet_steam::SteamStatus::StandBy).then(|| {
+            let title = match status {
+                trebuchet_steam::SteamStatus::UpdatingServers => l.t("Server-Update", "Server update").to_string(),
+                _ if progress.published_id != 0 => self
+                    .mod_details
+                    .get(&progress.published_id)
+                    .map(|d| d.title.clone())
+                    .unwrap_or_else(|| format!("Mod {}", progress.published_id)),
+                _ => l.t("Mods werden geladen", "Downloading mods").to_string(),
+            };
+            (title, progress.fraction().unwrap_or(0.0) as f32, None, None)
+        });
+        SteamInfo { connected: steam.is_connected(), download }
+    }
+
+    /// Cancels the download that runs (`Steam.CancelOperation`).
+    fn cancel_download(&mut self) {
+        if self.sample {
+            self.demo.download = None;
+        } else if let Some(steam) = &self.steam {
+            steam.cancel_operation();
+        }
+    }
+}
+
 fn sidebar(ui: &mut Ui, s: &mut AppState, folded: bool) {
     let p = Palette::current(ui.ctx());
     let l = s.lang;
     let time = ui.input(|i| i.time) as f32;
-    let download = s.demo.download;
+    let steam = s.steam_info();
+    let download = steam.download.as_ref().map(|(_, prog, ..)| *prog);
 
     // Logo: the elixir fills while Steam downloads.
     ui.horizontal(|ui| {
@@ -920,7 +969,7 @@ fn sidebar(ui: &mut Ui, s: &mut AppState, folded: bool) {
         } else {
             ui.add_space(4.0);
         }
-        let level = download.map(|(_, prog, ..)| 0.3 + 0.55 * prog).unwrap_or(0.62);
+        let level = download.map(|prog| 0.3 + 0.55 * prog).unwrap_or(0.62);
         crate::logo::flask(ui, 42.0, level, time, download.is_some());
         if download.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
@@ -1054,7 +1103,16 @@ fn group_heading(ui: &mut Ui, text: &str, folded: bool) {
 /// One panel in the navigation, with its badge, shortcut and availability.
 fn nav_panel(ui: &mut Ui, s: &mut AppState, panel: PanelId, folded: bool) {
     let l = s.lang;
+    let snapshot = s.launcher.as_ref().map(|t| t.handle.snapshot());
     let badge = match panel {
+        PanelId::Mods if !s.sample => {
+            let n = snapshot.as_ref().map_or(0, |x| x.outdated_mods.len());
+            (n > 0).then(|| (n.to_string(), Tone::Warning))
+        }
+        PanelId::Dashboard if !s.sample => {
+            let crashed = snapshot.as_ref().map_or(0, |x| x.servers.iter().filter(|x| x.status.crashed).count());
+            (crashed > 0).then(|| (crashed.to_string(), Tone::Danger))
+        }
         PanelId::Mods => {
             let n = s.demo.count(|m| {
                 matches!(
@@ -1176,8 +1234,10 @@ fn steam_widget(ui: &mut Ui, s: &mut AppState, folded: bool) {
             egui::FontId::proportional(22.0),
             p.text_muted,
         );
-        ui.painter().circle_filled(pos2(rect.center().x + 10.0, rect.center().y - 10.0), 4.0, p.success);
-        if let Some((title, prog, ..)) = s.demo.download {
+        let info = s.steam_info();
+        let dot = if info.connected { p.success } else { p.neutral };
+        ui.painter().circle_filled(pos2(rect.center().x + 10.0, rect.center().y - 10.0), 4.0, dot);
+        if let Some((title, prog, ..)) = info.download {
             let r = 17.0;
             let c = rect.center();
             let arc: Vec<_> = (0..=40)
@@ -1204,6 +1264,7 @@ fn steam_widget(ui: &mut Ui, s: &mut AppState, folded: bool) {
 fn steam_card(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::current(ui.ctx());
     let l = s.lang;
+    let info = s.steam_info();
     // In a low window the card keeps only the essentials, so the navigation keeps its room.
     let compact = ui.ctx().content_rect().height() < 820.0;
     ui.set_width(ui.available_width());
@@ -1212,19 +1273,25 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
         ui.label(RichText::new(icon::STEAM_LOGO).size(18.0).color(p.text));
         ui.label(RichText::new("Steam").font(theme::semibold(13.5)).color(p.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(l.t("verbunden", "connected")).font(theme::regular(11.5)).color(p.success));
+            let (text, color) = if info.connected {
+                (l.t("verbunden", "connected"), p.success)
+            } else {
+                (l.t("bereit", "ready"), p.text_faint)
+            };
+            ui.label(RichText::new(text).font(theme::regular(11.5)).color(color));
             let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 3.5, p.success);
+            ui.painter().circle_filled(r.center(), 3.5, color);
         });
     });
     if compact {
-        if let Some((title, prog, done, total, _)) = s.demo.download {
+        if let Some((title, prog, ..)) = &info.download {
+            let prog = *prog;
             ui.horizontal(|ui| {
                 widgets::progress(ui, prog, p.accent, ui.available_width() - 44.0);
                 ui.label(RichText::new(format!("{:.0} %", prog * 100.0)).font(theme::semibold(12.0)).color(p.accent));
             })
             .response
-            .on_hover_text(format!("{title} · {done}/{total} · {}", widgets::backend_name(s.store.backend.primary)));
+            .on_hover_text(format!("{title} · {}", widgets::backend_name(s.store.backend.primary)));
         }
         return;
     }
@@ -1245,7 +1312,7 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
             );
         }
     });
-    if let Some((title, prog, done, total, speed)) = s.demo.download {
+    if let Some((title, prog, items, speed)) = info.download {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).font(theme::semibold(12.0)).color(p.text));
@@ -1255,15 +1322,22 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
         });
         widgets::progress(ui, prog, p.accent, ui.available_width());
         ui.horizontal(|ui| {
-            let text = match l {
-                Lang::De => format!("{done} von {total} Mods · {speed:.1} MB/s").replace('.', ","),
-                Lang::En | Lang::Fr => format!("{done} of {total} mods · {speed:.1} MB/s"),
-            };
-            ui.label(RichText::new(text).font(theme::regular(11.0)).color(p.text_faint));
+            let mut parts = Vec::new();
+            if let Some((done, total)) = items {
+                parts.push(match l {
+                    Lang::De => format!("{done} von {total} Mods"),
+                    Lang::En | Lang::Fr => format!("{done} of {total} mods"),
+                });
+            }
+            if let Some(speed) = speed {
+                let text = format!("{speed:.1} MB/s");
+                parts.push(if l == Lang::De { text.replace('.', ",") } else { text });
+            }
+            ui.label(RichText::new(parts.join(" · ")).font(theme::regular(11.0)).color(p.text_faint));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r = ui.add(egui::Button::new(RichText::new(icon::X).size(13.0).color(p.text_muted)).frame(false));
                 if r.on_hover_text(l.t("Abbrechen", "Cancel")).clicked() {
-                    s.demo.download = None;
+                    s.cancel_download();
                 }
             });
         });

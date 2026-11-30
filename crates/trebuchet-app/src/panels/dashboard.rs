@@ -802,7 +802,13 @@ fn real_model(s: &mut AppState) -> Model {
             .iter()
             .map(|n| Choice { label: format!("{n} (Sync)"), uri: ProfileRef::new(ProfileKind::Sync, n).uri() }),
     );
+    // What is chosen, or what the launcher would take when nothing (or something gone) is chosen: the default save,
+    // the first mod list (`Resolve`, `ResolveModList`).
+    let files = trebuchet_data::files::AppFiles::new(&paths);
     let index_of = |choices: &[Choice], value: &str| choices.iter().position(|c| is_same_reference(&c.uri, value));
+    let list_index = |value: &str| {
+        index_of(&lists, value).or_else(|| files.resolve_mod_list(value).ok().and_then(|r| index_of(&lists, &r.uri())))
+    };
     let count = config.server_instance_count.max(0) as usize;
     let servers_store: ProfileStore<ServerProfile> = ProfileStore::for_paths(&paths);
     let now = Utc::now();
@@ -810,7 +816,7 @@ fn real_model(s: &mut AppState) -> Model {
     for instance in 0..count {
         let snap = snapshot.server(instance as i32);
         let save_uri = config.instance_profile(instance).to_string();
-        let save_name = servers_store.try_resolve(&save_uri).unwrap_or_default();
+        let save_name = servers_store.resolve_reference(&save_uri).unwrap_or_default();
         let info = save_info(&mut s.dash, &servers_store, &save_name);
         let state = match snap.and_then(|x| x.status.state) {
             _ if snap.is_some_and(|x| x.status.crashed) => RunState::Crashed,
@@ -851,12 +857,13 @@ fn real_model(s: &mut AppState) -> Model {
             paused_until: status.and_then(|x| x.paused_until_utc).filter(|t| *t > now),
             next_restart: status.and_then(|x| x.next_scheduled_restart_utc),
             installed: status.is_none_or(|x| x.installed),
-            save: index_of(&server_saves, &save_uri),
-            modlist: index_of(&lists, config.instance_modlist(instance)),
+            save: server_saves.iter().position(|c| c.label == save_name),
+            modlist: list_index(config.instance_modlist(instance)),
         });
     }
     let client = snapshot.client.as_ref().filter(|c| c.state != ProcessState::Stopped);
-    let client_modlist = index_of(&lists, &config.selected_client_modlist);
+    let client_modlist = list_index(&config.selected_client_modlist);
+    let client_save = files.client.resolve_reference(&config.selected_client_profile).ok();
     Model {
         servers,
         client: ClientRow {
@@ -866,7 +873,7 @@ fn real_model(s: &mut AppState) -> Model {
             ram: s.dash.ram.get(&-1).map(|v| v.iter().copied().collect()).unwrap_or_default(),
             peak: client.map(|c| c.stats.peak_memory),
             pid: client.map(|c| c.stats.pid),
-            save: index_of(&client_saves, &config.selected_client_profile),
+            save: client_save.and_then(|name| client_saves.iter().position(|c| c.label == name)),
             modlist: client_modlist,
             update: client_modlist
                 .and_then(|i| lists.get(i))
