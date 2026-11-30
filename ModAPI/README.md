@@ -104,7 +104,8 @@ Rules: `Server` must be the ID of the key; `Modlist` only Workshop IDs (`^[0-9]{
 
 - `Stale`: no push for longer than `stale_after`; then `Status.State` is `Unknown` and the mod list is still delivered.
 - `ModlistChangedUtc` changes only when the mod list changes; `UpdatedUtc` is the time of the last push (clock of the web server).
-- `404 {"error":"no data"}` before the first push; without `server` and several servers: `400` with the list of IDs.
+- `404 {"error":"no data"}` before the first push; without `server` and several servers: `400` with the list of IDs;
+  no valid entry under `keys` in `config.php`: `503 {"error":"no server configured"}`.
 - Headers: `ETag` (`If-None-Match` gives `304`), `Cache-Control: no-cache`, `Access-Control-Allow-Origin: *`, `X-Content-Type-Options: nosniff`, `Vary: Accept`.
 
 ### Status page
@@ -112,6 +113,11 @@ Rules: `Server` must be the ID of the key; `Modlist` only Workshop IDs (`^[0-9]{
 The same address opened in a browser shows a status page instead of the JSON: the state of the server (players, uptime, planned restart, countdown, address), the mod list in server order with links to the workshop, the date of each mod's workshop version and a mark on mods the server has not updated yet, and when Trebuchet last reported. With several servers and no `server` in the address it shows all of them to choose from.
 
 - Which one is sent: a request whose `Accept` header names `text/html` (every browser) gets the page, everything else the JSON. `?format=json` or `?format=html` decides explicitly. Launchers (Slingshot, Trebuchet's sync) send no `text/html` and keep getting JSON.
+- As long as `config.php` has no valid entry under `keys`, the page says why: the line is still commented out, the key
+  itself was entered instead of its hash, the hash is not 64 characters of 0-9 and a-f, the server ID is not valid, or
+  the entry stands outside of `'keys' => [ ... ]`. It never shows a value of `config.php`. An edited `config.php` counts
+  at once, also where OPcache keeps compiled files (the API invalidates it when it changed). If an upload of the other
+  files seems to change nothing, OPcache of the host may hold them: restart PHP in the hosting panel.
 - The page refreshes itself every minute, runs no script and loads nothing from other hosts unless `logo_url` or `extra_css` say so. It never shows the server password.
 - Settings in `config.php`: `language` (`de`, `en`), `timezone`, `page_title`, `logo_url`, `extra_css` (for example the stylesheet of your site that brings the fonts Cinzel and EB Garamond; without it the page uses Palatino or Georgia), `show_address`.
 

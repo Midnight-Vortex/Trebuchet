@@ -50,6 +50,11 @@ function modapi_config()
         return $config;
     }
     $file = dirname(__DIR__) . '/config.php';
+    if (is_file($file) && function_exists('opcache_invalidate')) {
+        // OPcache may keep the compiled config.php for a while (or until PHP restarts, without timestamp checks): an edited
+        // config.php has to count at once. Invalidates only when the file changed (always without timestamp checks).
+        @opcache_invalidate($file, false);
+    }
     $loaded = is_file($file) ? require $file : null;
     if (!is_array($loaded)) {
         error_log('ModAPI: config.php is missing or does not return an array');
@@ -68,17 +73,36 @@ function modapi_config()
         'extra_css' => '',
         'show_address' => true,
     ], $loaded);
+    // Valid entries go to keys; what is wrong is kept as a short code for the setup page (never a value of config.php).
     $keys = [];
+    $problems = [];
     if (is_array($config['keys'])) {
-        foreach ($config['keys'] as $id => $hash) {
-            if (is_string($id) && preg_match(MODAPI_ID_PATTERN, $id) && is_string($hash) && preg_match('/^[0-9a-f]{64}$/', strtolower($hash))) {
-                $keys[$id] = strtolower($hash);
+        foreach ($config['keys'] as $id => $value) {
+            $hash = is_string($value) ? strtolower(trim($value)) : null;
+            if (!is_string($id) || !preg_match(MODAPI_ID_PATTERN, $id)) {
+                $problems[] = 'id';
+            } elseif ($hash === null || !preg_match('/^[0-9a-f]{64}$/', $hash)) {
+                // The key itself (43 characters of A-Z, a-z, 0-9, - and _) instead of its hash is the usual mistake.
+                $problems[] = $hash !== null && !preg_match('/^[0-9a-f]*$/', $hash) && preg_match('/^[A-Za-z0-9_-]{32,512}$/', trim($value)) ? 'key' : 'hash';
             } else {
-                error_log('ModAPI: an entry of keys in config.php is not valid and is ignored');
+                $keys[$id] = $hash;
+                continue;
             }
+            error_log('ModAPI: an entry of keys in config.php is not valid and is ignored');
+        }
+    } else {
+        $problems[] = 'not_array';
+        error_log('ModAPI: keys in config.php is not a list');
+    }
+    $known = ['keys', 'data_dir', 'stale_after', 'max_body', 'max_mods', 'language', 'timezone', 'page_title', 'logo_url', 'extra_css', 'show_address'];
+    foreach (array_keys($loaded) as $name) {
+        if (!in_array($name, $known, true)) {
+            // Most likely a server entry written next to keys instead of inside it.
+            $problems[] = is_string($name) && preg_match(MODAPI_ID_PATTERN, $name) ? 'outside:' . $name : 'outside';
         }
     }
     $config['keys'] = $keys;
+    $config['key_problems'] = array_values(array_unique($problems));
     $config['stale_after'] = max(1, (int)$config['stale_after']);
     $config['max_body'] = max(1024, (int)$config['max_body']);
     $config['max_mods'] = max(1, (int)$config['max_mods']);

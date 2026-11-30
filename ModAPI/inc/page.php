@@ -60,6 +60,18 @@ function modapi_texts($config)
             'no_data' => 'Trebuchet has not sent anything for this server yet.',
             'bad_server_title' => 'Unknown server',
             'bad_server' => 'There is no server with this name.',
+            'setup_title' => 'No server set up yet',
+            'setup_none' => 'config.php has no entry under keys yet. If the line is still commented out, remove the // at its start.',
+            'setup_invalid' => 'config.php has entries that are ignored:',
+            'setup_id' => 'A server ID is not valid: only a-z, 0-9, _ and -, at most 32 characters.',
+            'setup_key' => 'An entry seems to hold the key itself. config.php takes only the hash from the line tools/genkey.php prints for config.php; the key belongs into Trebuchet only.',
+            'setup_hash' => 'A value is no SHA-256 hash: it has to be exactly 64 characters, only 0-9 and a-f.',
+            'setup_not_array' => 'keys is no list: it has to read \'keys\' => [ ... ].',
+            'setup_outside' => 'An entry%s is outside of \'keys\' => [ ... ] and is not read.',
+            'setup_example' => 'An entry looks like this (made with php tools/genkey.php sul):',
+            'setup_log' => 'Ignored entries are also named in the PHP error log of the web server.',
+            'setup_placeholder' => '64 characters of 0-9 and a-f',
+            'id_quote' => ' ("%s")',
             'in' => 'in %s',
             'less_minute' => '< 1 min',
             'days' => '%d d',
@@ -100,6 +112,18 @@ function modapi_texts($config)
         'no_data' => 'Für diesen Server hat Trebuchet noch nichts gesendet.',
         'bad_server_title' => 'Unbekannter Server',
         'bad_server' => 'Einen Server mit diesem Namen gibt es nicht.',
+        'setup_title' => 'Noch kein Server eingerichtet',
+        'setup_none' => 'In config.php steht unter keys noch kein Eintrag. Ist die Zeile noch auskommentiert? Dann das // am Anfang entfernen.',
+        'setup_invalid' => 'In config.php werden Einträge übergangen:',
+        'setup_id' => 'Eine Server-ID ist ungültig: erlaubt sind nur a–z, 0–9, _ und -, höchstens 32 Zeichen.',
+        'setup_key' => 'Ein Eintrag enthält offenbar den Schlüssel selbst. In config.php gehört nur der Hash aus der Zeile, die tools/genkey.php für config.php ausgibt; der Schlüssel gehört nur in Trebuchet.',
+        'setup_hash' => 'Ein Wert ist kein SHA-256-Hash: Er muss genau 64 Zeichen lang sein, nur 0–9 und a–f.',
+        'setup_not_array' => 'keys ist keine Liste: Es muss \'keys\' => [ ... ] heißen.',
+        'setup_outside' => 'Ein Eintrag%s steht außerhalb von \'keys\' => [ ... ] und wird nicht gelesen.',
+        'setup_example' => 'So sieht ein Eintrag aus (erzeugt mit php tools/genkey.php sul):',
+        'setup_log' => 'Übergangene Einträge stehen auch im PHP-Fehlerlog des Webservers.',
+        'setup_placeholder' => '64 Zeichen aus 0-9 und a-f',
+        'id_quote' => ' („%s“)',
         'in' => 'in %s',
         'less_minute' => '< 1 Min.',
         'days' => '%d Tg.',
@@ -222,6 +246,32 @@ function modapi_page_message($config, $code, $headline, $text, $method)
     $body = modapi_page_header($config, $t, $name)
         . '<section class="panel"><h2>' . modapi_h($headline) . '</h2><p>' . modapi_h($text) . '</p></section>';
     modapi_page_send($config, $code, $headline, $body, $method);
+}
+
+/** No valid server in config.php: says what is wrong (by kind, never a value of config.php) and how an entry looks. */
+function modapi_page_setup($config, $method)
+{
+    $t = modapi_texts($config);
+    $items = '';
+    foreach ($config['key_problems'] as $problem) {
+        if (strpos($problem, 'outside') === 0) {
+            $id = strlen($problem) > 8 ? substr($problem, 8) : '';
+            $text = sprintf($t['setup_outside'], $id === '' ? '' : sprintf($t['id_quote'], $id));
+        } elseif (isset($t['setup_' . $problem])) {
+            $text = $t['setup_' . $problem];
+        } else {
+            continue;
+        }
+        $items .= '<li>' . modapi_h($text) . '</li>';
+    }
+    $title = $config['page_title'] !== '' ? $config['page_title'] : $t['setup_title'];
+    $body = modapi_page_header($config, $t, $title) . '<section class="panel">'
+        . ($config['page_title'] !== '' ? '<h2>' . modapi_h($t['setup_title']) . '</h2>' : '')
+        . ($items === '' ? '<p>' . modapi_h($t['setup_none']) . '</p>' : '<p>' . modapi_h($t['setup_invalid']) . '</p><ul>' . $items . '</ul>')
+        . '<p>' . modapi_h($t['setup_example']) . '</p>'
+        . '<pre><code>' . modapi_h("'keys' => [\n    'sul' => '<" . $t['setup_placeholder'] . ">',\n],") . '</code></pre>'
+        . '<p class="muted small">' . modapi_h($t['setup_log']) . '</p></section>';
+    modapi_page_send($config, 503, $title, $body, $method);
 }
 
 /** The servers of the API side by side, when the address names none and there are several. */
@@ -380,7 +430,7 @@ function modapi_page_css()
         . '.panel{position:relative;margin:0 0 22px;padding:24px 26px;background:var(--panel);border:1px solid var(--hair);box-shadow:0 12px 40px rgba(0,0,0,.5)}'
         . '.panel::before,.panel::after{content:"";position:absolute;width:28px;height:28px;background:var(--corner) no-repeat;pointer-events:none}'
         . '.panel::before{top:-1px;left:-1px}.panel::after{right:-1px;bottom:-1px;transform:rotate(180deg)}'
-        . '.panel>p{margin:12px 0 0}.panel-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px;margin-bottom:14px}'
+        . '.panel>p{margin:12px 0 0}.panel>p:first-child{margin-top:0}.panel-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px;margin-bottom:14px}'
         . '.panel-head p{margin:0;color:var(--asche);font-size:15px}'
         . '.state{display:flex;align-items:center;gap:12px;font-family:var(--f-dark);font-size:22px;letter-spacing:.12em;text-transform:uppercase}'
         . '.dot{flex:none;width:12px;height:12px;border-radius:50%;background:currentColor;box-shadow:0 0 12px currentColor}'
@@ -403,6 +453,9 @@ function modapi_page_css()
         . '.id{display:block;font-size:13px;color:var(--asche);font-variant-numeric:tabular-nums}'
         . '.badge{display:inline-block;margin-left:10px;padding:1px 8px;border:1px solid var(--ember);color:var(--ember);font-family:var(--f-dark);font-size:10px;letter-spacing:.14em;text-transform:uppercase;vertical-align:2px}'
         . '.muted{color:var(--asche)}.small{font-size:15px}'
+        . '.panel ul{margin:10px 0 0;padding-left:22px}.panel li{margin:6px 0}.panel li::marker{color:var(--gold)}'
+        . 'pre{margin:10px 0 0;padding:12px 14px;overflow-x:auto;background:rgba(0,0,0,.45);border:1px solid var(--hair-soft)}'
+        . 'code{font-family:Consolas,"Cascadia Mono","DejaVu Sans Mono",monospace;font-size:15px;color:var(--perl)}'
         . '.servers{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}'
         . '.card{position:relative;display:block;padding:20px 22px;background:var(--panel);border:1px solid var(--hair);color:var(--perl)}'
         . '.card:hover{border-color:var(--gold);color:var(--perl)}.card h2{margin-bottom:10px}.card .state{font-size:16px}.card p{margin:8px 0 0}'

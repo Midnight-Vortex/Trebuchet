@@ -15,6 +15,14 @@ $config = modapi_config();
 $html = modapi_wants_html();
 $texts = modapi_texts($config);
 
+// No valid server in config.php: nothing can have been pushed, the page says what is wrong with the entries.
+if (count($config['keys']) === 0) {
+    if ($html) {
+        modapi_page_setup($config, $method);
+    }
+    modapi_send(503, ['error' => 'no server configured'], $cors);
+}
+
 $server = isset($_GET['server']) ? $_GET['server'] : null;
 if ($server === null || $server === '') {
     $ids = array_keys($config['keys']);
