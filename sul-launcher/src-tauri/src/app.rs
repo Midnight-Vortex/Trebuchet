@@ -309,15 +309,22 @@ async fn detect_game() -> Result<String, String> {
 /// Vorgänge, die im Hintergrund laufen (immer nur einer zur Zeit).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Task {
-    Play,
+    Join,
+    Launch,
     Update,
     TsPlugin,
     TsInstaller,
 }
 
 #[tauri::command]
-fn start(app: AppHandle, shared: TauriState<'_, Shared>, play: bool) -> Result<(), String> {
-    spawn_task(app, &shared, if play { Task::Play } else { Task::Update })
+fn start(app: AppHandle, shared: TauriState<'_, Shared>, mode: String) -> Result<(), String> {
+    let task = match mode.as_str() {
+        "join" => Task::Join,
+        "launch" => Task::Launch,
+        "update" => Task::Update,
+        _ => return Err("Unbekannter Vorgang.".into()),
+    };
+    spawn_task(app, &shared, task)
 }
 
 /// Knopf "Plugin jetzt prüfen/installieren".
@@ -391,7 +398,8 @@ fn spawn_task(app: AppHandle, shared: &Shared, task: Task) -> Result<(), String>
     cancel.store(false, Ordering::SeqCst);
     std::thread::spawn(move || {
         log::info(match task {
-            Task::Play => "Spielen gedrückt",
+            Task::Join => "Beitreten gedrückt",
+            Task::Launch => "Starten gedrückt",
             Task::Update => "Nur aktualisieren gedrückt",
             Task::TsPlugin => "TeamSpeak-Plugin prüfen gedrückt",
             Task::TsInstaller => "TeamSpeak 3 installieren gedrückt",
@@ -401,8 +409,9 @@ fn spawn_task(app: AppHandle, shared: &Shared, task: Task) -> Result<(), String>
         let job =
             Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &reporter, source: &source_url };
         let result: Result<Outcome, String> = match task {
-            Task::Play => pipeline::run(job, true),
-            Task::Update => pipeline::run(job, false),
+            Task::Join => pipeline::run(job, pipeline::Mode::Join),
+            Task::Launch => pipeline::run(job, pipeline::Mode::Launch),
+            Task::Update => pipeline::run(job, pipeline::Mode::Update),
             Task::TsPlugin => pipeline::run_teamspeak_plugin(job),
             Task::TsInstaller => pipeline::run_teamspeak_installer(job),
         };

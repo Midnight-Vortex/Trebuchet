@@ -135,6 +135,7 @@ button.primary:hover:not(:disabled), .play:hover:not(:disabled) { color: #000; b
   box-shadow: 0 0 30px rgba(217, 164, 58, .3), inset 0 1px 0 rgba(255, 255, 255, .4);
 }
 .play:disabled { filter: grayscale(.6); }
+.launch { width: 280px; letter-spacing: .28em; text-indent: .28em; }
 .row { display: flex; gap: 10px; min-height: 33px; }
 
 #notices { display: flex; flex-direction: column; gap: 6px; width: 800px; max-height: 96px; overflow-y: auto; }

@@ -75,19 +75,32 @@ fn short_list(items: &[String]) -> String {
     s
 }
 
-pub fn run(mut job: Job, play: bool) -> Result<Outcome, String> {
+/// Was der Ablauf am Ende tut.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Nur Modliste, Mods und TeamSpeak-Plugin aktualisieren.
+    Update,
+    /// Knopf "Starten": Spiel und TeamSpeak starten, aber mit keinem Server verbinden.
+    Launch,
+    /// Knopf "Beitreten": Spiel und TeamSpeak starten und mit den Servern verbinden.
+    Join,
+}
+
+pub fn run(mut job: Job, mode: Mode) -> Result<Outcome, String> {
+    let play = mode != Mode::Update;
+    let join = mode == Mode::Join;
     let mut out = Outcome::default();
     if is_game_running() || procs::is_running(BATTLEYE_EXE) {
         return Err("Conan Exiles läuft bereits. Mods werden erst nach dem Beenden des Spiels aktualisiert.".into());
     }
     let game_dir = if play { Some(steam_paths::effective_game_dir(&job.settings.game_dir)?) } else { None };
     if play && !procs::is_running("steam.exe") {
-        return Err("Steam läuft nicht. Bitte Steam starten und danach erneut auf Spielen drücken.".into());
+        return Err("Steam läuft nicht. Bitte Steam starten und danach erneut versuchen.".into());
     }
 
     sync_modlist(&mut job, &mut out)?;
     let files = update_mods(&mut job, &mut out)?;
-    teamspeak_step(&mut job, &mut out, play)?;
+    teamspeak_step(&mut job, &mut out, play, join)?;
 
     let Some(game_dir) = game_dir else {
         out.message = format!("{} Mods aktuell.", files.len());
@@ -97,7 +110,7 @@ pub fn run(mut job: Job, play: bool) -> Result<Outcome, String> {
     prepare_ini(&game_dir, job.settings)?;
     let modlist_file = job.data.modlist_file();
     launch::write_modlist(&modlist_file, &files)?;
-    let auto_connect = job.settings.server.is_set();
+    let auto_connect = join && job.settings.server.is_set();
     step(&job, "Conan Exiles wird gestartet …")?;
     let pid = launch::start_game(&game_dir, job.settings.battleye, &modlist_file, auto_connect)?;
     log::info(&format!(
@@ -115,9 +128,9 @@ pub fn run(mut job: Job, play: bool) -> Result<Outcome, String> {
     Ok(out)
 }
 
-/// TeamSpeak: Plugin prüfen und aktualisieren, beim Spielen TeamSpeak starten und verbinden. Probleme werden zu
+/// TeamSpeak: Plugin prüfen und aktualisieren, beim Spielen TeamSpeak starten und (nur bei "Beitreten") verbinden. Probleme werden zu
 /// Warnungen; das Spiel startet trotzdem.
-fn teamspeak_step(job: &mut Job, out: &mut Outcome, play: bool) -> Result<(), String> {
+fn teamspeak_step(job: &mut Job, out: &mut Outcome, play: bool, join: bool) -> Result<(), String> {
     if !job.settings.ts_enabled {
         return Ok(());
     }
@@ -130,7 +143,7 @@ fn teamspeak_step(job: &mut Job, out: &mut Outcome, play: bool) -> Result<(), St
     };
     let d = Defaults::embedded();
     let client = teamspeak::System { exe: install.exe() };
-    let connect = if job.settings.ts_autoconnect { teamspeak::connect_url(&d.ts3_server) } else { None };
+    let connect = if join && job.settings.ts_autoconnect { teamspeak::connect_url(&d.ts3_server) } else { None };
     let mut restarted = false;
     if !d.ts3_plugin_url.trim().is_empty() {
         step(job, "TeamSpeak-Plugin wird geprüft …")?;
@@ -579,7 +592,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let rep = Collect(Mutex::new(Vec::new()));
         let job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
-        let err = run(job, false).unwrap_err();
+        let err = run(job, Mode::Update).unwrap_err();
         assert!(err.contains("Modliste nicht verfügbar"), "{err}");
     }
 
@@ -600,7 +613,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let rep = Collect(Mutex::new(Vec::new()));
         let job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
-        let out = run(job, false).unwrap();
+        let out = run(job, Mode::Update).unwrap();
         assert_eq!(out.message, "2 Mods aktuell.");
         assert!(!out.launched);
         assert!(out.warnings.iter().any(|w| w.contains("zuletzt geholte Liste")));
@@ -651,12 +664,12 @@ mod tests {
         let mut settings = Settings { ts_enabled: false, ..Default::default() };
         let mut job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
         let mut out = Outcome::default();
-        teamspeak_step(&mut job, &mut out, true).unwrap();
+        teamspeak_step(&mut job, &mut out, true, true).unwrap();
         assert!(out.warnings.is_empty());
         // An, aber ein Ordner ohne TeamSpeak: keine Warnung, kein Fehler (der Hinweis kommt in der Hauptansicht).
         let mut settings = Settings { ts_dir: tmp.path().to_string_lossy().into(), ..Default::default() };
         let mut job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
-        teamspeak_step(&mut job, &mut out, true).unwrap();
+        teamspeak_step(&mut job, &mut out, true, true).unwrap();
         assert!(out.warnings.is_empty());
         assert!(rep.0.lock().unwrap().is_empty());
         // Knopf "Plugin jetzt": klare Meldung ohne TeamSpeak.
@@ -674,6 +687,6 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let rep = Collect(Mutex::new(Vec::new()));
         let job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
-        assert_eq!(run(job, false).unwrap_err(), "Abgebrochen.");
+        assert_eq!(run(job, Mode::Update).unwrap_err(), "Abgebrochen.");
     }
 }

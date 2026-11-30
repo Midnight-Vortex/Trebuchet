@@ -1,7 +1,7 @@
 # Slingshot - SuL Launcher (sul-launcher)
 
 Einfacher Spieler-Client für das Conan-Exiles-Rollenspielprojekt **Schatten und Licht** (SuL), nur für die
-**Enhanced**-Edition. Plug & Play: installieren, **Spielen** drücken. Der Launcher holt die Modliste in
+**Enhanced**-Edition. Plug & Play: installieren, **Beitreten** drücken (**Starten** startet Spiel und TeamSpeak ohne Serververbindung). Der Launcher holt die Modliste in
 Serverreihenfolge, lädt fehlende oder veraltete Mods (eingebaut oder über steamcmd), schreibt die modlist.txt, startet das Spiel
 und verbindet direkt zum Server.
 
@@ -55,7 +55,7 @@ Der Installer installiert pro Benutzer (keine Adminrechte), der Zielordner ist w
           ini.rs, launch.rs         D  Engine.ini/Game.ini schonend, modlist.txt, Spielstart
           mismatch.rs               E  Mod-Mismatch im Spiel-Log (Port von ModMismatchLog.cs)
           teamspeak.rs              F  TeamSpeak 3: erkennen, Plugin, starten/verbinden, Installer
-          pipeline.rs               Ablauf "Spielen" / "Nur aktualisieren"
+          pipeline.rs               Ablauf "Beitreten" / "Starten" / "Nur aktualisieren"
           config.rs, datadir.rs, log.rs, procs.rs, http.rs, fsutil.rs
 
 Datenordner (neben der Exe, sonst %LOCALAPPDATA%\SuL-Launcher, in den Einstellungen änderbar):
@@ -82,7 +82,7 @@ Im Debug-Lauf liegt der Datenordner unter src-tauri\target\debug\data.
 - Der Saved-Ordner wird nicht umgehängt. INI-Dateien unter ConanSandbox\Saved\Config\Windows\ werden zeilengenau
   bearbeitet (Rest, Kodierung und Zeilenenden bleiben); vor der ersten Änderung entsteht einmalig *.ini.sul-backup.
 - Mod-Datei: erste *.pak, sonst bei *.ucas + *.utoc die erste Datei des Ordners.
-- Läuft das Spiel, sind Spielen und Aktualisieren gesperrt. Läuft Steam nicht, gibt es einen Hinweis und einen
+- Läuft das Spiel, sind Beitreten, Starten und Aktualisieren gesperrt. Läuft Steam nicht, gibt es einen Hinweis und einen
   Knopf "Steam starten" (steam://).
 - Mismatch: Beim Start des Launchers und nach Spielende werden die 10 neuesten ConanSandbox*.log gelesen. Ist der
   letzte Mismatch neuer als der letzte Abruf und weicht seine Liste ab, wird "Übernehmen und neu laden" angeboten.
@@ -134,7 +134,7 @@ Vorgaben in defaults.json: `ts3_server`, `ts3_plugin_url`, `ts3_installer_url`, 
   `ConfigLocation` (1 = `<Programm>\config`, sonst `%APPDATA%\TS3Client`; fehlt der Wert und gibt es nur
   `<Programm>\config\settings.db`, gilt die portable Ablage). Plugins: `<Einstellungsordner>\plugins`.
   settings.db von TeamSpeak wird nie verändert.
-- Plugin: beim Start des Launchers (nur Anzeige, HEAD) und im Ablauf "Spielen"/"Nur aktualisieren" vor dem
+- Plugin: beim Start des Launchers (nur Anzeige, HEAD) und im Ablauf "Beitreten"/"Starten"/"Nur aktualisieren" vor dem
   Spielstart. ETag/Last-Modified werden mit state.json (`teamspeak`) verglichen; neu geladen wird, wenn sie sich
   ändern, wenn noch nichts gemerkt ist oder die installierten Dateien nicht mehr zu Größe/SHA-256 passen (ohne
   ETag/Last-Modified entscheidet die Prüfsumme des Pakets). Paket höchstens 30 MB; `package.ini` muss Version und
@@ -168,7 +168,7 @@ Mögliche Quellen:
 
 - **Trebuchet-Mod-API** (empfohlen): `https://<host>/modapi/?server=<id>` (Ordner `ModAPI` im Trebuchet-Repo,
   Branch ModAPI). Liefert das Sync-Format unten plus Serverstatus und Mod-Stände; Slingshot fragt den Status beim
-  Start und danach jede Minute ab und zeigt über dem Spielen-Knopf:
+  Start und danach jede Minute ab und zeigt über dem Beitreten-Knopf:
   - Status mit Spielerzahl und geplantem Neustart/Update/Abschaltung (`Status`: State, Players, MaxPlayers,
     StartedUtc, Pending, PendingAtUtc, PausedUntilUtc, Countdown). Bei `Stale: true` oder unbekanntem State:
     "Serverstatus unbekannt".

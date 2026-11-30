@@ -109,7 +109,7 @@ function renderNotices() {
   $("notices").innerHTML = "";
   if (!ov) return;
   if (ov.notice) notice(ov.notice, "");
-  if (ov.game_running) notice("Conan Exiles läuft. Spielen und Aktualisieren sind gesperrt, bis das Spiel beendet ist.", "");
+  if (ov.game_running) notice("Conan Exiles läuft. Beitreten, Starten und Aktualisieren sind gesperrt, bis das Spiel beendet ist.", "");
   else if (!ov.steam_running) notice("Steam läuft nicht. Steam muss zum Spielen laufen.", "warn", [{ label: "Steam starten", run: () => invoke("start_steam").catch(showError) }]);
   if (ov.setup_hint) notice(ov.setup_hint, "warn", [{ label: "Einstellungen", run: openSettings }]);
   if (ov.from_mismatch) notice("Die Modliste stammt aus dem letzten Mod-Mismatch des Servers.", "");
@@ -139,7 +139,7 @@ function renderTsNotices() {
       { label: "Plugin installieren", run: () => startTask("ts_plugin", {}, "TeamSpeak-Plugin wird geprüft …") },
     ]);
   } else if (t.update === true) {
-    notice("Für das TeamSpeak-Plugin gibt es ein Update. Es wird beim nächsten Spielen installiert.", "", [
+    notice("Für das TeamSpeak-Plugin gibt es ein Update. Es wird beim nächsten Spielstart installiert.", "", [
       { label: "Jetzt aktualisieren", run: () => startTask("ts_plugin", {}, "TeamSpeak-Plugin wird geprüft …") },
     ]);
   }
@@ -221,6 +221,7 @@ function renderMain() {
   if (!ov) return;
   const blocked = busy || ov.game_running;
   $("btn-play").disabled = blocked || !!ov.game_error || (!ov.source_set && ov.mods.length === 0);
+  $("btn-launch").disabled = $("btn-play").disabled;
   $("btn-update").disabled = blocked || (!ov.source_set && ov.mods.length === 0);
   $("btn-cancel").classList.toggle("hidden", !busy);
   $("btn-settings").disabled = busy;
@@ -307,8 +308,8 @@ async function startTask(cmd, args, text) {
   }
 }
 
-function start(play) {
-  return startTask("start", { play }, play ? "Spielen wird vorbereitet …" : "Aktualisierung läuft …");
+function start(mode) {
+  return startTask("start", { mode }, mode === "update" ? "Aktualisierung läuft …" : "Spielstart wird vorbereitet …");
 }
 
 async function applyMismatch() {
@@ -316,7 +317,7 @@ async function applyMismatch() {
     await invoke("apply_mismatch");
     mismatchInfo = null;
     await refresh();
-    await start(false);
+    await start("update");
   } catch (e) {
     showError(e);
   }
@@ -455,8 +456,9 @@ listen("game-exited", async () => {
   await checkMismatch();
 });
 
-$("btn-play").onclick = () => start(true);
-$("btn-update").onclick = () => start(false);
+$("btn-play").onclick = () => start("join");
+$("btn-launch").onclick = () => start("launch");
+$("btn-update").onclick = () => start("update");
 $("btn-cancel").onclick = () => invoke("cancel");
 $("btn-settings").onclick = openSettings;
 $("btn-back").onclick = closeSettings;
