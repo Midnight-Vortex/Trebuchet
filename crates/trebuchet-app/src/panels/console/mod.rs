@@ -9,6 +9,22 @@ use crate::widgets::{self, Kind, Tone, button, icon_button, segmented};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, text::LayoutJob, vec2};
 use egui_phosphor::regular as icon;
 
+/// What the console keeps between frames.
+pub struct ConsoleView {
+    pub server: usize,
+    pub tab: usize,
+    pub input: String,
+    pub method: usize,
+    pub filters: [bool; 3],
+    pub autoscroll: bool,
+}
+
+impl Default for ConsoleView {
+    fn default() -> Self {
+        Self { server: 0, tab: 0, input: String::new(), method: 1, filters: [true, true, true], autoscroll: true }
+    }
+}
+
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());

@@ -160,15 +160,6 @@ impl PanelId {
     }
 }
 
-pub struct ConsoleView {
-    pub server: usize,
-    pub tab: usize,
-    pub input: String,
-    pub method: usize,
-    pub filters: [bool; 3],
-    pub autoscroll: bool,
-}
-
 /// Text being edited in the settings (written to the store when it is valid).
 #[derive(Default)]
 pub struct SettingsView {
@@ -227,7 +218,7 @@ pub struct AppState {
     pushed_keep_awake: Option<bool>,
     /// What the dashboard keeps between frames (load history, selections, profile details).
     pub dash: crate::panels::dashboard::DashView,
-    pub console: ConsoleView,
+    pub console: crate::panels::console::ConsoleView,
     pub settings: SettingsView,
     pub client: ClientView,
     /// Sample data: the game counts as set up (see [`AppState::client_ready`]).
@@ -701,14 +692,7 @@ impl AppState {
                 rt.clone(),
                 if options.demo { None } else { crate::thumbs::Thumbs::default_dir() },
             ),
-            console: ConsoleView {
-                server: 0,
-                tab: 0,
-                input: String::new(),
-                method: 1,
-                filters: [true, true, true],
-                autoscroll: true,
-            },
+            console: Default::default(),
             settings,
             client: ClientView { save: 0, modlist: 0, battleye: false, running: options.demo_client_running },
             client_ready: true,

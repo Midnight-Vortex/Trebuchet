@@ -1,7 +1,7 @@
 //! The panels of the window. They work on the files of this PC (sample data with `--demo`); Dashboard and Consoles
 //! show sample data until the launcher is connected.
 
-mod console;
+pub mod console;
 pub mod dashboard;
 pub mod discord_bot;
 pub mod game_saves;
