@@ -22,7 +22,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |---|---|---|---|
 | Editionen (App-IDs, Ordner, Dateinamen, Binaries, INI-Ordner, `-xls=ext`) | 🟡 | `trebuchet-core::edition`, `constants` | Fehlt: Namen der UI-Einstellungsdateien, Prüfung der Client-Installation |
 | Trebuchet-Kommandozeile (`--catapult`, `--experiment`, `--restart`, `--send-ctrl-c`, Mutex, Editionsauswahl, Neustart, Autostart, Fenstertitel) | 🟡 | `main.rs`, `edition_picker.rs`, `trebuchet-os` | Editionsschalter, `--send-ctrl-c` als Erstes, Mutex `TotTrebuchet` mit Fokus auf das laufende Fenster, `--restart`, Editionsauswahl ohne Schalter (startet sich mit dem Schalter neu), `--experiment`, Neustart (auch als Administrator), Autostart in den Einstellungen, Fenstertitel. Fehlt: `--catapult` ausführen (Launcher) |
-| Boulder (`lamb client/server`, `kill`, `bot`, Exit-Codes, Logging, Startprüfungen) | 🟡 | `crates/boulder` (`main.rs`, `lamb.rs`) | Editionsschalter inkl. Konfliktregel, `--experiment`, `lamb client` (`-m -s -b -a`) und `lamb server` (`-m -s -i`, laufende Server erkennen, Update vor dem Start), `kill server [i]`/`kill client`, Boulder-Log mit Konsole, Strg+C-Helfer, Prüfung des Profilordners. Zusätzlich: `mods update/status`, `server install`. Exit-Code 1 bei Fehlern (C#: HResult der Ausnahme). Fehlt: `bot` |
+| Boulder (`lamb client/server`, `kill`, `bot`, Exit-Codes, Logging, Startprüfungen) | ✅ | `crates/boulder` (`main.rs`, `lamb.rs`, `bot.rs`) | Editionsschalter inkl. Konfliktregel, `--experiment`, `lamb client` (`-m -s -b -a`) und `lamb server` (`-m -s -i`, laufende Server erkennen, Update vor dem Start), `kill server [i]`/`kill client`, `bot`, Boulder-Log mit Konsole, Strg+C-Helfer, Prüfung des Profilordners. Zusätzlich: `mods update/status`, `server install`. Exit-Code 1 bei Fehlern (C#: HResult der Ausnahme). |
 
 ## 2. Steam
 
@@ -112,7 +112,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | 🟡 | `trebuchet-discord` (`secrets`, `token`), `trebuchet-os` (DPAPI, Mutex) | Logik hinter `SecretStore`/`BotTokenLocks`, Token-Fingerabdruck und Schwärzung; `TREBUCHET_DISCORD_TOKEN`. Adapter `DpapiSecretStore` und `OsTokenLocks` auf `trebuchet-os` |
 | Einstellungen (`discord-bot.<edition>.json`, strenges Laden) | ✅ | `trebuchet-discord` (`config`) | Strenges Laden, atomares Speichern, LimitsVersion-Upgrade, IDs als Zahl oder Text. Abweichung: Nicht-ASCII wird beim Schreiben nicht wie .NET maskiert (Lesen kompatibel) |
 | Bot-Panel | 🟡 | `panels/discord_bot/` | Alle Abschnitte, Editor mit Prüfung, Geheimnisse nur schreibbar, Host mit Autostart (3 Versuche bei belegtem Token) und Abmelden beim Beenden, Einrichtungshilfe, Sicherheitsprüfung auch ohne laufenden Bot, Audit-Einträge live; an den Launcher angebunden; 36 Tests. Fehlt: Live-Test gegen Discord |
-| `boulder bot` (headless, Backoff, Exit-Codes) | 🟡 | `trebuchet-discord` (`host`) | Host-Schleife mit Exit-Codes und Tests. Fehlt: Befehl in Boulder, Anbindung an den Launcher |
+| `boulder bot` (headless, Backoff, Exit-Codes) | 🟡 | `trebuchet-discord` (`host`), `boulder` (`bot.rs`) | Host-Schleife mit Exit-Codes und Tests; Befehl in Boulder mit Launcher-Tick, Anhängen laufender Server, Installationssperre `TotTrebuchet`, DPAPI/Umgebungsvariable, Strg+C. Fehlt: Live-Test gegen Discord |
 
 ## 9. Selbst-Update, Abstürze, Logging, Sprachen, Einstellungen, Windows
 

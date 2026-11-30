@@ -35,32 +35,43 @@ impl Session {
 
     /// Starts the launcher on `config` (kept in memory: Boulder does not change the settings file).
     fn launcher(&mut self, edition: GameEdition, experiment: bool, config: Config) -> Result<LauncherHandle, String> {
-        let data_dir = self.paths.data_root();
-        let backend = trebuchet_data::json::load_file::<trebuchet_steam::BackendSettings>(
-            &app_config_dir().join("downloads.json"),
-        )
-        .unwrap_or_default();
-        let settings = trebuchet_steam::SteamSettings {
-            backend: trebuchet_steam::BackendSettings {
-                max_downloads: config.max_downloads.clamp(1, 16) as usize,
-                ..backend
-            },
-            verify_all: config.verify_all,
-        };
-        let steam = trebuchet_steam::Steam::with_steamroom(
-            &data_dir,
-            edition,
-            settings,
-            Arc::new(trebuchet_launcher::system::OsInstanceFs),
-        )?;
-        let mut options = LauncherOptions::new(edition);
-        options.experiment = experiment;
-        let deps = LauncherDeps::system(SettingsStore::new(config), options, Arc::new(steam));
-        let thread = spawn_launcher(deps, false).map_err(|e| e.to_string())?;
+        let (thread, _) = start_launcher(edition, &self.paths, SettingsStore::new(config), experiment)?;
         let handle = thread.handle.clone();
         self.thread = Some(thread);
         Ok(handle)
     }
+}
+
+/// The Steam service of the data folder (download settings as the window has them) and a launcher without its own
+/// tick on `settings`.
+pub fn start_launcher(
+    edition: GameEdition,
+    paths: &AppPaths,
+    settings: SettingsStore,
+    experiment: bool,
+) -> Result<(LauncherThread, SettingsStore), String> {
+    let config = settings.get();
+    let backend =
+        trebuchet_data::json::load_file::<trebuchet_steam::BackendSettings>(&app_config_dir().join("downloads.json"))
+            .unwrap_or_default();
+    let steam_settings = trebuchet_steam::SteamSettings {
+        backend: trebuchet_steam::BackendSettings {
+            max_downloads: config.max_downloads.clamp(1, 16) as usize,
+            ..backend
+        },
+        verify_all: config.verify_all,
+    };
+    let steam = trebuchet_steam::Steam::with_steamroom(
+        paths.data_root(),
+        edition,
+        steam_settings,
+        Arc::new(trebuchet_launcher::system::OsInstanceFs),
+    )?;
+    let mut options = LauncherOptions::new(edition);
+    options.experiment = experiment;
+    let deps = LauncherDeps::system(settings.clone(), options, Arc::new(steam));
+    let thread = spawn_launcher(deps, false).map_err(|e| e.to_string())?;
+    Ok((thread, settings))
 }
 
 impl Drop for Session {

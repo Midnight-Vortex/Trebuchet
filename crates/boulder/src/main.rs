@@ -4,6 +4,7 @@
 //! boulder [--live | --enhanced [--ptc]] [--experiment] lamb client [-m <mod list>] [-s <save>] [-b] [-a <connection>]
 //! boulder lamb server [-m <mod list>] [-s <save>] [-i <instance>]
 //! boulder kill server [<instance>] | kill client
+//! boulder bot      (the Discord bot without the window; Ctrl+C ends it)
 //! boulder mods update 880454836 1159180273 [--backend depotdownloader] [--no-fallback]
 //! boulder mods status 880454836
 //! boulder server install --dir D:\Server [--app 443030] [--branch public] [--validate]
@@ -12,6 +13,7 @@
 //! It logs to `logs\boulder<date>.log` (7 days) and the console, answers the Ctrl+C helper call (`--send-ctrl-c`)
 //! like Trebuchet, and refuses to work when the folder of the saves is not there.
 
+mod bot;
 mod lamb;
 
 use anyhow::{Context, Result, bail};
@@ -56,6 +58,8 @@ enum Command {
     /// Kill the game or a server instance.
     #[command(subcommand)]
     Kill(KillCommand),
+    /// Run the Discord bot without the window (with the launcher and its tick); Ctrl+C ends it.
+    Bot,
     /// Workshop mods.
     #[command(subcommand)]
     Mods(ModsCommand),
@@ -205,6 +209,7 @@ async fn run(cli: Cli) -> Result<i32> {
         }
         Command::Kill(KillCommand::Server { instance }) => return Ok(lamb::kill_server(edition, instance).await),
         Command::Kill(KillCommand::Client) => return Ok(lamb::kill_client(edition).await),
+        Command::Bot => return Ok(bot::run(edition, cli.experiment).await),
         _ => {}
     }
     let data_dir = match &cli.data_dir {
@@ -272,7 +277,7 @@ async fn run(cli: Cli) -> Result<i32> {
             let (kind, install) = downloader.download_app(&request, &context(cancel, &settings)).await?;
             println!("app {} installed with {kind}: {:?}", request.app_id, install.depots);
         }
-        Command::Lamb(_) | Command::Kill(_) => {}
+        Command::Lamb(_) | Command::Kill(_) | Command::Bot => {}
     }
     Ok(0)
 }

@@ -364,6 +364,7 @@ name = "boulder"
 version = "0.10.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "tokio",
  "tokio-util",
@@ -371,6 +372,7 @@ dependencies = [
  "tracing-subscriber",
  "trebuchet-core",
  "trebuchet-data",
+ "trebuchet-discord",
  "trebuchet-i18n",
  "trebuchet-launcher",
  "trebuchet-os",
