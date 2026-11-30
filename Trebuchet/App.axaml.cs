@@ -29,6 +29,7 @@ using Trebuchet.ViewModels.Panels;
 using Trebuchet.Windows;
 using TrebuchetLib;
 using TrebuchetLib.DiscordBot;
+using TrebuchetLib.ModApi;
 using TrebuchetLib.Processes;
 using TrebuchetLib.Services;
 using TrebuchetLib.Services.Importer;
@@ -51,6 +52,7 @@ public partial class App : Application, IApplication
     private InternalLogSink? _internalLogSink;
     private ServiceProvider? _serviceProvider;
     private DiscordBotHost? _discordBot;
+    private ModApiPublisher? _modApi;
     private readonly List<Exception> _uiConfigErrors = [];
     // Crash restart: 0 = none, 1 = being prepared, 2 = the new instance was started.
     private int _crashRestartState;
@@ -148,6 +150,17 @@ public partial class App : Application, IApplication
         mainWindow.DataContext = _serviceProvider.GetRequiredService<TrebuchetApp>();
         mainWindow.Show();
         currentWindow?.Close();
+
+        // Once the folders are set up and the launcher is in use. Pushes nothing while it is switched off; its errors never stop Trebuchet.
+        try
+        {
+            _modApi = _serviceProvider.GetRequiredService<ModApiPublisher>();
+            _modApi.Start();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, @"The Mod API could not be started");
+        }
     }
          
     private void LoadEditionUiConfig(GameEdition edition)
@@ -247,6 +260,7 @@ public partial class App : Application, IApplication
             desktop.Exit += (_, _) =>
             {
                 ShutdownDiscordBot();
+                ShutdownModApi();
                 _logger?.LogInformation(@"Trebuchet closes");
             };
 
@@ -411,6 +425,7 @@ public partial class App : Application, IApplication
         services.AddSingleton<IPanel, ConsolePanel>();
        
         ConfigureDiscordBot(services, edition);
+        ConfigureModApi(services, edition);
 
         services.AddSingleton<IPanel, DashboardPanel>();
         // Right below the dashboard in the menu.
@@ -440,6 +455,50 @@ public partial class App : Application, IApplication
         services.AddSingleton<IBotActions, LauncherBotActions>();
         services.AddSingleton<IDiscordBotService, DiscordBotService>();
         services.AddSingleton<DiscordBotHost>();
+    }
+
+    /// <summary>
+    /// The Mod API push. Uses the launcher bridge of the bot (<see cref="IBotActions"/>), which works whether the bot runs or not.
+    /// Unreadable settings never stop Trebuchet: the push then stays off.
+    /// </summary>
+    [Localizable(false)]
+    private static void ConfigureModApi(IServiceCollection services, GameEdition edition)
+    {
+        services.AddSingleton(sp =>
+        {
+            string path;
+            try
+            {
+                path = ModApiConfig.GetPath(edition);
+            }
+            catch (Exception ex)
+            {
+                sp.GetRequiredService<ILogger<ModApiPublisher>>().LogError(ex, "The folder of the Mod API settings is not available");
+                return ModApiConfig.CreateConfig(Path.Combine(Path.GetTempPath(), $"modapi.{edition.ToString().ToLowerInvariant()}.unreadable.json"));
+            }
+            try
+            {
+                return ModApiConfig.LoadConfig(path);
+            }
+            catch (Exception ex)
+            {
+                sp.GetRequiredService<ILogger<ModApiPublisher>>().LogError(ex, "The Mod API settings {Path} could not be read, the push stays off", path);
+                // Should anything save these defaults, they go next to the real file, never over it.
+                return ModApiConfig.CreateConfig(path + ".unreadable");
+            }
+        });
+        services.AddSingleton(sp =>
+        {
+            var config = sp.GetRequiredService<ModApiConfig>();
+            return new ModApiKeyStore(Path.ChangeExtension(config.FilePath, ".key"));
+        });
+        services.AddSingleton<IModApiSource, LauncherModApiSource>();
+        services.AddSingleton(sp => new ModApiPublisher(
+            sp.GetRequiredService<ModApiConfig>(),
+            sp.GetRequiredService<ModApiKeyStore>(),
+            sp.GetRequiredService<IBotActions>(),
+            sp.GetRequiredService<IModApiSource>(),
+            sp.GetRequiredService<ILogger<ModApiPublisher>>()));
     }
 
     private static string ResolveDebugLogDirectory()
@@ -480,6 +539,7 @@ public partial class App : Application, IApplication
     private void OnShutdownRequested(object? sender, ShutdownRequestedEventArgs e)
     {
         ShutdownDiscordBot();
+        ShutdownModApi();
         _internalLogSink?.Dispose();
         _logger?.LogInformation(@"Trebuchet off");
         _logger?.LogInformation(@"----------------------------------------");
@@ -500,6 +560,19 @@ public partial class App : Application, IApplication
         catch (Exception ex)
         {
             _logger?.LogError(ex, @"Stopping the Discord bot failed");
+        }
+    }
+
+    /// <summary>Stops the Mod API push (a request under way is cancelled). Safe to call twice.</summary>
+    private void ShutdownModApi()
+    {
+        try
+        {
+            _modApi?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, @"Stopping the Mod API failed");
         }
     }
 

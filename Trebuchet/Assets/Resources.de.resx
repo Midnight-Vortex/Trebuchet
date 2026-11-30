@@ -2836,4 +2836,118 @@ Nach: {1}
 {0}
 Ersetze die Verknüpfungen durch die echten Ordner, oder entferne sie und richte sie danach im neuen Verzeichnis wieder ein. Es wurde nichts geändert.</value>
     </data>
+    <data name="CatModApi" xml:space="preserve">
+        <value>Mod-API (Launcher der Spieler)</value>
+    </data>
+    <data name="SettingModApiEnabled" xml:space="preserve">
+        <value>An die Mod-API senden</value>
+    </data>
+    <data name="SettingModApiEnabledText" xml:space="preserve">
+        <value>Schickt die Modliste des gewählten Servers (in Serverreihenfolge), die Mod-Versionen und seinen Status an die Mod-API auf deinem Webserver (Ordner ModAPI von Trebuchet): beim Start, wenige Sekunden nach einer Änderung und jede Minute. Launcher der Spieler wie Slingshot holen die Modliste dort vor jedem Start. Funktioniert auch ohne Discord-Bot.</value>
+    </data>
+    <data name="SettingModApiUrl" xml:space="preserve">
+        <value>Push-Adresse</value>
+    </data>
+    <data name="SettingModApiUrlText" xml:space="preserve">
+        <value>Die Adresse von push.php, z. B. https://example.org/modapi/push.php. Nur https (http nur für localhost zum Ausprobieren). Weiterleitungen werden nicht befolgt.</value>
+    </data>
+    <data name="SettingModApiKey" xml:space="preserve">
+        <value>API-Schlüssel</value>
+    </data>
+    <data name="SettingModApiKeyText" xml:space="preserve">
+        <value>Der Schlüssel, den tools/genkey.php für diesen Server erzeugt hat (in config.php steht nur sein SHA-256). Er wird für deinen Windows-Benutzer verschlüsselt gespeichert und nie wieder angezeigt.</value>
+    </data>
+    <data name="SettingModApiKeySaved" xml:space="preserve">
+        <value>Schlüssel gespeichert</value>
+    </data>
+    <data name="SettingModApiKeyNeedsWindows" xml:space="preserve">
+        <value>Der Schlüssel kann nur unter Windows gespeichert werden.</value>
+    </data>
+    <data name="SettingModApiKeyInvalid" xml:space="preserve">
+        <value>Das ist kein Mod-API-Schlüssel (32 bis 512 Zeichen, keine Leerzeichen). Es wurde nichts gespeichert.</value>
+    </data>
+    <data name="SettingModApiKeySaveFailed" xml:space="preserve">
+        <value>Der Schlüssel konnte nicht gespeichert werden, Details stehen im Log von Trebuchet.</value>
+    </data>
+    <data name="SettingModApiKeyWatermark" xml:space="preserve">
+        <value>Schlüssel einfügen</value>
+    </data>
+    <data name="SettingModApiKeyRemoveTitle" xml:space="preserve">
+        <value>Schlüssel entfernen?</value>
+    </data>
+    <data name="SettingModApiKeyRemoveText" xml:space="preserve">
+        <value>Ohne Schlüssel wird nichts mehr gesendet. Falls er in falsche Hände geraten sein könnte, ersetze ihn auch in config.php auf dem Webserver.</value>
+    </data>
+    <data name="SettingModApiInstance" xml:space="preserve">
+        <value>Server-Instanz</value>
+    </data>
+    <data name="SettingModApiInstanceText" xml:space="preserve">
+        <value>Die Instanz, deren Modliste und Status gesendet werden (0 ist die erste).</value>
+    </data>
+    <data name="SettingModApiServerId" xml:space="preserve">
+        <value>Server-ID</value>
+    </data>
+    <data name="SettingModApiServerIdText" xml:space="preserve">
+        <value>Die ID dieses Servers in config.php der API: a-z, 0-9, _ und -, höchstens 32 Zeichen. Launcher der Spieler lesen https://&lt;host&gt;/modapi/?server=&lt;ID&gt;.</value>
+    </data>
+    <data name="SettingModApiAddress" xml:space="preserve">
+        <value>Öffentliche Adresse</value>
+    </data>
+    <data name="SettingModApiAddressText" xml:space="preserve">
+        <value>IP-Adresse oder Hostname, mit dem sich die Spieler verbinden. Leer: die externe IP dieses Rechners.</value>
+    </data>
+    <data name="SettingModApiSendPassword" xml:space="preserve">
+        <value>Serverpasswort mitsenden</value>
+    </data>
+    <data name="SettingModApiSendPasswordText" xml:space="preserve">
+        <value>Die API ist öffentlich: Wer ihre Adresse kennt, kann das Passwort lesen. Standardmäßig aus.</value>
+    </data>
+    <data name="SettingModApiSendNow" xml:space="preserve">
+        <value>Jetzt senden</value>
+    </data>
+    <data name="SettingModApiSendNowText" xml:space="preserve">
+        <value>Sendet sofort mit den Einstellungen oben und zeigt die Antwort der API, auch wenn das automatische Senden aus ist.</value>
+    </data>
+    <data name="ModApiResultSent" xml:space="preserve">
+        <value>Gesendet, die API hat mit {0} geantwortet.</value>
+    </data>
+    <data name="ModApiResultNotConfigured" xml:space="preserve">
+        <value>Keine Push-Adresse eingetragen.</value>
+    </data>
+    <data name="ModApiResultInvalidUrl" xml:space="preserve">
+        <value>Die Push-Adresse ist ungültig: nur https (http nur für localhost), ohne Benutzername oder Passwort.</value>
+    </data>
+    <data name="ModApiResultInvalidServerId" xml:space="preserve">
+        <value>Die Server-ID ist ungültig (a-z, 0-9, _ und -, höchstens 32 Zeichen).</value>
+    </data>
+    <data name="ModApiResultInvalidInstance" xml:space="preserve">
+        <value>Es gibt keine Server-Instanz mit dieser Nummer.</value>
+    </data>
+    <data name="ModApiResultNoKey" xml:space="preserve">
+        <value>Kein API-Schlüssel gespeichert.</value>
+    </data>
+    <data name="ModApiResultLauncherUnavailable" xml:space="preserve">
+        <value>Trebuchet konnte die Server-Instanz gerade nicht lesen, versuche es noch einmal.</value>
+    </data>
+    <data name="ModApiResultUnauthorized" xml:space="preserve">
+        <value>Abgelehnt ({0}): Der Schlüssel ist falsch oder gehört zu einer anderen Server-ID.</value>
+    </data>
+    <data name="ModApiResultRejected" xml:space="preserve">
+        <value>Abgelehnt (400): {0}</value>
+    </data>
+    <data name="ModApiResultTooLarge" xml:space="preserve">
+        <value>Abgelehnt (413): Die Daten sind größer als max_body der API.</value>
+    </data>
+    <data name="ModApiResultRedirected" xml:space="preserve">
+        <value>Die API hat mit einer Weiterleitung ({0}) geantwortet, die nicht befolgt wird. Trage die endgültige https-Adresse ein.</value>
+    </data>
+    <data name="ModApiResultServerError" xml:space="preserve">
+        <value>Die API hat mit Fehler {0} geantwortet.</value>
+    </data>
+    <data name="ModApiResultUnreachable" xml:space="preserve">
+        <value>Die API war nicht erreichbar ({0}).</value>
+    </data>
+    <data name="ModApiResultCancelled" xml:space="preserve">
+        <value>Abgebrochen.</value>
+    </data>
 </root>

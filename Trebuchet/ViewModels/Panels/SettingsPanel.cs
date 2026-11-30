@@ -16,6 +16,7 @@ using Trebuchet.ViewModels.InnerContainer;
 using Trebuchet.ViewModels.SettingFields;
 using TrebuchetLib;
 using TrebuchetLib.Services;
+using TrebuchetLib.ModApi;
 
 namespace Trebuchet.ViewModels.Panels;
 
@@ -31,8 +32,14 @@ public class SettingsPanel : ReactiveObject, IRefreshablePanel, IRefreshingPanel
         DialogueBox box,
         ILogger<SettingsPanel> logger,
         TaskBlocker blocker,
-        UIConfig uiConfig)
+        UIConfig uiConfig,
+        ModApiConfig modApiConfig,
+        ModApiKeyStore modApiKeys,
+        ModApiPublisher modApiPublisher)
     {
+        _modApiConfig = modApiConfig;
+        _modApiKeys = modApiKeys;
+        _modApiPublisher = modApiPublisher;
         _osPlatformSpecific = osPlatformSpecific;
         _setup = setup;
         _uiConfig = uiConfig;
@@ -68,6 +75,9 @@ public class SettingsPanel : ReactiveObject, IRefreshablePanel, IRefreshingPanel
     private readonly DialogueBox _box;
     private readonly ILogger<SettingsPanel> _logger;
     private readonly TaskBlocker _blocker;
+    private readonly ModApiConfig _modApiConfig;
+    private readonly ModApiKeyStore _modApiKeys;
+    private readonly ModApiPublisher _modApiPublisher;
     private LanguageModel _selectedLanguage;
     private bool _canBeOpened = true;
     private bool _foldedMenu;
@@ -329,7 +339,126 @@ public class SettingsPanel : ReactiveObject, IRefreshablePanel, IRefreshingPanel
             .SetSetter((v) => _setup.Config.MaxDownloads = v)
             .SetDefault(() => Config.MaxDownloadsDefault)
         );
+        BuildModApiFields();
     }
+
+    /// <summary>
+    /// The Mod API: Trebuchet pushes the mod list, the mod versions and the state of one server to a PHP API, players'
+    /// launchers read it there. Every change is saved at once and the publisher sends soon after.
+    /// </summary>
+    private void BuildModApiFields()
+    {
+        var saved = ReactiveCommand.Create(OnModApiChanged);
+        Fields.Add(new TitleField().SetTitle(Resources.CatModApi));
+        Fields.Add(new ToggleField()
+            .WhenFieldChanged(saved)
+            .SetTitle(Resources.SettingModApiEnabled)
+            .SetDescription(Resources.SettingModApiEnabledText)
+            .SetGetter(() => _modApiConfig.Enabled)
+            .SetSetter(v => _modApiConfig.Enabled = v)
+            .SetDefault(() => false)
+        );
+        Fields.Add(new TextField()
+            .WhenFieldChanged(saved)
+            .SetTitle(Resources.SettingModApiUrl)
+            .SetDescription(Resources.SettingModApiUrlText)
+            .SetGetter(() => _modApiConfig.PushUrl)
+            .SetSetter(v => _modApiConfig.PushUrl = v)
+            .SetDefault(() => string.Empty)
+        );
+        var key = new SecretField(new ModApiKeySecretStore(_modApiKeys))
+            .SetTitle(Resources.SettingModApiKey)
+            .SetDescription(Resources.SettingModApiKeyText)
+            .SetTexts(Resources.SettingModApiKeySaved, Resources.SettingModApiKeySaved, Resources.SettingModApiKeyNeedsWindows,
+                Resources.SettingModApiKeyInvalid, Resources.SettingModApiKeySaveFailed, Resources.SettingModApiKeyWatermark);
+        key.ConfirmRemove = async () =>
+        {
+            var confirm = new OnBoardingConfirmation(Resources.SettingModApiKeyRemoveTitle, Resources.SettingModApiKeyRemoveText);
+            await _box.OpenAsync(confirm);
+            return confirm.Result;
+        };
+        key.Saved += (_, _) =>
+        {
+            _logger.LogInformation(@"Mod API key saved");
+            _modApiPublisher.SettingsChanged();
+        };
+        key.Removed += (_, _) => _logger.LogInformation(@"Mod API key removed");
+        key.SaveFailed += (_, e) => _logger.LogError(e.Error, @"The Mod API key could not be saved");
+        Fields.Add(key);
+        Fields.Add(new IntField(0, 99)
+            .WhenFieldChanged(saved)
+            .SetTitle(Resources.SettingModApiInstance)
+            .SetDescription(Resources.SettingModApiInstanceText)
+            .SetGetter(() => _modApiConfig.Instance)
+            .SetSetter(v => _modApiConfig.Instance = v)
+            .SetDefault(() => 0)
+        );
+        Fields.Add(new TextField()
+            .WhenFieldChanged(saved)
+            .SetTitle(Resources.SettingModApiServerId)
+            .SetDescription(Resources.SettingModApiServerIdText)
+            .SetGetter(() => _modApiConfig.ServerId)
+            .SetSetter(v => _modApiConfig.ServerId = v)
+            .SetDefault(() => ModApiConfig.DefaultServerId)
+        );
+        Fields.Add(new TextField()
+            .WhenFieldChanged(saved)
+            .SetTitle(Resources.SettingModApiAddress)
+            .SetDescription(Resources.SettingModApiAddressText)
+            .SetGetter(() => _modApiConfig.PublicAddress)
+            .SetSetter(v => _modApiConfig.PublicAddress = v)
+            .SetDefault(() => string.Empty)
+        );
+        Fields.Add(new ToggleField()
+            .WhenFieldChanged(saved)
+            .SetTitle(Resources.SettingModApiSendPassword)
+            .SetDescription(Resources.SettingModApiSendPasswordText)
+            .SetGetter(() => _modApiConfig.SendPassword)
+            .SetSetter(v => _modApiConfig.SendPassword = v)
+            .SetDefault(() => false)
+        );
+        Fields.Add(new ActionButtonField(Resources.SettingModApiSendNow, @"mdi-cloud-upload", OnModApiSendNow)
+            .SetTitle(Resources.SettingModApiSendNow)
+            .SetDescription(Resources.SettingModApiSendNowText)
+        );
+    }
+
+    private void OnModApiChanged()
+    {
+        try
+        {
+            _modApiConfig.SaveFile();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, @"The Mod API settings could not be saved");
+        }
+        _modApiPublisher.SettingsChanged();
+    }
+
+    private async Task<string> OnModApiSendNow()
+    {
+        var result = await _modApiPublisher.SendNowAsync(System.Threading.CancellationToken.None);
+        return ModApiResultText(result);
+    }
+
+    public static string ModApiResultText(ModApiPushResult result) => result.Outcome switch
+    {
+        ModApiPushOutcome.Sent => string.Format(Resources.ModApiResultSent, result.StatusCode),
+        ModApiPushOutcome.NotConfigured => Resources.ModApiResultNotConfigured,
+        ModApiPushOutcome.InvalidUrl => Resources.ModApiResultInvalidUrl,
+        ModApiPushOutcome.InvalidServerId => Resources.ModApiResultInvalidServerId,
+        ModApiPushOutcome.InvalidInstance => Resources.ModApiResultInvalidInstance,
+        ModApiPushOutcome.NoKey => Resources.ModApiResultNoKey,
+        ModApiPushOutcome.LauncherUnavailable => Resources.ModApiResultLauncherUnavailable,
+        ModApiPushOutcome.Unauthorized => string.Format(Resources.ModApiResultUnauthorized, result.StatusCode),
+        ModApiPushOutcome.Rejected => string.Format(Resources.ModApiResultRejected, result.Detail),
+        ModApiPushOutcome.TooLarge => Resources.ModApiResultTooLarge,
+        ModApiPushOutcome.Redirected => string.Format(Resources.ModApiResultRedirected, result.StatusCode),
+        ModApiPushOutcome.ServerError => string.Format(Resources.ModApiResultServerError, result.StatusCode),
+        ModApiPushOutcome.Unreachable => string.Format(Resources.ModApiResultUnreachable, result.Detail),
+        _ => Resources.ModApiResultCancelled
+    };
 
     private async Task OnRequestRefresh()
     {

@@ -169,4 +169,5 @@ checks += await DirectoryCopyChecks.Run();
 checks += await ProfileDirectoryMoveChecks.Run();
 checks += await ServerStopChecks.Run();
 checks += await ServerStabilityChecks.Run();
+checks += await ModApiChecks.Run();
 Console.WriteLine($"Passed {checks} console hotkey and background copy checks.");

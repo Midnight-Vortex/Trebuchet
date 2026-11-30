@@ -2,6 +2,15 @@
 
 After installing, launch Trebuchet from the Start menu or desktop shortcut. The installer deliberately does not launch it: on affected Windows versions, a process started by Setup can inherit RedirectionGuard and fail to traverse Trebuchet's Saved/profile junctions. Conan then reports that it cannot ensure `Saved/ExtractedMods` exists, even when the directory is present. If this happens after an older setup, fully close Trebuchet and relaunch it from the Start menu; reinstalling mods is not required for this directory-access error.
 
+## Next: Mod API for players' launchers
+
+- **New section "Mod API (players' launchers)" at the end of the settings.** Trebuchet sends the mod list of one server instance (exactly the one its start uses, in server order), the mod versions and the state of the server to a small PHP API on your web server. Players' launchers (such as Slingshot) read the mod list there before every start, so they always have what the server runs. The API is in the folder `ModAPI` of the repository, its setup is in `ModAPI/README.md`.
+  - It sends at start, a few seconds after the state of the server changed, after every check of the mod versions and once a minute. It works whether the Discord bot runs or not. It is off by default.
+  - Only Steam Workshop IDs go out. Local pak files are counted, their paths never leave the computer. The server password goes along only if you switch that on (the API is public).
+  - The key of the API is stored encrypted for your Windows user, like the bot token, and never shown again. The push address must be https (http only for localhost, to try it out); redirects are not followed, the key and the query of the address never reach the log.
+  - "Send now" sends right away and shows the answer of the API (sent, wrong key, refused with the reason, unreachable). When the API fails, Trebuchet waits 1 to 10 minutes before the next try and logs the failure once.
+  - The API answers `GET index.php?server=<ID>` with the sync format of Trebuchet (`Modlist`, `ClientConnections`) plus `Mods`, `Status`, `UpdatedUtc`, `ModlistChangedUtc` and `Stale` (no push for 3 minutes: the state shows as `Unknown`, the mod list stays).
+
 ## 0.9.39 a directory of your choice for saves and profiles
 
 - **New setting "Directory for saves and profiles" (Settings, next to the directory for downloaded data).** Your game saves, server saves, mod lists, sync lists and backups lie in your Documents folder by default (`Documents\totchinuko\trebuchet\<edition>`). Now you can move them, for example to another drive or out of a folder that OneDrive syncs. "Change" asks for the directory, shows what will be moved and how big it is, copies it, compares the copy with the original, restarts Trebuchet and then removes the old files. "Reset" moves everything back to Documents the same way. The setting is per edition (Legacy, Enhanced, Enhanced PTC).

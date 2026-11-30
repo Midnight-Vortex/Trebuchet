@@ -8112,5 +8112,347 @@ namespace Trebuchet.Assets {
             }
         }
         
+        /// <summary>
+        ///   Looks up a localized string similar to Mod API (players' launchers).
+        /// </summary>
+        public static string CatModApi {
+            get {
+                return ResourceManager.GetString("CatModApi", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Send to the Mod API.
+        /// </summary>
+        public static string SettingModApiEnabled {
+            get {
+                return ResourceManager.GetString("SettingModApiEnabled", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Sends the mod list of the chosen server (in server order), the mod versions and its state to the Mod API on your web server (folder ModAPI of Trebuchet): at start, a few seconds after a change and every minute. Players' launchers such as Slingshot read the mod list there before every start. Works without the Discord bot..
+        /// </summary>
+        public static string SettingModApiEnabledText {
+            get {
+                return ResourceManager.GetString("SettingModApiEnabledText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Push address.
+        /// </summary>
+        public static string SettingModApiUrl {
+            get {
+                return ResourceManager.GetString("SettingModApiUrl", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The address of push.php, e.g. https://example.org/modapi/push.php. Only https (http only for localhost, to try it out). Redirects are not followed..
+        /// </summary>
+        public static string SettingModApiUrlText {
+            get {
+                return ResourceManager.GetString("SettingModApiUrlText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to API key.
+        /// </summary>
+        public static string SettingModApiKey {
+            get {
+                return ResourceManager.GetString("SettingModApiKey", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The key tools/genkey.php created for this server (only its SHA-256 goes into config.php). It is stored encrypted for your Windows user and never shown again..
+        /// </summary>
+        public static string SettingModApiKeyText {
+            get {
+                return ResourceManager.GetString("SettingModApiKeyText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Key saved.
+        /// </summary>
+        public static string SettingModApiKeySaved {
+            get {
+                return ResourceManager.GetString("SettingModApiKeySaved", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The key can only be stored on Windows..
+        /// </summary>
+        public static string SettingModApiKeyNeedsWindows {
+            get {
+                return ResourceManager.GetString("SettingModApiKeyNeedsWindows", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to This is not a Mod API key (32 to 512 characters, no spaces). Nothing was saved..
+        /// </summary>
+        public static string SettingModApiKeyInvalid {
+            get {
+                return ResourceManager.GetString("SettingModApiKeyInvalid", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The key could not be saved, details are in the log of Trebuchet..
+        /// </summary>
+        public static string SettingModApiKeySaveFailed {
+            get {
+                return ResourceManager.GetString("SettingModApiKeySaveFailed", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Paste the key.
+        /// </summary>
+        public static string SettingModApiKeyWatermark {
+            get {
+                return ResourceManager.GetString("SettingModApiKeyWatermark", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Remove the key?.
+        /// </summary>
+        public static string SettingModApiKeyRemoveTitle {
+            get {
+                return ResourceManager.GetString("SettingModApiKeyRemoveTitle", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Without the key nothing is sent any more. If it may have fallen into the wrong hands, also replace it in config.php on the web server..
+        /// </summary>
+        public static string SettingModApiKeyRemoveText {
+            get {
+                return ResourceManager.GetString("SettingModApiKeyRemoveText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Server instance.
+        /// </summary>
+        public static string SettingModApiInstance {
+            get {
+                return ResourceManager.GetString("SettingModApiInstance", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The instance whose mod list and state are sent (0 is the first one)..
+        /// </summary>
+        public static string SettingModApiInstanceText {
+            get {
+                return ResourceManager.GetString("SettingModApiInstanceText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Server ID.
+        /// </summary>
+        public static string SettingModApiServerId {
+            get {
+                return ResourceManager.GetString("SettingModApiServerId", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The ID of this server in config.php of the API: a-z, 0-9, _ and -, at most 32 characters. Players' launchers read https://&lt;host&gt;/modapi/?server=&lt;ID&gt;..
+        /// </summary>
+        public static string SettingModApiServerIdText {
+            get {
+                return ResourceManager.GetString("SettingModApiServerIdText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Public address.
+        /// </summary>
+        public static string SettingModApiAddress {
+            get {
+                return ResourceManager.GetString("SettingModApiAddress", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The IP address or host name players connect to. Empty: the external IP of this computer..
+        /// </summary>
+        public static string SettingModApiAddressText {
+            get {
+                return ResourceManager.GetString("SettingModApiAddressText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Send the server password.
+        /// </summary>
+        public static string SettingModApiSendPassword {
+            get {
+                return ResourceManager.GetString("SettingModApiSendPassword", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The API is public: anybody who knows its address can read the password. Off by default..
+        /// </summary>
+        public static string SettingModApiSendPasswordText {
+            get {
+                return ResourceManager.GetString("SettingModApiSendPasswordText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Send now.
+        /// </summary>
+        public static string SettingModApiSendNow {
+            get {
+                return ResourceManager.GetString("SettingModApiSendNow", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Sends right away with the settings above and shows the answer of the API, also while automatic sending is off..
+        /// </summary>
+        public static string SettingModApiSendNowText {
+            get {
+                return ResourceManager.GetString("SettingModApiSendNowText", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Sent, the API answered {0}..
+        /// </summary>
+        public static string ModApiResultSent {
+            get {
+                return ResourceManager.GetString("ModApiResultSent", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to No push address set..
+        /// </summary>
+        public static string ModApiResultNotConfigured {
+            get {
+                return ResourceManager.GetString("ModApiResultNotConfigured", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The push address is not valid: https only (http only for localhost), no user name or password in it..
+        /// </summary>
+        public static string ModApiResultInvalidUrl {
+            get {
+                return ResourceManager.GetString("ModApiResultInvalidUrl", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The server ID is not valid (a-z, 0-9, _ and -, at most 32 characters)..
+        /// </summary>
+        public static string ModApiResultInvalidServerId {
+            get {
+                return ResourceManager.GetString("ModApiResultInvalidServerId", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to There is no server instance with this number..
+        /// </summary>
+        public static string ModApiResultInvalidInstance {
+            get {
+                return ResourceManager.GetString("ModApiResultInvalidInstance", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to No API key saved..
+        /// </summary>
+        public static string ModApiResultNoKey {
+            get {
+                return ResourceManager.GetString("ModApiResultNoKey", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Trebuchet could not read the server instance right now, try again..
+        /// </summary>
+        public static string ModApiResultLauncherUnavailable {
+            get {
+                return ResourceManager.GetString("ModApiResultLauncherUnavailable", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Refused ({0}): the key is wrong or belongs to another server ID..
+        /// </summary>
+        public static string ModApiResultUnauthorized {
+            get {
+                return ResourceManager.GetString("ModApiResultUnauthorized", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Refused (400): {0}.
+        /// </summary>
+        public static string ModApiResultRejected {
+            get {
+                return ResourceManager.GetString("ModApiResultRejected", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Refused (413): the data is larger than max_body of the API..
+        /// </summary>
+        public static string ModApiResultTooLarge {
+            get {
+                return ResourceManager.GetString("ModApiResultTooLarge", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The API answered with a redirect ({0}), which is not followed. Enter the final https address..
+        /// </summary>
+        public static string ModApiResultRedirected {
+            get {
+                return ResourceManager.GetString("ModApiResultRedirected", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The API answered with error {0}..
+        /// </summary>
+        public static string ModApiResultServerError {
+            get {
+                return ResourceManager.GetString("ModApiResultServerError", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The API could not be reached ({0})..
+        /// </summary>
+        public static string ModApiResultUnreachable {
+            get {
+                return ResourceManager.GetString("ModApiResultUnreachable", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Cancelled..
+        /// </summary>
+        public static string ModApiResultCancelled {
+            get {
+                return ResourceManager.GetString("ModApiResultCancelled", resourceCulture);
+            }
+        }
+        
     }
 }

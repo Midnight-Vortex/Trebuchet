@@ -375,3 +375,9 @@ _build-out/
 
 # Local git worktrees of Claude Code agents
 .claude/worktrees/
+
+# Mod API: the real settings (key hashes) and the stored states stay on the web server
+ModAPI/config.php
+ModAPI/data/*.json
+ModAPI/data/*.tmp
+ModAPI/data/*.lock
