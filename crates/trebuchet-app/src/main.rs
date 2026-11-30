@@ -23,6 +23,7 @@ mod frame;
 mod i18n;
 mod logo;
 mod mod_list;
+mod modapi;
 mod operations;
 mod panels;
 mod profile_menu;

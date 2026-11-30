@@ -16,6 +16,7 @@ trebuchet-launcher.workspace = true
 trebuchet-os.workspace = true
 trebuchet-support.workspace = true
 trebuchet-discord.workspace = true
+trebuchet-modapi.workspace = true
 async-trait.workspace = true
 anyhow.workspace = true
 clap.workspace = true

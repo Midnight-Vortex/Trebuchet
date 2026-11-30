@@ -1097,3 +1097,38 @@ Build settings in every project: `TreatWarningsAsErrors`, `Deterministic`. Trebu
 | `depot.config`, `account.config` | DepotDownloader protobuf (protobuf-net); needed to keep the installed-mod manifest state |
 | Token, webhook, `.mod-versions`, `.identity` | DPAPI blobs or the bot's own stores |
 | INI files | Yuu.Ini, section regex `\s*[^\[\]]*\s*` |
+
+---
+
+## 13. Mod API (branch `ModAPI`, commit `7103750`; not in `master`)
+
+Source: `TrebuchetLib/ModApi/*`, `Trebuchet/App.axaml.cs` (`ConfigureModApi`), `SettingsPanel.BuildModApiFields`,
+`Tests/ConsoleHotkeyChecks/ModApiChecks.cs`; the PHP side is `ModAPI/` of that branch.
+
+- **Settings** `modapi.<edition>.json` next to `settings.<edition>.json` (`legacy`, `enhanced`, `enhancedptc`):
+  `Enabled` (false), `PushUrl` (""), `Instance` (0), `ServerId` ("default"; empty means default), `PublicAddress` ("":
+  external IP), `SendPassword` (false). Null in the file means nothing. Unreadable: push off, defaults never saved over
+  the file (`<file>.unreadable`).
+- **Key** in `modapi.<edition>.key`: DPAPI for the current user, entropy `Trebuchet.ModApi.Key.v1`, temp file and
+  swap, registered with the log redactor, never shown again. 32 to 512 characters of `[A-Za-z0-9._~+/=-]`, trimmed.
+  Without Windows it can not be saved.
+- **Rules:** server ID `^[a-z0-9_-]{1,32}$`; host an IP or a DNS name (≤ 253); push URL https only, http only for
+  localhost/127.0.0.1/::1, no user info; the log shows scheme, host, port and path only; texts one line, control
+  characters as spaces, cut at 64 (name, password) or 128 (title) UTF-16 units without splitting a pair.
+- **Payload v1** (POST JSON, header `X-ModAPI-Key`): `Version`, `Server`, `Name` (status name, else server name of the
+  save, else the ID), `Connection{IpAddress, Port, Password}` (an invalid host is sent empty; password only with the
+  option), `Modlist` (workshop IDs as text in server order, paths of workshop items become IDs, doubles dropped),
+  `LocalMods` (count of other entries), `Mods[{Id, Title, TimeUpdated, NeedsUpdate}]` (last checked versions, only of
+  the list, in its order), `Status{State, Players, MaxPlayers, StartedUtc, Pending, PendingAtUtc, PausedUntilUtc,
+  Countdown}` (stopped when unknown), `SentUtc`. Times `yyyy-MM-ddTHH:mm:ssZ`.
+- **Publisher:** first push 5 s after start; status changes and checked mod versions are collected for 3 s; a push
+  every 60 s otherwise; failures wait 1, 2, 4, 8, then 10 minutes, and a change does not shorten that wait; new
+  settings or a new key reset it. Automatic pushes only when enabled; "Send now" always. No redirects followed, 15 s
+  per request, 400 shows the API's `error`, 401/403 wrong key, 413 too large, 3xx redirected, else server error or
+  unreachable. One log line per change of the outcome.
+- **Source:** the mod list of `Config.GetInstanceModlist(i)` resolved like the start, the save of the instance (server
+  name, game port, password).
+- **Read side** (`index.php`, for players' launchers): JSON in the shape of a sync list (`Modlist`,
+  `ClientConnections`) plus `Server`, `Name`, `LocalMods`, `Mods`, `Status`, `UpdatedUtc`, `ModlistChangedUtc`,
+  `Stale`; browsers get an HTML status page.
+

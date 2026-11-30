@@ -15,6 +15,7 @@
 
 mod bot;
 mod lamb;
+mod modapi;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -58,14 +59,27 @@ enum Command {
     /// Kill the game or a server instance.
     #[command(subcommand)]
     Kill(KillCommand),
-    /// Run the Discord bot without the window (with the launcher and its tick); Ctrl+C ends it.
+    /// Run the Discord bot without the window (with the launcher and its tick, and the Mod API push); Ctrl+C ends it.
     Bot,
+    /// The Mod API push (players' launchers read the mod list and the server state there).
+    #[command(subcommand)]
+    Modapi(ModapiCommand),
     /// Workshop mods.
     #[command(subcommand)]
     Mods(ModsCommand),
     /// Dedicated server files.
     #[command(subcommand)]
     Server(ServerCommand),
+}
+
+#[derive(Subcommand)]
+enum ModapiCommand {
+    /// Show the settings (the key only as set or not).
+    Status,
+    /// Send once now with the saved settings, also while automatic sending is off.
+    Send,
+    /// Save the key, read as one line from the standard input (Windows: protected for the current user).
+    SetKey,
 }
 
 #[derive(Subcommand)]
@@ -210,6 +224,9 @@ async fn run(cli: Cli) -> Result<i32> {
         Command::Kill(KillCommand::Server { instance }) => return Ok(lamb::kill_server(edition, instance).await),
         Command::Kill(KillCommand::Client) => return Ok(lamb::kill_client(edition).await),
         Command::Bot => return Ok(bot::run(edition, cli.experiment).await),
+        Command::Modapi(ModapiCommand::Status) => return Ok(modapi::status(edition)),
+        Command::Modapi(ModapiCommand::SetKey) => return Ok(modapi::set_key(edition)),
+        Command::Modapi(ModapiCommand::Send) => return Ok(modapi::send(edition, cli.experiment).await),
         _ => {}
     }
     let data_dir = match &cli.data_dir {
@@ -277,7 +294,7 @@ async fn run(cli: Cli) -> Result<i32> {
             let (kind, install) = downloader.download_app(&request, &context(cancel, &settings)).await?;
             println!("app {} installed with {kind}: {:?}", request.app_id, install.depots);
         }
-        Command::Lamb(_) | Command::Kill(_) | Command::Bot => {}
+        Command::Lamb(_) | Command::Kill(_) | Command::Bot | Command::Modapi(_) => {}
     }
     Ok(0)
 }

@@ -13,7 +13,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |-------|----|----|----|
 | Stand nach Phase 0 (87 Abschnitte) | 76 | 11 | 0 |
 | Stand nach dem Design-Entwurf | 70 | 17 | 0 |
-| Stand nach Welle 3 (GUI mit echten Daten, Konsole, Abgleich aller Zeilen) | 1 | 25 | 67 |
+| Stand nach Welle 3 (GUI mit echten Daten, Konsole, Abgleich aller Zeilen) | 2 | 25 | 76 |
 
 ---
 
@@ -113,7 +113,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | ✅ | `trebuchet-discord` (`secrets`, `token`), `trebuchet-os` (DPAPI, Mutex) | Logik hinter `SecretStore`/`BotTokenLocks`, Token-Fingerabdruck und Schwärzung; `TREBUCHET_DISCORD_TOKEN`. Adapter `DpapiSecretStore` und `OsTokenLocks` auf `trebuchet-os` |
 | Einstellungen (`discord-bot.<edition>.json`, strenges Laden) | ✅ | `trebuchet-discord` (`config`) | Strenges Laden, atomares Speichern, LimitsVersion-Upgrade, IDs als Zahl oder Text. Abweichung: Nicht-ASCII wird beim Schreiben nicht wie .NET maskiert (Lesen kompatibel) |
 | Bot-Panel | 🟡 | `panels/discord_bot/` | Alle Abschnitte, Editor mit Prüfung, Geheimnisse nur schreibbar, Host mit Autostart (3 Versuche bei belegtem Token) und Abmelden beim Beenden, Einrichtungshilfe, Sicherheitsprüfung auch ohne laufenden Bot, Audit-Einträge live; an den Launcher angebunden; 36 Tests. Fehlt: Live-Test gegen Discord |
-| `boulder bot` (headless, Backoff, Exit-Codes) | 🟡 | `trebuchet-discord` (`host`), `boulder` (`bot.rs`) | Host-Schleife mit Exit-Codes und Tests; Befehl in Boulder mit Launcher-Tick, Anhängen laufender Server, Installationssperre `TotTrebuchet`, DPAPI/Umgebungsvariable, Strg+C. Fehlt: Live-Test gegen Discord |
+| `boulder bot` (headless, Backoff, Exit-Codes) | 🟡 | `trebuchet-discord` (`host`), `boulder` (`bot.rs`, mit Mod-API) | Host-Schleife mit Exit-Codes und Tests; Befehl in Boulder mit Launcher-Tick, Anhängen laufender Server, Installationssperre `TotTrebuchet`, DPAPI/Umgebungsvariable, Strg+C. Fehlt: Live-Test gegen Discord |
 
 ## 9. Selbst-Update, Abstürze, Logging, Sprachen, Einstellungen, Windows
 
@@ -162,6 +162,25 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | `Config`, `UIConfig`, `ClientProfile`, `ClientConnection`, `ServerProfile`, `RestartWarning`, `Sequence`, `ModListProfile`, `SyncProfile`, `DiscordBotConfig` | 🟡 | `trebuchet-data`, `trebuchet-discord` (Bot-Config) | Alle Modelle, Feldreihenfolge geprüft, Rundlauf byte-genau mit Dateien im C#-Format. Fehlt: Test mit echten Dateien eines Nutzers |
 | `depot.config` (Deflate + Protobuf, `INVALID_MANIFEST_ID`, atomar, kaputt → leer) | 🟡 | `trebuchet-steam::depot_config` | Lesen/Schreiben mit nachgebauten Bytes getestet; Test mit einer echten Datei aus 0.9.39 fehlt |
 | Übrige Dateien (`start-dates.json`, `crash-restarts.json`, `running.session`, `crash-*.json`, `buildid`, `maps.json`, Geheimnisse, INI) | ✅ | `trebuchet-data` (`start_dates`, `crash_restarts`, `maps`), `trebuchet-support::{session, crash}`, `trebuchet-steam::instances`, `trebuchet-discord::secrets`, `trebuchet-ini` | Alle Dateien gelesen und geschrieben wie im Original; Tests in den Crates |
+
+## 13. Mod-API (Branch `ModAPI`, Commit `7103750`, nicht in `master`)
+
+Trebuchet sendet Modliste, Mod-Versionen und Serverzustand einer Instanz an eine kleine PHP-API auf dem Webserver
+(`ModAPI/` im Branch `ModAPI`), wo die Launcher der Spieler (Slingshot) sie lesen. Der PHP-Teil bleibt im Branch
+`ModAPI` und auf dem Webspace; hier ist nur die Trebuchet-Seite, ganz in Rust.
+
+| Funktion | Status | Rust | Bemerkung |
+|---|---|---|---|
+| Regeln (Server-ID, Schlüssel 32–512 Zeichen, Host, nur https außer localhost, keine Zugangsdaten in der Adresse, Log ohne Query, Texte bereinigen, UTC-Zeiten) | ✅ | `trebuchet-modapi::rules` | Tests |
+| Einstellungen `modapi.<edition>.json` (aus, Push-Adresse, Instanz, Server-ID, öffentliche Adresse, Passwort senden), unlesbar: Push aus, Standardwerte nie über die Datei | ✅ | `trebuchet-modapi::config`, `modapi.rs` | Dateiname und Format wie C# (`legacy`, `enhanced`, `enhancedptc`); Tests |
+| Schlüssel geschützt in `.key` (DPAPI mit eigener Entropie, Temp-Datei und Tausch, nie angezeigt, im Log geschwärzt) | ✅ | `trebuchet-modapi::key_store` | Ohne Windows nicht speicherbar wie im Original; Tests mit Attrappe |
+| Payload Version 1 (nur Workshop-IDs in Serverreihenfolge, lokale Mods gezählt, Versionen nur der Liste, Name/Adresse/Passwort-Regeln, Zustand als Text) | ✅ | `trebuchet-modapi::payload` | Feldnamen wie `push.php` sie prüft; Tests |
+| Publisher (Start nach 5 s, Änderungen 3 s gesammelt, Takt 60 s, Backoff 1–10 min, neue Einstellungen sofort, keine Weiterleitung, Schlüssel in `X-ModAPI-Key`, 15 s je Anfrage, Log nur bei Änderung) | ✅ | `trebuchet-modapi::publisher` | Tests mit pausierter Zeit; End-to-End-Test gegen den PHP-Code des Branches (`tests/end_to_end.rs`, `php -S`) grün |
+| Quelle: Modliste und Speicherstand der Instanz wie Dashboard und Start | ✅ | `trebuchet-modapi::source` | Test |
+| Einstellungsabschnitt „Mod API“ (alle Felder, Schlüssel speichern/entfernen mit Bestätigung, „Jetzt senden“ mit Antwort der API) | ✅ | `modapi.rs`, `panels/settings.rs` | Texte aus den `.resx` des Branches (en, de) |
+| Start mit dem Launcher über die Bot-Brücke (läuft mit und ohne Bot), Ende beim Schließen | ✅ | `app.rs` | |
+| Boulder: `boulder bot` sendet mit, `boulder modapi status/send/set-key` | ✅ | `boulder` (`modapi.rs`) | Neu gegenüber C# (dort nur im Fenster) |
+| Live gegen `sul-tools.schattenundlichtrp.de` | ⬜ | | Erster echter Push vom PC des Nutzers (`boulder modapi send` oder „Jetzt senden“) |
 
 ---
 

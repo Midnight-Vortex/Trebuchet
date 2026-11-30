@@ -375,6 +375,7 @@ dependencies = [
  "trebuchet-discord",
  "trebuchet-i18n",
  "trebuchet-launcher",
+ "trebuchet-modapi",
  "trebuchet-os",
  "trebuchet-steam",
  "trebuchet-support",
@@ -5061,6 +5062,7 @@ dependencies = [
  "trebuchet-ini",
  "trebuchet-launcher",
  "trebuchet-migrate",
+ "trebuchet-modapi",
  "trebuchet-net",
  "trebuchet-os",
  "trebuchet-steam",
@@ -5176,6 +5178,29 @@ dependencies = [
  "trebuchet-os",
  "winreg",
  "zip",
+]
+
+[[package]]
+name = "trebuchet-modapi"
+version = "0.10.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "trebuchet-core",
+ "trebuchet-data",
+ "trebuchet-discord",
+ "trebuchet-net",
+ "trebuchet-os",
+ "url",
 ]
 
 [[package]]

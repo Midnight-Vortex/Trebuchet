@@ -233,6 +233,8 @@ pub struct AppState {
     pub server_view: crate::panels::server_saves::ServerSavesView,
     /// The Discord bot panel.
     pub discord: crate::panels::discord_bot::DiscordBotView,
+    /// The Mod API push and its settings (`modapi.<edition>.json`).
+    pub modapi: crate::modapi::ModApiView,
     /// The maps of the map field (`maps.json` next to Trebuchet, or the built-in list).
     pub maps: Vec<trebuchet_data::maps::MapPreset>,
     /// Settings › Move & back up: found once in the background.
@@ -724,6 +726,7 @@ impl AppState {
             server_saves,
             server_view: Default::default(),
             discord: Default::default(),
+            modapi: Default::default(),
             maps,
             migration: None,
             migration_loading: false,
@@ -732,7 +735,10 @@ impl AppState {
             events: std::sync::mpsc::channel(),
             busy: Default::default(),
         };
-        // The Discord bot runs on the launcher through its bridge (`LauncherBotActions`).
+        // The Mod API settings; sample data saves nothing.
+        let modapi_dir = (!state.sample && state.store.is_persistent()).then(|| state.store.config_dir.clone());
+        state.modapi = crate::modapi::ModApiView::load(modapi_dir, state.edition);
+        // The Discord bot and the Mod API run on the launcher through its bridge (`LauncherBotActions`).
         if !state.sample
             && let (Some(thread), Some(settings)) = (&state.launcher, &state.launcher_settings)
         {
@@ -742,6 +748,8 @@ impl AppState {
                 state.edition,
                 &state.rt,
             );
+            let settings = settings.clone();
+            state.modapi.start(bridge.clone(), settings, state.edition, &state.rt);
             crate::panels::discord_bot::connect_launcher(
                 &mut state,
                 crate::panels::discord_bot::BotLauncher::of(bridge),
@@ -925,8 +933,9 @@ impl eframe::App for TrebuchetApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // The bot logs out first (at most 5 s), then the launcher ends.
+        // The bot logs out first (at most 5 s), the Mod API stops, then the launcher ends.
         self.state.discord.shutdown();
+        self.state.modapi.shutdown();
         self.state.sync_settings();
         self.state.store.flush();
         if let Some(launcher) = self.state.launcher.take() {

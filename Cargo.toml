@@ -12,6 +12,7 @@ members = [
     "crates/trebuchet-ini",
     "crates/trebuchet-launcher",
     "crates/trebuchet-migrate",
+    "crates/trebuchet-modapi",
     "crates/trebuchet-net",
     "crates/trebuchet-os",
     "crates/trebuchet-steam",
@@ -39,6 +40,7 @@ trebuchet-support = { path = "crates/trebuchet-support" }
 trebuchet-launcher = { path = "crates/trebuchet-launcher" }
 trebuchet-discord = { path = "crates/trebuchet-discord" }
 trebuchet-migrate = { path = "crates/trebuchet-migrate" }
+trebuchet-modapi = { path = "crates/trebuchet-modapi" }
 
 # Steam: steamroom is the primary backend, an external DepotDownloader the secondary one.
 steamroom = "0.3"

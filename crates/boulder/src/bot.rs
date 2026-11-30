@@ -36,7 +36,12 @@ pub async fn run(edition: GameEdition, experiment: bool) -> i32 {
         }
     };
     let runtime = tokio::runtime::Handle::current();
-    let bridge = LauncherBotActions::new(thread.handle.clone(), store, edition, &runtime);
+    let bridge = LauncherBotActions::new(thread.handle.clone(), store.clone(), edition, &runtime);
+    // The Mod API pushes as in the window (it is off until switched on in its settings).
+    let modapi = crate::modapi::publisher(edition, bridge.clone(), store);
+    if let Some(publisher) = &modapi {
+        publisher.start(&runtime);
+    }
     let log_dir = trebuchet_support::logging::default_log_dir()
         .unwrap_or_else(|| trebuchet_data::files::app_config_dir().join("logs"));
     let parts = Arc::new(HostParts {
@@ -56,7 +61,11 @@ pub async fn run(edition: GameEdition, experiment: bool) -> i32 {
         }
     });
     let host = BotHost::new(parts, Arc::new(trebuchet_discord::host::TracingHostLog), BotHostTimings::default());
-    host.run(stop).await
+    let code = host.run(stop).await;
+    if let Some(publisher) = modapi {
+        publisher.shutdown();
+    }
+    code
 }
 
 /// DPAPI for the current user on Windows; elsewhere the token comes from `TREBUCHET_DISCORD_TOKEN`.

@@ -26,6 +26,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             updates(&mut cols[0], s);
             installation(&mut cols[1], s);
             downloads(&mut cols[1], s);
+            crate::modapi::card(&mut cols[1], s);
             super::migration::card(&mut cols[1], s);
         });
     } else {
@@ -34,6 +35,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         downloads(ui, s);
         updates(ui, s);
         behaviour(ui, s);
+        crate::modapi::card(ui, s);
         super::migration::card(ui, s);
     }
     let l = s.lang;
