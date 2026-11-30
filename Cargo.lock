@@ -4657,6 +4657,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "trebuchet-data"
+version = "0.1.0"
+
+[[package]]
+name = "trebuchet-ini"
+version = "0.1.0"
+
+[[package]]
+name = "trebuchet-net"
+version = "0.1.0"
+
+[[package]]
+name = "trebuchet-os"
+version = "0.1.0"
+
+[[package]]
 name = "trebuchet-steam"
 version = "0.1.0"
 dependencies = [

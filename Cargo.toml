@@ -6,6 +6,10 @@
 resolver = "3"
 members = [
     "crates/trebuchet-core",
+    "crates/trebuchet-data",
+    "crates/trebuchet-ini",
+    "crates/trebuchet-net",
+    "crates/trebuchet-os",
     "crates/trebuchet-steam",
     "crates/boulder",
     "crates/trebuchet-app",
@@ -21,6 +25,10 @@ repository = "https://github.com/Midnight-Vortex/Trebuchet"
 [workspace.dependencies]
 trebuchet-core = { path = "crates/trebuchet-core" }
 trebuchet-steam = { path = "crates/trebuchet-steam" }
+trebuchet-data = { path = "crates/trebuchet-data" }
+trebuchet-ini = { path = "crates/trebuchet-ini" }
+trebuchet-net = { path = "crates/trebuchet-net" }
+trebuchet-os = { path = "crates/trebuchet-os" }
 
 # Steam: steamroom is the primary backend, an external DepotDownloader the secondary one.
 steamroom = "0.3"

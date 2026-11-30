@@ -1,0 +1,13 @@
+[package]
+name = "trebuchet-os"
+description = "Operating system services: junctions, processes, Ctrl+C helper, DPAPI, keep awake, autostart, copy engine (port of the OS layer)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

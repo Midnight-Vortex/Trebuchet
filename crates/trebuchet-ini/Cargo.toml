@@ -1,0 +1,13 @@
+[package]
+name = "trebuchet-ini"
+description = "INI files of the game and the server, written as Trebuchet does (port of YuuIni, IniSettingAttribute, ConsoleHotkeySettings)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

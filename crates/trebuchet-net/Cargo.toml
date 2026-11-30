@@ -1,0 +1,13 @@
+[package]
+name = "trebuchet-net"
+description = "RCon, Source query, game log reader, Discord webhooks, REST requests, external IP (port of the network parts of TrebuchetLib)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
