@@ -474,7 +474,7 @@ pub fn sparkline_tight(ui: &mut Ui, values: &[f32], color: Color32, size: Vec2) 
 
 fn sparkline_in(ui: &mut Ui, values: &[f32], color: Color32, size: Vec2, lo: f32, hi: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    if values.len() < 2 || !(hi > lo) {
+    if values.len() < 2 || hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) {
         return response;
     }
     let points: Vec<Pos2> = values
