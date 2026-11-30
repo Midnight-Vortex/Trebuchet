@@ -8,6 +8,41 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+trebuchet-core.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+# Random names of backups and temporary files (`Guid.NewGuid().ToString("N")` in the C# version).
+uuid = { version = "1.26", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Safe system calls for the Linux fallbacks (kill, nice, affinity, flock): no unsafe code outside the Win32 modules.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "param", "process", "std", "thread"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
