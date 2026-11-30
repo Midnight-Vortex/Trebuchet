@@ -1,0 +1,117 @@
+//! Toolbox (`ToolboxPanel`): removes the downloaded mods that no mod list and no sync list uses any more
+//! (`Operations.OnBoardingRemoveUnusedMods`).
+
+use crate::app::{AppEvent, AppState};
+use crate::theme::{self, Palette};
+use crate::widgets::{self, Kind, Tone};
+use egui::{RichText, Ui};
+use egui_phosphor::regular as icon;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+use trebuchet_data::files::{ProfileKind, ProfileStore};
+use trebuchet_data::{ModListProfile, SyncProfile};
+
+/// What the panel keeps between frames.
+#[derive(Default)]
+pub struct ToolboxView {
+    /// Unused mods, counted when the panel shows (`DisplayPanel`).
+    unused: Option<usize>,
+    counted: Option<Instant>,
+}
+
+pub fn show(ui: &mut Ui, s: &mut AppState) {
+    let l = s.lang;
+    let p = Palette::current(ui.ctx());
+    if s.toolbox.counted.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
+        s.toolbox.counted = Some(Instant::now());
+        s.toolbox.unused = count_unused(s);
+    }
+    let unused = s.toolbox.unused.unwrap_or(0);
+    widgets::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            widgets::icon_tile(ui, icon::BROOM, Tone::Warning.color(p), 40.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(l.tr("TrimUnusedMods")).font(theme::semibold(15.5)).color(p.text));
+                ui.label(
+                    RichText::new(l.tf("TrimUnusedModsSub", &[&unused])).font(theme::regular(12.5)).color(p.text_muted),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let enabled = unused > 0 && !s.busy.load(std::sync::atomic::Ordering::Relaxed);
+                if widgets::button_enabled(ui, Kind::Danger, Some(icon::TRASH), l.tr("TrimUnusedMods"), enabled)
+                    .clicked()
+                {
+                    remove_unused(s);
+                }
+            });
+        });
+    });
+}
+
+/// The workshop mods of every mod list and sync list (`Operations.GetUsedMods`): servers and the game can use sync
+/// lists too.
+fn used_mods(s: &AppState) -> HashSet<u64> {
+    let paths = s.store.paths();
+    let mut used = HashSet::new();
+    let lists: ProfileStore<ModListProfile> = ProfileStore::new(paths.profile_folder(ProfileKind::ModList));
+    for name in lists.list() {
+        if let Some(list) = lists.try_load(&name) {
+            used.extend(list.modlist.iter().filter_map(|e| trebuchet_data::modlist::try_parse_mod_id(e)));
+        }
+    }
+    let syncs: ProfileStore<SyncProfile> = ProfileStore::new(paths.profile_folder(ProfileKind::Sync));
+    for name in syncs.list() {
+        if let Some(sync) = syncs.try_load(&name) {
+            used.extend(sync.modlist.iter().filter_map(|e| e.trim().parse::<u64>().ok()));
+        }
+    }
+    used
+}
+
+fn count_unused(s: &AppState) -> Option<usize> {
+    if s.sample {
+        return Some(4);
+    }
+    let steam = s.steam.as_ref()?;
+    Some(steam.unused_mods(&used_mods(s)).len())
+}
+
+/// `OnBoardingRemoveUnusedMods`: tells when there is nothing to remove, otherwise asks, then removes with progress.
+fn remove_unused(s: &AppState) {
+    let l = s.lang;
+    let Some(steam) = s.steam.clone() else { return };
+    let used = used_mods(s);
+    let count = steam.unused_mods(&used).len();
+    s.spawn(move |dialogs, events| async move {
+        if count == 0 {
+            dialogs.message(l.tr("OnBoardingNoUnusedMods"), l.tr("OnBoardingNoUnusedModsSub")).await;
+            return;
+        }
+        let text = l.tf("OnBoardingModTrimConfirmSub", &[&count]);
+        if !dialogs.confirm_danger(l.tr("OnBoardingModTrimConfirm"), text, l.tr("Delete")).await {
+            return;
+        }
+        tracing::info!("Cleaning unused mods");
+        let progress = dialogs.progress(l.tr("OnBoardingModTrimConfirm"), "", None);
+        let report = progress.reporter();
+        let result = tokio::task::spawn_blocking(move || {
+            steam.remove_unused_mods(&used, |done, total| report(done as f64 / total.max(1) as f64))
+        })
+        .await;
+        progress.close();
+        match result {
+            Ok(Ok(removed)) => {
+                for (path, e) in &removed.failed {
+                    tracing::warn!("{} could not be deleted: {e}", path.display());
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::error!("Failed to remove unused mods: {e}");
+                dialogs.error(l.tr("TrimUnusedMods"), e.to_string()).await;
+            }
+            Err(e) => dialogs.error(l.tr("TrimUnusedMods"), e.to_string()).await,
+        }
+        let _ = events.send(AppEvent::ModsChanged);
+    });
+}

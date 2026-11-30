@@ -438,17 +438,34 @@ pub fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// "vor 2 Tagen" / "2 days ago".
-pub fn ago(lang: Lang, days: u32) -> String {
-    match (lang, days) {
-        (Lang::De, 0) => "heute".into(),
-        (Lang::De, 1) => "gestern".into(),
-        (Lang::De, d) => format!("vor {d} Tagen"),
-        (Lang::En, 0) => "today".into(),
-        (Lang::En, 1) => "yesterday".into(),
-        (Lang::En, d) => format!("{d} days ago"),
-        (Lang::Fr, 0) => "aujourd'hui".into(),
-        (Lang::Fr, 1) => "hier".into(),
-        (Lang::Fr, d) => format!("il y a {d} jours"),
+impl Demo {
+    /// The sample mods as Steam would describe them (for the mod list of the sample data).
+    pub fn published_mods(&self) -> Vec<trebuchet_steam::PublishedMod> {
+        use trebuchet_steam::{UgcFileStatus, UgcStatus};
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.mods
+            .iter()
+            .map(|m| {
+                let status = match m.status {
+                    ModStatus::UpToDate | ModStatus::Downloading(_) => UgcStatus::UpToDate,
+                    ModStatus::Update => UgcStatus::Updatable,
+                    ModStatus::Missing => UgcStatus::Missing,
+                    ModStatus::Corrupted => UgcStatus::Corrupted,
+                };
+                trebuchet_steam::PublishedMod {
+                    status: UgcFileStatus::new(m.id, status),
+                    title: m.title.to_string(),
+                    preview_url: String::new(),
+                    time_updated: now.saturating_sub(u64::from(m.updated_days) * 86_400),
+                    has_workshop_file: true,
+                    content_id: 1,
+                    published_file_id: m.id,
+                    file_size: m.size as i64,
+                    creator_app_id: 440_900,
+                    consumer_app_id: 440_900,
+                    tags: if m.enhanced { vec!["Enhanced".into()] } else { Vec::new() },
+                }
+            })
+            .collect()
     }
 }

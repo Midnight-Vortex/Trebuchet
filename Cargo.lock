@@ -5025,10 +5025,13 @@ name = "trebuchet-app"
 version = "0.10.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "eframe",
  "egui",
  "egui-phosphor",
  "image",
+ "regex",
+ "reqwest",
  "resvg",
  "rfd",
  "serde_json",

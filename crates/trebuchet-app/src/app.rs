@@ -160,13 +160,6 @@ impl PanelId {
     }
 }
 
-#[derive(Default)]
-pub struct ModsView {
-    pub list: usize,
-    pub search: String,
-    pub sort: usize,
-}
-
 pub struct ConsoleView {
     pub server: usize,
     pub tab: usize,
@@ -207,7 +200,22 @@ pub struct AppState {
     /// `--catapult` was given and is not done yet (the launcher starts the instances at its first tick).
     pub catapult: bool,
     pub demo: Demo,
-    pub mods: ModsView,
+    /// The one Steam service (`None` with sample data or without HTTP).
+    pub steam: Option<std::sync::Arc<trebuchet_steam::Steam>>,
+    /// The settings the Steam service runs with (applied again when they change).
+    applied_steam: Option<trebuchet_steam::SteamSettings>,
+    /// The mod lists and the view of the Mods panel.
+    pub mod_lists: crate::profile_menu::ProfileMenu<trebuchet_data::ModListProfile>,
+    pub mods_view: crate::mod_list::ModListView,
+    /// The sync lists and the view of the Synchronize panel.
+    pub sync_lists: crate::profile_menu::ProfileMenu<trebuchet_data::SyncProfile>,
+    pub sync_view: crate::mod_list::ModListView,
+    /// What Steam said about the workshop mods (`Steam.RequestModDetails`, cached by the service as well).
+    pub mod_details: std::collections::HashMap<u64, trebuchet_steam::PublishedMod>,
+    pub details_requested: std::collections::HashSet<u64>,
+    pub details_loading: bool,
+    /// The Toolbox panel.
+    pub toolbox: crate::panels::toolbox::ToolboxView,
     pub console: ConsoleView,
     pub settings: SettingsView,
     pub client: ClientView,
@@ -246,6 +254,12 @@ pub enum AppEvent {
     Quit,
     /// The language chosen at the first start.
     Language(Lang),
+    /// What Steam said about workshop mods.
+    ModDetails(Vec<trebuchet_steam::PublishedMod>),
+    /// Mods were downloaded or removed: look at the files again.
+    ModsChanged,
+    /// New entries of the selected mod list (edited as text).
+    ModListEntries(Vec<String>),
     /// A profile to select (after create, import, duplicate, rename or delete; `None`: nothing selected).
     ProfileSelect { kind: trebuchet_data::files::ProfileKind, name: Option<String> },
     /// The folder of the saves and profiles changes: saved at once; the reply tells whether that worked.
@@ -301,6 +315,23 @@ impl AppState {
                 AppEvent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 AppEvent::Language(lang) => self.lang = lang,
                 AppEvent::ProfileSelect { kind, name } => self.select_profile(kind, name),
+                AppEvent::ModDetails(details) => {
+                    self.details_loading = false;
+                    for d in details {
+                        self.mod_details.insert(d.published_file_id, d);
+                    }
+                }
+                AppEvent::ModsChanged => {
+                    self.mods_view.rescan();
+                    self.sync_view.rescan();
+                }
+                AppEvent::ModListEntries(entries) => {
+                    if let Some(profile) = self.mod_lists.profile.as_mut() {
+                        profile.modlist = entries;
+                        self.mod_lists.save();
+                        self.mods_view.rescan();
+                    }
+                }
                 AppEvent::SwitchProfileDirectory { directory, cleanup, reply } => {
                     let config = &mut self.store.config;
                     let old = (config.profile_directory.clone(), config.profile_directory_cleanup.clone());
@@ -370,6 +401,17 @@ impl AppState {
         if self.sample { self.demo.servers.len() } else { self.store.config.server_instance_count.max(0) as usize }
     }
 
+    /// Gives the Steam service the download settings when they changed (backend, fallback, path, parallel
+    /// downloads, verify all).
+    fn apply_steam_settings(&mut self) {
+        let Some(steam) = &self.steam else { return };
+        let settings = crate::steam_service::settings(&self.store);
+        if self.applied_steam.as_ref() != Some(&settings) {
+            steam.set_settings(settings.clone());
+            self.applied_steam = Some(settings);
+        }
+    }
+
     /// Selects a profile in its menu and remembers it in the UI settings (`CurrentClientProfile` …).
     fn select_profile(&mut self, kind: trebuchet_data::files::ProfileKind, name: Option<String>) {
         use trebuchet_data::files::ProfileKind;
@@ -388,7 +430,20 @@ impl AppState {
                     self.store.changed(File::Ui);
                 }
             }
-            other => tracing::warn!("no menu for {other:?} yet"),
+            ProfileKind::ModList => {
+                self.mod_lists.select(name);
+                self.mods_view.rescan();
+                if let Some(uri) = self.mod_lists.selected_uri() {
+                    self.store.ui.current_modlist_profile = uri;
+                    self.store.changed(File::Ui);
+                }
+            }
+            ProfileKind::Sync => {
+                self.sync_lists.select(name);
+                self.sync_view.rescan();
+                self.store.ui.current_sync_profile = self.sync_lists.selected_uri().unwrap_or_default();
+                self.store.changed(File::Ui);
+            }
         }
     }
 
@@ -488,17 +543,48 @@ impl AppState {
         let lang = options.lang.unwrap_or_else(|| Lang::from_code(&store.ui.ui_culture));
         let startup = store.startup(lang);
         let demo = Demo::new();
-        let (client_saves, server_saves) = if options.demo || startup.is_err() {
+        let (client_saves, server_saves, mod_lists, sync_lists, steam) = if options.demo || startup.is_err() {
             let servers: Vec<&str> = demo.servers.iter().map(|x| x.name).collect();
-            (crate::profile_menu::ProfileMenu::sample(&demo.saves), crate::profile_menu::ProfileMenu::sample(&servers))
+            let lists: Vec<&str> = demo.modlists.to_vec();
+            (
+                crate::profile_menu::ProfileMenu::sample(&demo.saves),
+                crate::profile_menu::ProfileMenu::sample(&servers),
+                crate::profile_menu::ProfileMenu::sample(&lists),
+                crate::profile_menu::ProfileMenu::sample(&["Clan-Server (Sammlung)"]),
+                None,
+            )
         } else {
             let files = trebuchet_data::files::AppFiles::new(&store.paths());
             prepare_server_saves(&mut store, &files.server, lang);
+            let steam = crate::steam_service::create(&store, options.edition);
             (
                 crate::profile_menu::ProfileMenu::new(files.client, &store.ui.current_client_profile, false),
                 crate::profile_menu::ProfileMenu::new(files.server, &store.ui.current_server_profile, false),
+                crate::profile_menu::ProfileMenu::new(files.mods, &store.ui.current_modlist_profile, false),
+                crate::profile_menu::ProfileMenu::new(files.sync, &store.ui.current_sync_profile, true),
+                steam,
             )
         };
+        // Sample data: the sample mods in the first mod list, described as Steam would.
+        let mut mod_lists = mod_lists;
+        let mut sync_lists = sync_lists;
+        let mut mod_details = std::collections::HashMap::new();
+        if options.demo {
+            if let Some(profile) = mod_lists.profile.as_mut() {
+                profile.modlist = demo.mods.iter().map(|m| m.id.to_string()).collect();
+            }
+            if let Some(profile) = sync_lists.profile.as_mut() {
+                profile.sync_url = "https://steamcommunity.com/sharedfiles/filedetails/?id=3051234567".into();
+                profile.modlist = demo.mods.iter().take(6).map(|m| m.id.to_string()).collect();
+                profile.client_connections = vec![trebuchet_data::ClientConnection {
+                    name: "Clan PvE".into(),
+                    ip_address: "203.0.113.24".into(),
+                    port: 7777,
+                    password: "geheim".into(),
+                }];
+            }
+            mod_details = demo.published_mods().into_iter().map(|d| (d.published_file_id, d)).collect();
+        }
         let maps = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(trebuchet_data::maps::load_map_list))
@@ -524,7 +610,16 @@ impl AppState {
             catapult: options.catapult,
             store,
             demo,
-            mods: ModsView::default(),
+            steam,
+            applied_steam: None,
+            mod_lists,
+            mods_view: Default::default(),
+            sync_lists,
+            sync_view: Default::default(),
+            mod_details,
+            details_requested: Default::default(),
+            details_loading: false,
+            toolbox: Default::default(),
             console: ConsoleView {
                 server: 0,
                 tab: 0,
@@ -703,6 +798,7 @@ impl eframe::App for TrebuchetApp {
         let lang = self.state.lang;
         self.state.dialogs.show(ui, lang);
         self.state.sync_settings();
+        self.state.apply_steam_settings();
         if let Some(wait) = self.state.store.flush_due() {
             ui.ctx().request_repaint_after(wait);
         }
