@@ -49,7 +49,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
 | Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | ✅ | `trebuchet-data` (`ClientProfile`), `panels/game_saves.rs` | Alle Felder mit Standardwerten und Bedingungen (Enhanced, Experimente), Verbindungen bearbeiten, Speichern nach jeder Änderung, Größe, Panel nur mit gültigem Spiel und Verwaltung |
-| Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | ⬜ | | |
+| Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | 🟡 | `trebuchet-launcher` (`launcher::start`) | Ablauf wie `CatapultClientProcess` (Sperre, Junction, INI, Auto-Connect, Modlisten-Datei mit 30-Tage-Aufräumen, echten Prozess finden, Priorität/Affinität); Tests mit Fakes. Fehlt: Knöpfe im Dashboard, Test unter Windows |
 | Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | 🟡 | `trebuchet-ini` (`client`, `console_hotkey`) | Alle Einträge und Eigenheiten portiert, Yuu.Ini-Verhalten aus dessen Quelle, 64 Tests im Crate. Fehlt: Aufruf beim Spielstart (Launcher) |
 | Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | 🟡 | `operations.rs` | Alle vier `Saved`-Zustände wie `OnBoardingApplyConanManagement`, Import über Staging-Ordner, Rücknahme über `replace_with_link`, Neustart als Administrator, Reparatur. `RepairBrokenJunctions` beim Start. Fehlt: Test unter Windows |
 | Kopier-Engine (4–8 Worker, Lastregelung, 300 MB/s-Budget, Temp-Dateien, Abbruch) | 🟡 | `trebuchet-os::copy`, `metrics` | Alle Regeln und DirectoryCopyChecks portiert (Linux-Tests grün). Fehlt: Lauf auf Windows (CI), Anbindung |
@@ -61,18 +61,18 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
 | Server-Profil (Felder und Standardwerte, Pflicht-Logfilter, lokalisierte Standardtexte, Beispiel-Save, Standardprofil-Regel) | 🟡 | `trebuchet-data` (`ServerProfile`, `log_filters`, `localized`, `example_profile`) | Modell, Pflichtfilter, lokalisierte Standardtexte, Beispiel-Save, GetDefault; Tests. Panel gebunden (`panels/server_saves.rs`) |
-| Server-Start (Ablauf 1–10, Prozess-Watcher, Wiederholung, Anhängen an laufende Server, erster Tick) | ⬜ | | |
-| Prozesszustände, Hänger-Erkennung, Stopp-Kette (Strg+C → RCon → Fenster → Kill), Statistiken | ⬜ | | |
-| Launcher-Tick (Reihenfolge, Watchdogs, Wachhalten) | ⬜ | | |
-| Nach dem Stopp (Skripte, Backup, Neustart, Absturz-Schutz 3 in 15 min) | ⬜ | | |
-| Tägliche Neustarts (Bedingungen, Zeitpunkt = Server geht runter) | ⬜ | | |
-| Neustart-Abläufe (Countdowns, Pause, Verschieben, Abbrechen, Fortsetzen, Dialog-Vorgaben) | ⬜ | | |
-| Updates im laufenden Betrieb (Intervall, Update-Runden, Mods in Benutzung, Skripte vor/nach Update) | ⬜ | | |
-| `RequiresRestart.txt` | ⬜ | | |
-| Externe IP (Dienste, Cache, Benachrichtigung) | 🟡 | `trebuchet-net::external_ip` | Dienste, 6 s, Cache 10 min; Tests. Fehlt: Prüfung alle 10 min und Benachrichtigung (Launcher) |
+| Server-Start (Ablauf 1–10, Prozess-Watcher, Wiederholung, Anhängen an laufende Server, erster Tick) | 🟡 | `trebuchet-launcher` (`launcher::start`, `process`) | Ablauf, Prüfungen, Wiederholung, Anhängen an laufende Server, Warten beim ersten Tick; Tests. Fehlt: Test mit echtem Server unter Windows |
+| Prozesszustände, Hänger-Erkennung, Stopp-Kette (Strg+C → RCon → Fenster → Kill), Statistiken | 🟡 | `trebuchet-launcher` (`process`) | Zustandsautomat, Hänger-Prüfung, Stopp-Kette Strg+C 45 s → RCon 3 min → Fenster → Kill, CPU/RAM (CPU zwischen den Ticks gemessen). Fehlt: Test unter Windows |
+| Launcher-Tick (Reihenfolge, Watchdogs, Wachhalten) | ✅ | `trebuchet-launcher` (`tick_loop`, `launcher::tick`) | 2 s, Wächter 2 min, Reihenfolge des Originals, Wachhalten; GUI-Wächter als Ereignisse (`TickHung`, `TickFailed`) |
+| Nach dem Stopp (Skripte, Backup, Neustart, Absturz-Schutz 3 in 15 min) | ✅ | `trebuchet-launcher` (`launcher::tick`, `guards`, `scripts`, `backup`) | Skripte, Backup beim Herunterfahren, Neustart, Absturz-Schutz 3 in 15 min, Absturzschleifen-Meldung; Tests |
+| Tägliche Neustarts (Bedingungen, Zeitpunkt = Server geht runter) | ✅ | `trebuchet-launcher` (`schedule`) | Startzeiten, Vorlauf, Höchstzahl pro Tag, Mindestlaufzeit; Tests |
+| Neustart-Abläufe (Countdowns, Pause, Verschieben, Abbrechen, Fortsetzen, Dialog-Vorgaben) | 🟡 | `trebuchet-launcher` (`launcher::stop`) | Countdowns mit Warnungen, Pause, Verschieben, Abbrechen mit 30-min-Sperre, Verlängern, Fortsetzen; Tests. Fehlt: Dialoge im Dashboard an den Launcher binden |
+| Updates im laufenden Betrieb (Intervall, Update-Runden, Mods in Benutzung, Skripte vor/nach Update) | ✅ | `trebuchet-launcher` (`launcher::updates`, `guards`) | Intervall, Update-Runden mit gehaltenen Starts und 5-min-Frist, Mods in Benutzung, Skripte vor/nach Update, Warten auf Steam; Tests |
+| `RequiresRestart.txt` | ✅ | `trebuchet-launcher` (`launcher::tick`) | Mit Test |
+| Externe IP (Dienste, Cache, Benachrichtigung) | ✅ | `trebuchet-net::external_ip`, `trebuchet-launcher` | Dienste, 6 s, Cache 10 min; Prüfung alle 10 min während der Server läuft und Discord-Meldung bei Änderung; Tests |
 | Makros (`{servername}` usw.) | ✅ | `trebuchet-data` (`macros`) | Alle Token, Groß-/Kleinschreibung egal, Unbekanntes bleibt; Tests |
-| Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | 🟡 | `trebuchet-ini` (`server`, `server_infos`, `editor`) | Alle Einträge, Lesen der Server-Infos laufender Instanzen, Speichern aus dem Konsolen-Editor (.bak). Fehlt: Aufruf beim Serverstart. Wie im Original werden Zeilenumbrüche in Werten nicht gefiltert (prüfen) |
-| Backups (Shutdown-Backup im DSL-Stil, Sequenz-Backup als Zip) | ⬜ | | |
+| Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | 🟡 | `trebuchet-ini` (`server`, `server_infos`, `editor`) | Alle Einträge, Lesen der Server-Infos laufender Instanzen, Speichern aus dem Konsolen-Editor (.bak). Aufruf beim Serverstart im Launcher. Wie im Original werden Zeilenumbrüche in Werten nicht gefiltert (prüfen) |
+| Backups (Shutdown-Backup im DSL-Stil, Sequenz-Backup als Zip) | ✅ | `trebuchet-launcher` (`backup`) | DSL-Stil beim Herunterfahren, Zip für Sequenz und Client, Tagesordner-Grenze; Tests |
 | Netzwerk-Helfer (Adapter, Port-Test, Verbindungsinfo kopieren) | 🟡 | `trebuchet-net::network_tools` | Adapter, Port-Test, Text der Verbindungsinfo; Tests. Fehlt: Feld in der GUI |
 | Dashboard-Serverkarten und Download-Freigaben (`TaskBlocker`) | ⬜ | | |
 
@@ -80,8 +80,8 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Modell und Ablauf (`ActionType`-Diskriminator, Abbruch, eine Sequenz je Instanz) | 🟡 | `trebuchet-data` (`Sequence`) | Modell mit allen 10 Aktionen, `ActionType` zuerst. Editor in der GUI. Fehlt: Ablauf (Launcher) |
-| Aktionstypen: MainAction, Wait, WaitOnline, WaitOffline, Broadcast, RConCommand, DiscordWebhook, ExecuteProcess, RestRequest, BackupServer | ⬜ | | |
+| Modell und Ablauf (`ActionType`-Diskriminator, Abbruch, eine Sequenz je Instanz) | ✅ | `trebuchet-data` (`Sequence`), `trebuchet-launcher` (`sequence`) | Modell, Editor in der GUI, Ablauf mit Abbruch, eine Sequenz je Instanz |
+| Aktionstypen: MainAction, Wait, WaitOnline, WaitOffline, Broadcast, RConCommand, DiscordWebhook, ExecuteProcess, RestRequest, BackupServer | ✅ | `trebuchet-launcher` (`sequence`) | Alle 10 Aktionen und der interne Countdown hinter `SequenceHost`; `UseShellExecute` über `cmd /c start` |
 | Sequenz-Editor | ✅ | `panels/sequence_editor.rs` | Alle 10 Aktionen mit ihren Feldern, Hinzufügen (sortiert nach Namen), Entfernen, Verschieben (neu), Speichern bei jeder Änderung; im Panel statt eigenem Fenster |
 
 ## 7. RCon, Source Query, Logs, Konsole, Webhooks
