@@ -626,9 +626,11 @@ mod tests {
         let saved = root.path().join("Saved");
         fs::create_dir_all(&saved).unwrap();
         fs::write(saved.join("game.db"), "original save").unwrap();
-        // The failed link leaves a file in the way: the original cannot go back.
+        // The failed link leaves a folder with content in the way, which no system replaces (a lone file in the way
+        // is replaced by the rename on Windows, and the original simply goes back): the original cannot go back.
         let make_link = |source: &Path, _: &Path| {
-            fs::write(source, "half made")?;
+            fs::create_dir_all(source)?;
+            fs::write(source.join("half made"), "x")?;
             Err(io::Error::other("link failed"))
         };
         let error = replace_with_link_using(&saved, root.path(), make_link, remove_half_made_link).unwrap_err();
