@@ -72,9 +72,21 @@ fn localize(text: &Text, library_default: &str, value: &mut String, language: Ui
 /// (`LocalizedDefaults.ConfigTemplates`).
 pub fn config_templates(config: &mut Config) -> [(&'static Text, &'static str, &mut String); 15] {
     [
-        (&texts::DEFAULT_NOTIFICATION_SERVER_CRASH, Config::NOTIFICATION_SERVER_CRASH_DEFAULT, &mut config.notification_server_crash),
-        (&texts::DEFAULT_NOTIFICATION_SERVER_ONLINE, Config::NOTIFICATION_SERVER_ONLINE_DEFAULT, &mut config.notification_server_online),
-        (&texts::DEFAULT_NOTIFICATION_SERVER_STOP, Config::NOTIFICATION_SERVER_STOP_DEFAULT, &mut config.notification_server_stop),
+        (
+            &texts::DEFAULT_NOTIFICATION_SERVER_CRASH,
+            Config::NOTIFICATION_SERVER_CRASH_DEFAULT,
+            &mut config.notification_server_crash,
+        ),
+        (
+            &texts::DEFAULT_NOTIFICATION_SERVER_ONLINE,
+            Config::NOTIFICATION_SERVER_ONLINE_DEFAULT,
+            &mut config.notification_server_online,
+        ),
+        (
+            &texts::DEFAULT_NOTIFICATION_SERVER_STOP,
+            Config::NOTIFICATION_SERVER_STOP_DEFAULT,
+            &mut config.notification_server_stop,
+        ),
         (
             &texts::DEFAULT_NOTIFICATION_SERVER_MANUAL_STOP,
             Config::NOTIFICATION_SERVER_MANUAL_STOP_DEFAULT,
@@ -105,7 +117,11 @@ pub fn config_templates(config: &mut Config) -> [(&'static Text, &'static str, &
             Config::NOTIFICATION_EXTERNAL_IP_CHANGED_DEFAULT,
             &mut config.notification_external_ip_changed,
         ),
-        (&texts::DEFAULT_NOTIFICATION_CRASH_LOOP, Config::NOTIFICATION_CRASH_LOOP_DEFAULT, &mut config.notification_crash_loop),
+        (
+            &texts::DEFAULT_NOTIFICATION_CRASH_LOOP,
+            Config::NOTIFICATION_CRASH_LOOP_DEFAULT,
+            &mut config.notification_crash_loop,
+        ),
         (
             &texts::DEFAULT_NOTIFICATION_MOD_UPDATE_DETECTED,
             Config::NOTIFICATION_MOD_UPDATE_DETECTED_DEFAULT,
@@ -116,7 +132,11 @@ pub fn config_templates(config: &mut Config) -> [(&'static Text, &'static str, &
             Config::NOTIFICATION_TIMED_RESTART_DEFAULT,
             &mut config.notification_timed_restart,
         ),
-        (&texts::DEFAULT_NOTIFICATION_TIMED_STOP, Config::NOTIFICATION_TIMED_STOP_DEFAULT, &mut config.notification_timed_stop),
+        (
+            &texts::DEFAULT_NOTIFICATION_TIMED_STOP,
+            Config::NOTIFICATION_TIMED_STOP_DEFAULT,
+            &mut config.notification_timed_stop,
+        ),
         (
             &texts::DEFAULT_NOTIFICATION_COUNTDOWN_CANCELLED,
             Config::NOTIFICATION_COUNTDOWN_CANCELLED_DEFAULT,
@@ -167,7 +187,8 @@ pub fn localize_profile(profile: &mut ServerProfile, language: UiLanguage) -> bo
         language,
     );
     for warning in &mut profile.restart_warnings {
-        for (text, library_default) in RESTART_WARNING_TEXTS.iter().zip(ServerProfile::RESTART_WARNING_MESSAGES_DEFAULT) {
+        for (text, library_default) in RESTART_WARNING_TEXTS.iter().zip(ServerProfile::RESTART_WARNING_MESSAGES_DEFAULT)
+        {
             if localize(text, library_default, &mut warning.message, language) {
                 changed = true;
                 break;

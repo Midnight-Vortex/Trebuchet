@@ -29,12 +29,14 @@ pub const RCON_PORT: RangeInclusive<i32> = 0..=65535;
 /// `ServerProfile.RConMaxKarma`.
 pub const RCON_MAX_KARMA: RangeInclusive<i32> = 0..=i32::MAX;
 /// `ServerProfile.ThrallMaxRelevantDistance` (0: not written).
-pub const THRALL_MAX_RELEVANT_DISTANCE: RangeInclusive<i32> = 0..=crate::ServerProfile::THRALL_MAX_RELEVANT_DISTANCE_MAXIMUM;
+pub const THRALL_MAX_RELEVANT_DISTANCE: RangeInclusive<i32> =
+    0..=crate::ServerProfile::THRALL_MAX_RELEVANT_DISTANCE_MAXIMUM;
 /// `ClientConnection.Port` (edited inline in the client panel).
 pub const CONNECTION_PORT: RangeInclusive<i32> = 0..=65535;
 /// `Config.UpdateCheckFrequency`: at least 5 minutes.
 pub const UPDATE_CHECK_FREQUENCY: RangeInclusive<TimeSpan> = TimeSpan::from_minutes(5)..=TimeSpan::MAX;
 /// `Config.UpdateRestartCountdown`: 0 to 6 hours.
-pub const UPDATE_RESTART_COUNTDOWN: RangeInclusive<TimeSpan> = TimeSpan::ZERO..=crate::Config::UPDATE_RESTART_COUNTDOWN_MAXIMUM;
+pub const UPDATE_RESTART_COUNTDOWN: RangeInclusive<TimeSpan> =
+    TimeSpan::ZERO..=crate::Config::UPDATE_RESTART_COUNTDOWN_MAXIMUM;
 /// `Config.MaxDownloads`: slider 1 to 16, step 1.
 pub const MAX_DOWNLOADS: RangeInclusive<i32> = 1..=16;

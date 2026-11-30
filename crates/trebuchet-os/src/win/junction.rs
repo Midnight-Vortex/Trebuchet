@@ -134,8 +134,7 @@ pub(crate) fn exists(path: &Path) -> io::Result<bool> {
 /// `JunctionPoint.GetTarget`: the target, without the `\??\` prefix.
 pub(crate) fn target(junction: &Path) -> io::Result<PathBuf> {
     let handle = open_reparse_point(junction, FILE_READ_ATTRIBUTES)?;
-    read_target(&handle)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Path is not a junction point."))
+    read_target(&handle)?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Path is not a junction point."))
 }
 
 /// `OsPlatformWindows.MakeFileSymbolicLink`, last step: `CreateSymbolicLink` with the unprivileged flag (developer
@@ -145,7 +144,11 @@ pub(crate) fn create_file_symlink(link: &Path, target: &Path) -> io::Result<()> 
     let target = wide(target);
     // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
     let ok = unsafe {
-        CreateSymbolicLinkW(link.as_ptr(), target.as_ptr(), SYMBOLIC_LINK_FLAG_FILE | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)
+        CreateSymbolicLinkW(
+            link.as_ptr(),
+            target.as_ptr(),
+            SYMBOLIC_LINK_FLAG_FILE | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+        )
     };
     if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
 }

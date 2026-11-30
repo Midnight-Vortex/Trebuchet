@@ -136,7 +136,8 @@ fn map_name_of(map_path: Option<&str>) -> String {
 fn build_values(context: &MacroContext) -> Vec<(String, String)> {
     let profile = context.profile;
     let process = context.process;
-    let server_name = profile.map(|p| p.server_name.clone()).or_else(|| process.map(|p| p.title.clone())).unwrap_or_default();
+    let server_name =
+        profile.map(|p| p.server_name.clone()).or_else(|| process.map(|p| p.title.clone())).unwrap_or_default();
     let game_port = profile
         .map(|p| p.game_client_port)
         .or_else(|| process.map(|p| p.port))
@@ -175,7 +176,10 @@ fn build_values(context: &MacroContext) -> Vec<(String, String)> {
         ("admin_password", profile.map(|p| p.admin_password.clone()).unwrap_or_default()),
         (
             "rcon_password",
-            profile.map(|p| p.rcon_password.clone()).or_else(|| process.map(|p| p.rcon_password.clone())).unwrap_or_default(),
+            profile
+                .map(|p| p.rcon_password.clone())
+                .or_else(|| process.map(|p| p.rcon_password.clone()))
+                .unwrap_or_default(),
         ),
         ("trebuchet_version", context.app_version.clone()),
         ("dsl_version", context.app_version.clone()),
@@ -185,7 +189,11 @@ fn build_values(context: &MacroContext) -> Vec<(String, String)> {
         ("server_pid", process.map(|p| p.pid.to_string()).unwrap_or_default()),
         (
             "map_name",
-            if context.map_name.is_empty() { map_name_of(profile.map(|p| p.map.as_str())) } else { context.map_name.clone() },
+            if context.map_name.is_empty() {
+                map_name_of(profile.map(|p| p.map.as_str()))
+            } else {
+                context.map_name.clone()
+            },
         ),
         ("date_now_iso", context.now_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
         ("date_now_human", format_full_short(&context.now_local, &context.culture)),
@@ -281,10 +289,17 @@ mod tests {
             max_players: 20,
         };
         let ctx = MacroContext { external_ip: "5.6.7.8".into(), ..context(None, Some(&process)) };
-        assert_eq!(expand("{servername} {ip}:{game_port} {steam_port} {rcon_port} {rcon_password} {max_players} {map_name}", &ctx), "Running 5.6.7.8:7779 27017 25577 p 20 ");
+        assert_eq!(
+            expand(
+                "{servername} {ip}:{game_port} {steam_port} {rcon_port} {rcon_password} {max_players} {map_name}",
+                &ctx
+            ),
+            "Running 5.6.7.8:7779 27017 25577 p 20 "
+        );
         let empty = context(None, None);
         assert_eq!(expand("{servername}|{game_port}|{players}|{server_pid}|{max_players}", &empty), "|7777|0||0");
-        let multi_home = ServerProfile { enable_multi_home: true, multi_home_address: " 10.0.0.5 ".into(), ..Default::default() };
+        let multi_home =
+            ServerProfile { enable_multi_home: true, multi_home_address: " 10.0.0.5 ".into(), ..Default::default() };
         assert_eq!(expand("{ip}", &context(Some(&multi_home), None)), "10.0.0.5");
         assert_eq!(expand("no tokens", &empty), "no tokens");
         assert_eq!(expand("", &empty), "");

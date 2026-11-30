@@ -98,7 +98,13 @@ impl AppPaths {
 
     /// Paths of the settings with the standard folders of the system.
     pub fn from_config(config: &Config, edition: GameEdition) -> Self {
-        Self::new(edition, &config.profile_directory, &config.data_directory, default_profile_root(), default_data_root())
+        Self::new(
+            edition,
+            &config.profile_directory,
+            &config.data_directory,
+            default_profile_root(),
+            default_data_root(),
+        )
     }
 
     /// The edition.
@@ -125,7 +131,8 @@ impl AppPaths {
     /// Port of `AppSetup.IsDataDirectoryAvailable`: false when the settings name a profile directory whose edition
     /// folder is missing (drive not connected, folder deleted): Trebuchet must not start and create empty saves.
     pub fn is_profile_root_available(&self) -> bool {
-        self.profile_directory.trim().is_empty() || Path::new(&self.profile_directory).join(self.version_folder()).is_dir()
+        self.profile_directory.trim().is_empty()
+            || Path::new(&self.profile_directory).join(self.version_folder()).is_dir()
     }
 
     /// Port of `AppSetup.GetCommonAppDataDirectory`: the data directory of the settings when it is valid
@@ -219,11 +226,7 @@ impl AppPaths {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
-        crate::text::eq_ignore_case(&a.to_string_lossy(), &b.to_string_lossy())
-    } else {
-        a == b
-    }
+    if cfg!(windows) { crate::text::eq_ignore_case(&a.to_string_lossy(), &b.to_string_lossy()) } else { a == b }
 }
 
 #[cfg(test)]
@@ -241,7 +244,10 @@ mod tests {
         assert_eq!(legacy.profile_folder(ProfileKind::ModList), Path::new("docs").join("Live").join("Modlists"));
         assert_eq!(legacy.backup_directory(), Path::new("docs").join("Backups"));
         assert_eq!(legacy.server_instance_path(), Path::new("programdata").join("Live").join("ServerInstances"));
-        assert_eq!(legacy.instance_path(2), Path::new("programdata").join("Live").join("ServerInstances").join("Instance_2"));
+        assert_eq!(
+            legacy.instance_path(2),
+            Path::new("programdata").join("Live").join("ServerInstances").join("Instance_2")
+        );
         assert_eq!(legacy.workshop_folder(), Path::new("programdata").join("Workshop"));
         assert_eq!(legacy.start_dates_path(), legacy.server_instance_path().join("start-dates.json"));
 
@@ -250,7 +256,10 @@ mod tests {
         assert_eq!(ptc.backup_directory(), Path::new("docs").join("EnhancedPTC").join("Backups"));
         assert_eq!(ptc.primary_junction(), Path::new("programdata").join("GameSaved"));
         assert_eq!(ptc.instance_binary(0).file_name().unwrap(), "ConanSandboxServer.exe");
-        assert_eq!(config_path(Path::new("cfg"), GameEdition::Enhanced), Path::new("cfg").join("settings.enhanced.json"));
+        assert_eq!(
+            config_path(Path::new("cfg"), GameEdition::Enhanced),
+            Path::new("cfg").join("settings.enhanced.json")
+        );
     }
 
     #[test]

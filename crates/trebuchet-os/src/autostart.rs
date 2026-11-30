@@ -81,11 +81,11 @@ mod tests {
         assert_eq!(auto_start_name(GameEdition::Enhanced), "TotTrebuchetEnhanced");
         assert_eq!(auto_start_name(GameEdition::EnhancedPtc), "TotTrebuchetEnhancedPTC");
         let exe = Path::new(r"C:\Program Files\Trebuchet\Trebuchet.exe");
+        assert_eq!(auto_start_value(exe, GameEdition::Legacy), r#""C:\Program Files\Trebuchet\Trebuchet.exe" --live"#);
         assert_eq!(
-            auto_start_value(exe, GameEdition::Legacy),
-            r#""C:\Program Files\Trebuchet\Trebuchet.exe" --live"#
+            auto_start_value(exe, GameEdition::Enhanced),
+            r#""C:\Program Files\Trebuchet\Trebuchet.exe" --enhanced"#
         );
-        assert_eq!(auto_start_value(exe, GameEdition::Enhanced), r#""C:\Program Files\Trebuchet\Trebuchet.exe" --enhanced"#);
         assert_eq!(
             auto_start_value(exe, GameEdition::EnhancedPtc),
             r#""C:\Program Files\Trebuchet\Trebuchet.exe" --enhanced --ptc"#

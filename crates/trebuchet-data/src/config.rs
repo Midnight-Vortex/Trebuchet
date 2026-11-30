@@ -161,7 +161,8 @@ impl Config {
     pub const NOTIFICATION_TIMED_RESTART_DEFAULT: &'static str =
         "{servername} restarts in {minutes} min. Reason: {reason}";
     /// `NotificationTimedStopDefault`.
-    pub const NOTIFICATION_TIMED_STOP_DEFAULT: &'static str = "{servername} shuts down in {minutes} min. Reason: {reason}";
+    pub const NOTIFICATION_TIMED_STOP_DEFAULT: &'static str =
+        "{servername} shuts down in {minutes} min. Reason: {reason}";
     /// `NotificationCountdownCancelledDefault`.
     pub const NOTIFICATION_COUNTDOWN_CANCELLED_DEFAULT: &'static str =
         "The announced restart or shutdown of {servername} is cancelled.";
@@ -214,7 +215,9 @@ impl Config {
     /// profile with this URI. A profile in this list must not be deleted ("profile in use by instances").
     pub fn instances_using(&self, uri: &str) -> Vec<usize> {
         (0..usize::try_from(self.server_instance_count).unwrap_or(0))
-            .filter(|&i| is_same_reference(self.instance_profile(i), uri) || is_same_reference(self.instance_modlist(i), uri))
+            .filter(|&i| {
+                is_same_reference(self.instance_profile(i), uri) || is_same_reference(self.instance_modlist(i), uri)
+            })
             .collect()
     }
 

@@ -96,10 +96,7 @@ mod tests {
             restart_arguments(&["--catapult", "--ptc"], GameEdition::EnhancedPtc),
             ["--catapult", "--ptc", "--enhanced", "--restart"]
         );
-        assert_eq!(
-            restart_arguments(&["--enhanced", "--restart"], GameEdition::Enhanced),
-            ["--enhanced", "--restart"]
-        );
+        assert_eq!(restart_arguments(&["--enhanced", "--restart"], GameEdition::Enhanced), ["--enhanced", "--restart"]);
     }
 
     #[test]

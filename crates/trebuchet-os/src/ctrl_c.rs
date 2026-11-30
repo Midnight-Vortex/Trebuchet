@@ -185,9 +185,8 @@ pub fn send_ctrl_c_with(program: &Path, pid: u32, timeout: Duration) -> CtrlCOut
 pub(crate) fn is_only_server(ids: &[u32], pid: u32, own: u32, name_of: impl Fn(u32) -> Option<String>) -> bool {
     let server = Path::new(trebuchet_core::constants::FILE_SERVER_BIN).file_stem().unwrap_or_default();
     !ids.iter().filter(|&&id| id != pid && id != own).any(|&id| {
-        name_of(id).is_some_and(|name| {
-            Path::new(&name).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(server))
-        })
+        name_of(id)
+            .is_some_and(|name| Path::new(&name).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(server)))
     })
 }
 

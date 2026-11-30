@@ -28,7 +28,15 @@ pub(crate) fn crypt(data: &[u8], entropy: &[u8], protect: bool) -> io::Result<Ve
         if protect {
             CryptProtectData(&input, null(), &entropy_blob, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
         } else {
-            CryptUnprotectData(&input, null_mut(), &entropy_blob, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                &entropy_blob,
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         }
     };
     if ok == 0 {

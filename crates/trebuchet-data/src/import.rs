@@ -78,11 +78,12 @@ pub fn parse_json_import(data: &str) -> Result<ModlistExport, ImportError> {
         other => return Err(ImportError::InvalidJson(format!("expected an object, found {other}"))),
     };
     let mut modlist = Vec::new();
-    // The last property of a matching name wins, like System.Text.Json.
-    if let Some((_, list)) = object.iter().filter(|(key, _)| crate::text::eq_ignore_case(key, "Modlist")).last() {
+    // One matching property is used (System.Text.Json takes the last one of the text).
+    if let Some((_, list)) = object.iter().rfind(|(key, _)| crate::text::eq_ignore_case(key, "Modlist")) {
         let entries = list.as_array().ok_or_else(|| ImportError::InvalidJson("Modlist is not a list".into()))?;
         for entry in entries {
-            let text = entry.as_str().ok_or_else(|| ImportError::InvalidJson("Modlist entries must be texts".into()))?;
+            let text =
+                entry.as_str().ok_or_else(|| ImportError::InvalidJson("Modlist entries must be texts".into()))?;
             modlist.push(parse_json_entry(text)?);
         }
     }
@@ -160,7 +161,12 @@ pub fn export_as(
 /// itself when it cannot be resolved) and the parse of the edited text (`parse_text_import`, repeated by the GUI until
 /// it parses or the user cancels).
 pub fn edit_text(profile: &ModListProfile, resolve: impl Fn(&str) -> Option<String>) -> String {
-    profile.modlist.iter().map(|entry| resolve(entry).unwrap_or_else(|| entry.clone())).collect::<Vec<_>>().join(NEW_LINE)
+    profile
+        .modlist
+        .iter()
+        .map(|entry| resolve(entry).unwrap_or_else(|| entry.clone()))
+        .collect::<Vec<_>>()
+        .join(NEW_LINE)
 }
 
 #[cfg(test)]
@@ -197,7 +203,7 @@ mod tests {
         assert_eq!(detect_format("hello"), ImportFormat::Invalid);
         assert_eq!(import_auto("1\n2").unwrap().modlist, ["1", "2"]);
         assert_eq!(import_auto("hello"), Err(ImportError::NoImporter));
-        assert_eq!(import_as("1", ImportFormat::Json).is_err(), true);
+        assert!(import_as("1", ImportFormat::Json).is_err());
     }
 
     #[test]

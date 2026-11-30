@@ -25,7 +25,8 @@ pub enum ProfileKind {
 
 impl ProfileKind {
     /// Every kind.
-    pub const ALL: [ProfileKind; 4] = [ProfileKind::Client, ProfileKind::Server, ProfileKind::ModList, ProfileKind::Sync];
+    pub const ALL: [ProfileKind; 4] =
+        [ProfileKind::Client, ProfileKind::Server, ProfileKind::ModList, ProfileKind::Sync];
 
     /// Host of the reference URI (`Constants.Uri*Host`).
     pub fn uri_host(self) -> &'static str {

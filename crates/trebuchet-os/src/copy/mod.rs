@@ -348,7 +348,12 @@ struct Job<'a> {
     io: Mutex<(f64, u64)>,
 }
 
-fn copy_core(source: &Path, destination: &Path, token: &CancellationToken, options: CopyOptions) -> Result<(), CopyError> {
+fn copy_core(
+    source: &Path,
+    destination: &Path,
+    token: &CancellationToken,
+    options: CopyOptions,
+) -> Result<(), CopyError> {
     let source = crate::path::full_path(source)?;
     let destination = crate::path::full_path(destination)?;
     if crate::path::overlaps(&source, &destination) {

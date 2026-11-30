@@ -24,7 +24,10 @@ pub fn open_exclusive(path: &Path) -> io::Result<File> {
     let file = options.open(path)?;
     #[cfg(unix)]
     if !crate::unix::lock::try_lock_exclusive(&file)? {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("{} is used by another process", path.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("{} is used by another process", path.display()),
+        ));
     }
     Ok(file)
 }

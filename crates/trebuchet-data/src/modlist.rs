@@ -68,7 +68,11 @@ pub fn try_parse_mod_id(entry: &str) -> Option<u64> {
     if let Some(id) = parse_u64(entry) {
         return Some(id);
     }
-    if path::extension(entry) == PAK_EXTENSION { try_parse_file_mod_id(entry) } else { try_parse_directory_mod_id(entry) }
+    if path::extension(entry) == PAK_EXTENSION {
+        try_parse_file_mod_id(entry)
+    } else {
+        try_parse_directory_mod_id(entry)
+    }
 }
 
 /// The workshop IDs of a mod list (`AppFilesEx.GetModsFromList`): entries that [`try_parse_mod_id`] understands.
@@ -86,7 +90,10 @@ fn files_in(folder: &Path, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         .map(|e| e.path())
         .collect();
     files.sort_by(|a, b| {
-        crate::text::cmp_ignore_case(&a.file_name().unwrap_or_default().to_string_lossy(), &b.file_name().unwrap_or_default().to_string_lossy())
+        crate::text::cmp_ignore_case(
+            &a.file_name().unwrap_or_default().to_string_lossy(),
+            &b.file_name().unwrap_or_default().to_string_lossy(),
+        )
     });
     files
 }
@@ -127,7 +134,8 @@ fn resolve_mod(workshop_folder: &Path, app_id: u32, entry: &str) -> Option<Strin
 /// mod); a path in a numbered folder is resolved the same way; any other path must exist.
 /// `workshop_folder` is `AppPaths::workshop_folder` (`<data directory>/Workshop`).
 pub fn resolve_mod_path(workshop_folder: &Path, entry: &str) -> Option<String> {
-    resolve_mod(workshop_folder, APP_ID_LIVE_CLIENT, entry).or_else(|| resolve_mod(workshop_folder, APP_ID_PTC_CLIENT, entry))
+    resolve_mod(workshop_folder, APP_ID_LIVE_CLIENT, entry)
+        .or_else(|| resolve_mod(workshop_folder, APP_ID_PTC_CLIENT, entry))
 }
 
 /// The workshop folder below a data directory (`AppSetup.GetWorkshopFolder`).
@@ -175,7 +183,11 @@ mod tests {
     fn profile_json() {
         let profile = ModListProfile { modlist: vec!["123".into(), r"C:\mods\x.pak".into()] };
         let json = to_string_indented(&profile).unwrap();
-        assert_eq!(json, "{\n  \"Modlist\": [\n    \"123\",\n    \"C:\\\\mods\\\\x.pak\"\n  ]\n}".replace('\n', crate::json::NEW_LINE));
+        assert_eq!(
+            json,
+            "{\n  \"Modlist\": [\n    \"123\",\n    \"C:\\\\mods\\\\x.pak\"\n  ]\n}"
+                .replace('\n', crate::json::NEW_LINE)
+        );
         assert_eq!(from_json_str::<ModListProfile>(&json).unwrap(), profile);
         assert_eq!(profile.workshop_mods(), [123]);
         assert_eq!(from_json_str::<ModListProfile>(r#"{"Modlist":null}"#).unwrap(), ModListProfile::default());
@@ -203,7 +215,10 @@ mod tests {
         assert_eq!(resolve_mod_path(&workshop, &local_text), Some(local_text.clone()));
         assert_eq!(resolve_mod_path(&workshop, "missing.pak"), None);
         let in_numbered = legacy.join("other.pak").to_string_lossy().into_owned();
-        assert_eq!(resolve_mod_path(&workshop, &in_numbered), Some(legacy.join("A.pak").to_string_lossy().into_owned()));
+        assert_eq!(
+            resolve_mod_path(&workshop, &in_numbered),
+            Some(legacy.join("A.pak").to_string_lossy().into_owned())
+        );
         assert!(resolve_mod_paths(&workshop, &["111", "333"], true).is_err());
         assert_eq!(resolve_mod_paths(&workshop, &["333"], false).unwrap(), ["333"]);
     }

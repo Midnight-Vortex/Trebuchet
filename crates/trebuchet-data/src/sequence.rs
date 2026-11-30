@@ -171,7 +171,11 @@ impl DiscordWebhookAction {
 
 impl Default for DiscordWebhookAction {
     fn default() -> Self {
-        DiscordWebhookAction { message: String::new(), discord_web_hook: Self::PLACEHOLDER.into(), cancel_on_failure: false }
+        DiscordWebhookAction {
+            message: String::new(),
+            discord_web_hook: Self::PLACEHOLDER.into(),
+            cancel_on_failure: false,
+        }
     }
 }
 
@@ -270,7 +274,11 @@ impl RestRequestAction {
 
     /// The timeout used: a zero, negative or too long one (an infinite one in a save) becomes 5 minutes.
     pub fn effective_timeout(&self) -> TimeSpan {
-        if self.time_out <= TimeSpan::ZERO || self.time_out > Self::MAX_TIME_OUT { Self::MAX_TIME_OUT } else { self.time_out }
+        if self.time_out <= TimeSpan::ZERO || self.time_out > Self::MAX_TIME_OUT {
+            Self::MAX_TIME_OUT
+        } else {
+            self.time_out
+        }
     }
 
     /// Port of `ParseHeaders`: one header per line (`Environment.NewLine`), name and value split at the first colon
@@ -422,7 +430,10 @@ mod tests {
     #[test]
     fn expand_replaces_reason_after_the_macros() {
         let upper = |text: &str| text.replace("{servername}", "Exiles");
-        assert_eq!(expand_sequence_text("{servername}: {Reason} {reason}", "Update", Some(&upper)), "Exiles: Update {reason}");
+        assert_eq!(
+            expand_sequence_text("{servername}: {Reason} {reason}", "Update", Some(&upper)),
+            "Exiles: Update {reason}"
+        );
         assert_eq!(expand_sequence_text("{Reason}", "Mods", None), "Mods");
     }
 }

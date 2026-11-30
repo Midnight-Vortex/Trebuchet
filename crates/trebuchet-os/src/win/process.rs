@@ -21,8 +21,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetPriorityClass, GetProcessAffinityMask, GetProcessTimes, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
-    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, SetPriorityClass, SetProcessAffinityMask, TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    PROCESS_VM_READ, QueryFullProcessImageNameW, SetPriorityClass, SetProcessAffinityMask, TerminateProcess,
     WaitForSingleObject,
 };
 
@@ -55,7 +55,7 @@ pub(crate) fn snapshot() -> io::Result<Vec<Entry>> {
             parent_pid: entry.th32ParentProcessID,
             name: OsString::from_wide(&entry.szExeFile[..length]).to_string_lossy().into_owned(),
         });
-        // SAFETY: as above.
+        // SAFETY: `snapshot` is open and `entry` is a writable PROCESSENTRY32W with `dwSize` set.
         ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
     }
     Ok(entries)
@@ -133,10 +133,11 @@ pub(crate) fn memory(pid: u32) -> Option<(u64, u64)> {
         Ok(None) => return None,
         Err(_) => open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()??,
     };
-    let mut counters = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    let mut counters =
+        PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
     // SAFETY: `handle` is open with query rights and `counters` is writable with `cb` set to its size.
     let ok = unsafe { K32GetProcessMemoryInfo(handle.as_raw_handle(), &mut counters, counters.cb) };
-    (ok != 0).then(|| (counters.WorkingSetSize as u64, counters.PeakWorkingSetSize as u64))
+    (ok != 0).then_some((counters.WorkingSetSize as u64, counters.PeakWorkingSetSize as u64))
 }
 
 /// The process has not exited (a process that exists but cannot be opened counts as alive, like `IsPidAlive`).

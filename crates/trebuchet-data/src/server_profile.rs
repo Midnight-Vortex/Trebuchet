@@ -465,8 +465,12 @@ mod tests {
         assert_eq!(profile.restart_warnings[2].before, TimeSpan::from_minutes(1));
         let json = to_string_indented(&profile).unwrap();
         assert!(json.contains("\"AutoRestartMinUptime\": \"02:00:00\""));
-        assert!(json.contains("\"AutoRestartDailyTime\": [\n    \"12:00:00\"\n  ]".replace('\n', crate::json::NEW_LINE).as_str()));
-        assert!(json.contains("\"StartingSequence\": {\n    \"Actions\": []\n  }".replace('\n', crate::json::NEW_LINE).as_str()));
+        assert!(json.contains(
+            "\"AutoRestartDailyTime\": [\n    \"12:00:00\"\n  ]".replace('\n', crate::json::NEW_LINE).as_str()
+        ));
+        assert!(json.contains(
+            "\"StartingSequence\": {\n    \"Actions\": []\n  }".replace('\n', crate::json::NEW_LINE).as_str()
+        ));
         assert_eq!(from_json_str::<ServerProfile>(&json).unwrap(), profile);
         assert_eq!(from_json_str::<ServerProfile>("{}").unwrap(), profile);
     }
@@ -490,7 +494,10 @@ mod tests {
         };
         assert_eq!(profile.discord_web_hooks(), ["https://a/1", "https://b/2", "https://c/3"]);
         assert_eq!(profile.rcon_broadcast_command(), "totpop");
-        assert_eq!(ServerProfile { rcon_broadcast_method: 7, ..Default::default() }.rcon_broadcast_command(), "broadcast");
+        assert_eq!(
+            ServerProfile { rcon_broadcast_method: 7, ..Default::default() }.rcon_broadcast_command(),
+            "broadcast"
+        );
     }
 
     #[test]

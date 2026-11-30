@@ -43,7 +43,15 @@ pub(crate) fn get_string(sub_key: &str, value: &str) -> io::Result<Option<String
         let mut bytes = (buffer.len() * 2) as u32;
         // SAFETY: `name` is NUL-terminated, `buffer` holds `bytes` writable bytes, `bytes` is writable.
         let code = unsafe {
-            RegGetValueW(key.0, null(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), buffer.as_mut_ptr().cast(), &mut bytes)
+            RegGetValueW(
+                key.0,
+                null(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut bytes,
+            )
         };
         match code {
             ERROR_SUCCESS => {

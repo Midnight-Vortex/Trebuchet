@@ -15,7 +15,9 @@ use std::fs;
 use std::io;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use trebuchet_core::constants::{EXAMPLE_SERVER_PROFILE_NAMES, FILE_GAME_LOG, FILE_PROFILE_CONFIG, FOLDER_GAME_SAVE_LOG};
+use trebuchet_core::constants::{
+    EXAMPLE_SERVER_PROFILE_NAMES, FILE_GAME_LOG, FILE_PROFILE_CONFIG, FOLDER_GAME_SAVE_LOG,
+};
 
 /// A profile document and its kind (`ProfileFile<T>` with its file handler).
 pub trait Profile: JsonDocument {
@@ -120,9 +122,7 @@ impl<T: Profile> ProfileStore<T> {
 
     /// Port of `GetGameLogs`: `<base>/<name>/Logs/ConanSandbox.log` of a save; `None` for lists.
     pub fn game_log(&self, name: &str) -> Option<PathBuf> {
-        T::KIND
-            .uses_sub_folders()
-            .then(|| self.base_folder.join(name).join(FOLDER_GAME_SAVE_LOG).join(FILE_GAME_LOG))
+        T::KIND.uses_sub_folders().then(|| self.base_folder.join(name).join(FOLDER_GAME_SAVE_LOG).join(FILE_GAME_LOG))
     }
 
     /// Port of `GetList`: the folders (saves) or `*.json` files (lists, name without `.json`), sorted like a Windows
@@ -436,7 +436,10 @@ mod tests {
         assert!(!servers.exists("Missing"));
         assert!(!dir.path().join("Missing").exists(), "no folder is made for a missing save");
         assert!(!servers.exists("") && !dir.path().join("profile.json").exists(), "an empty name is no save");
-        assert_eq!(servers.game_log("Exiles 3.0"), Some(dir.path().join("Exiles 3.0").join("Logs").join("ConanSandbox.log")));
+        assert_eq!(
+            servers.game_log("Exiles 3.0"),
+            Some(dir.path().join("Exiles 3.0").join("Logs").join("ConanSandbox.log"))
+        );
         assert_eq!(servers.load("Exiles 3.0").unwrap(), ServerProfile::default());
         assert!(servers.size("Exiles 3.0") > 0);
         assert_eq!(servers.resolve("Missing").unwrap(), "Default");
@@ -492,7 +495,10 @@ mod tests {
         mods.export("C", &export).unwrap();
         let imported = mods.import_file(&export, "D").unwrap();
         assert_eq!(imported.modlist, ["1", "2"]);
-        assert!(matches!(mods.import_json("{\"Modlist\": 5}", "E"), Err(ProfileError::Json(JsonFileError::Mismatch { .. }))));
+        assert!(matches!(
+            mods.import_json("{\"Modlist\": 5}", "E"),
+            Err(ProfileError::Json(JsonFileError::Mismatch { .. }))
+        ));
         assert!(matches!(mods.import_json("null", "E"), Err(ProfileError::Json(_))));
         assert!(!mods.path("E").exists());
 

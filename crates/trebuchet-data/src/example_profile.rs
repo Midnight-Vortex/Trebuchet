@@ -8,9 +8,7 @@ use crate::files::ProfileStore;
 use crate::files::store::ProfileError;
 use crate::localized::{UiLanguage, restart_warnings, restarted_message};
 use crate::log_filters::ensure_required_server_filters;
-use crate::sequence::{
-    BroadcastAction, DiscordWebhookAction, MainAction, Sequence, SequenceAction, WaitOnlineAction,
-};
+use crate::sequence::{BroadcastAction, DiscordWebhookAction, MainAction, Sequence, SequenceAction, WaitOnlineAction};
 use crate::server_profile::{RestartWarning, ServerProfile};
 use crate::texts;
 use std::fs;
@@ -83,7 +81,10 @@ pub fn example_profile(language: UiLanguage, name: &str, script_path: &str) -> S
         starting_sequence: Sequence {
             actions: vec![
                 SequenceAction::MainAction(MainAction {}),
-                SequenceAction::WaitOnline(WaitOnlineAction { time_out: TimeSpan::from_minutes(10), ..Default::default() }),
+                SequenceAction::WaitOnline(WaitOnlineAction {
+                    time_out: TimeSpan::from_minutes(10),
+                    ..Default::default()
+                }),
                 SequenceAction::Broadcast(BroadcastAction {
                     message: texts::EXAMPLE_MESSAGE_ONLINE.get(language).into(),
                     send_rcon: true,
@@ -158,7 +159,10 @@ mod tests {
         let readme = fs::read_to_string(dir.path().join("Beispiel-Alle-Optionen").join("LIESMICH.txt")).unwrap();
         assert!(readme.contains("\r\n") && !readme.replace("\r\n", "").contains('\n'));
         let webhook = Regex::new(r"https://(?:\w+\.)?discord(?:app)?\.com/api/webhooks/([0-9]+)/([\w-]+)").unwrap();
-        assert!(!example.discord_web_hooks().iter().any(|hook| webhook.is_match(hook)), "the placeholder is never called");
+        assert!(
+            !example.discord_web_hooks().iter().any(|hook| webhook.is_match(hook)),
+            "the placeholder is never called"
+        );
 
         assert_eq!(create_example_if_missing(&servers, UiLanguage::German).unwrap(), None, "never overwritten");
         assert_eq!(create_example_if_missing(&servers, UiLanguage::English).unwrap(), None, "another language counts");

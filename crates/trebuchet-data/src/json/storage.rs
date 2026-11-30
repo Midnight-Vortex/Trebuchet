@@ -273,7 +273,11 @@ pub fn save_file<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), Js
     save_file_with_backup(path, value, true)
 }
 
-fn save_file_with_backup<T: Serialize + ?Sized>(path: &Path, value: &T, keep_backup: bool) -> Result<(), JsonFileError> {
+fn save_file_with_backup<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    keep_backup: bool,
+) -> Result<(), JsonFileError> {
     let json = to_string_indented(value)?;
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(folder).map_err(|e| JsonFileError::io(path, e))?;

@@ -33,11 +33,8 @@ fn digits(text: &str, count: usize) -> Option<u32> {
 /// A time with an offset is converted to UTC; a time without one is taken as UTC (the C# code only compares such
 /// values with `DateTime.UtcNow`). Digits beyond the seventh of the fraction are dropped.
 pub fn parse_iso(text: &str) -> Option<DateTime<Utc>> {
-    let date = NaiveDate::from_ymd_opt(
-        digits(text, 4)? as i32,
-        digits(text.get(5..)?, 2)?,
-        digits(text.get(8..)?, 2)?,
-    )?;
+    let date =
+        NaiveDate::from_ymd_opt(digits(text, 4)? as i32, digits(text.get(5..)?, 2)?, digits(text.get(8..)?, 2)?)?;
     if text.as_bytes().get(4) != Some(&b'-') || text.as_bytes().get(7) != Some(&b'-') {
         return None;
     }

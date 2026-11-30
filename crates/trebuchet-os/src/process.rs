@@ -697,11 +697,14 @@ mod imp {
 
     impl Handle {
         pub(super) fn open(pid: u32) -> io::Result<Option<Self>> {
-            Ok(process::stat(pid).filter(|s| s.state != 'Z' && s.state != 'X').map(|s| Self { pid, start_ticks: s.start_ticks }))
+            Ok(process::stat(pid)
+                .filter(|s| s.state != 'Z' && s.state != 'X')
+                .map(|s| Self { pid, start_ticks: s.start_ticks }))
         }
 
         pub(super) fn has_exited(&self) -> bool {
-            process::stat(self.pid).is_none_or(|s| s.start_ticks != self.start_ticks || s.state == 'Z' || s.state == 'X')
+            process::stat(self.pid)
+                .is_none_or(|s| s.start_ticks != self.start_ticks || s.state == 'Z' || s.state == 'X')
         }
 
         pub(super) fn exit_code(&self) -> Option<u32> {
@@ -709,7 +712,9 @@ mod imp {
         }
 
         pub(super) fn start_time(&self) -> Option<SystemTime> {
-            process::stat(self.pid).filter(|s| s.start_ticks == self.start_ticks).and_then(|s| process::start_time_of(&s))
+            process::stat(self.pid)
+                .filter(|s| s.start_ticks == self.start_ticks)
+                .and_then(|s| process::start_time_of(&s))
         }
 
         pub(super) fn wait_timeout(&self, timeout: Duration) -> bool {
@@ -738,7 +743,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn exe(path: &str) -> PathBuf {
-        if cfg!(windows) { PathBuf::from(format!(r"C:\{}", path.replace('/', "\\"))) } else { PathBuf::from(format!("/{path}")) }
+        if cfg!(windows) {
+            PathBuf::from(format!(r"C:\{}", path.replace('/', "\\")))
+        } else {
+            PathBuf::from(format!("/{path}"))
+        }
     }
 
     fn info(pid: u32, executable: &str, start: SystemTime) -> ProcessInfo {
@@ -759,7 +768,8 @@ mod tests {
         assert_eq!(ProcessPriority::from_profile(3), Some(ProcessPriority::RealTime));
         assert_eq!(ProcessPriority::from_profile(4), None);
         assert_eq!(ProcessPriority::from_profile(17), Some(ProcessPriority::Normal));
-        for p in [ProcessPriority::Normal, ProcessPriority::AboveNormal, ProcessPriority::High, ProcessPriority::RealTime]
+        for p in
+            [ProcessPriority::Normal, ProcessPriority::AboveNormal, ProcessPriority::High, ProcessPriority::RealTime]
         {
             assert_eq!(ProcessPriority::from_win32_class(p.win32_class()), Some(p));
             assert_eq!(ProcessPriority::from_unix_nice(p.unix_nice()), p);
@@ -778,7 +788,8 @@ mod tests {
 
     #[test]
     fn cpu_percent_divides_by_all_processors() {
-        let percent = cpu_percent(Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(250), 4);
+        let percent =
+            cpu_percent(Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(250), 4);
         assert!((percent - 20.0).abs() < 1e-9);
         assert_eq!(cpu_percent(Duration::ZERO, Duration::ZERO, Duration::ZERO, 4), 0.0);
         assert_eq!(cpu_percent(Duration::from_secs(2), Duration::from_secs(1), Duration::from_secs(1), 1), 0.0);
@@ -914,11 +925,8 @@ mod tests {
     fn finds_and_kills_a_real_child_process() {
         let (program, args): (&str, &[&str]) =
             if cfg!(windows) { ("ping", &["-n", "30", "127.0.0.1"]) } else { ("sleep", &["30"]) };
-        let mut child = std::process::Command::new(program)
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child =
+            std::process::Command::new(program).args(args).stdout(std::process::Stdio::null()).spawn().unwrap();
         let pid = child.id();
         assert!(is_pid_alive(pid));
         let found = process_by_pid(pid).unwrap().expect("the child is listed");

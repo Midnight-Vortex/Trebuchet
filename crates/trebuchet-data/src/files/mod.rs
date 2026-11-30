@@ -8,8 +8,12 @@ pub mod refs;
 pub mod store;
 
 pub use names::{NameError, free_profile_name, validate_client_save_name, validate_profile_name};
-pub use paths::{AppPaths, app_config_dir, config_path, default_data_root, default_profile_root, is_directory_valid_for_data};
-pub use refs::{ProfileKind, ProfileRef, connection_uri, parse_client_connection_ref, parse_connection_ref, parse_mod_list_ref};
+pub use paths::{
+    AppPaths, app_config_dir, config_path, default_data_root, default_profile_root, is_directory_valid_for_data,
+};
+pub use refs::{
+    ProfileKind, ProfileRef, connection_uri, parse_client_connection_ref, parse_connection_ref, parse_mod_list_ref,
+};
 pub use store::{Profile, ProfileError, ProfileStore};
 
 use crate::client_profile::{ClientConnection, ClientProfile};
@@ -85,7 +89,9 @@ impl AppFiles {
                     None => Ok(ProfileRef::new(ProfileKind::ModList, self.mods.default_name()?)),
                 }
             }
-            Some(r) if r.kind == ProfileKind::ModList => Ok(ProfileRef::new(ProfileKind::ModList, self.mods.resolve(&r.name)?)),
+            Some(r) if r.kind == ProfileKind::ModList => {
+                Ok(ProfileRef::new(ProfileKind::ModList, self.mods.resolve(&r.name)?))
+            }
             _ => Ok(ProfileRef::new(ProfileKind::ModList, self.mods.default_name()?)),
         }
     }
@@ -181,14 +187,21 @@ mod tests {
     fn mod_list_selection_fallbacks() {
         let dir = tempfile::tempdir().unwrap();
         let (_, files) = files(dir.path());
-        files.mods.save("Alpha", &ModListProfile { modlist: vec!["1".into(), r"x\2\m.pak".into(), "y".into()] }).unwrap();
+        files
+            .mods
+            .save("Alpha", &ModListProfile { modlist: vec!["1".into(), r"x\2\m.pak".into(), "y".into()] })
+            .unwrap();
         let alpha = ProfileRef::new(ProfileKind::ModList, "Alpha");
 
         assert_eq!(files.resolve_mod_list("trebuchet://mods/Alpha").unwrap(), alpha);
         assert_eq!(files.resolve_mod_list("Alpha").unwrap(), alpha, "legacy plain name");
         assert_eq!(files.resolve_mod_list("").unwrap(), alpha, "the first mod list is the default");
         assert_eq!(files.resolve_mod_list("trebuchet://mods/Gone").unwrap(), alpha);
-        assert_eq!(files.resolve_mod_list("trebuchet://sync/Gone").unwrap(), alpha, "no sync list: the default mod list");
+        assert_eq!(
+            files.resolve_mod_list("trebuchet://sync/Gone").unwrap(),
+            alpha,
+            "no sync list: the default mod list"
+        );
         assert!(files.sync.list().is_empty(), "a deleted sync list is not recreated");
 
         files.sync.save("Second", &SyncProfile { modlist: vec!["7".into()], ..Default::default() }).unwrap();
@@ -207,8 +220,12 @@ mod tests {
     fn connection_sources() {
         let dir = tempfile::tempdir().unwrap();
         let (_, files) = files(dir.path());
-        let connection = ClientConnection { name: "Home".into(), ip_address: "1.2.3.4".into(), port: 7777, password: String::new() };
-        files.client.save("Me", &ClientProfile { client_connections: vec![connection.clone()], ..Default::default() }).unwrap();
+        let connection =
+            ClientConnection { name: "Home".into(), ip_address: "1.2.3.4".into(), port: 7777, password: String::new() };
+        files
+            .client
+            .save("Me", &ClientProfile { client_connections: vec![connection.clone()], ..Default::default() })
+            .unwrap();
         let me = files.resolve_client_connection_source("trebuchet://clients/Me").unwrap();
         assert_eq!(me, ProfileRef::new(ProfileKind::Client, "Me"));
         assert_eq!(files.connection(&me, "Home"), Some(connection));

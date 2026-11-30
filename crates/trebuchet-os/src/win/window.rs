@@ -23,10 +23,15 @@ unsafe extern "system" fn visit(window: HWND, state: LPARAM) -> BOOL {
     let mut owner_pid = 0u32;
     // SAFETY: `window` comes from EnumWindows, `owner_pid` is writable.
     unsafe { GetWindowThreadProcessId(window, &mut owner_pid) };
+    if owner_pid != search.pid {
+        return 1;
+    }
     // `MainWindowFinder.IsMainWindow`: no owner and visible.
-    // SAFETY: plain queries on a window handle given by EnumWindows.
-    if owner_pid == search.pid && unsafe { GetWindow(window, GW_OWNER) }.is_null() && unsafe { IsWindowVisible(window) } != 0
-    {
+    // SAFETY: plain query on a window handle given by EnumWindows.
+    let unowned = unsafe { GetWindow(window, GW_OWNER) }.is_null();
+    // SAFETY: plain query on a window handle given by EnumWindows.
+    let visible = unsafe { IsWindowVisible(window) } != 0;
+    if unowned && visible {
         search.found = window;
         return 0;
     }
@@ -49,7 +54,15 @@ pub(crate) fn is_responding(pid: u32) -> bool {
     let mut result = 0usize;
     // SAFETY: `window` is a window handle (a stale one makes the call fail, not crash), `result` is writable.
     let answered = unsafe {
-        SendMessageTimeoutW(window, WM_NULL, 0 as WPARAM, 0 as LPARAM, SMTO_ABORTIFHUNG, RESPONDING_TIMEOUT_MS, &mut result)
+        SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            0 as WPARAM,
+            0 as LPARAM,
+            SMTO_ABORTIFHUNG,
+            RESPONDING_TIMEOUT_MS,
+            &mut result,
+        )
     };
     answered != 0
 }

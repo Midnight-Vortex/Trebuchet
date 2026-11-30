@@ -92,8 +92,10 @@ mod tests {
 
     #[test]
     fn reads_csharp_values() {
-        let dates: Vec<StartDate> =
-            serde_json::from_str(r#"[{"Instance":3,"Date":"2026-11-30T15:54:12.1234567Z"},{"Date":"2026-11-30T15:54:12"}]"#).unwrap();
+        let dates: Vec<StartDate> = serde_json::from_str(
+            r#"[{"Instance":3,"Date":"2026-11-30T15:54:12.1234567Z"},{"Date":"2026-11-30T15:54:12"}]"#,
+        )
+        .unwrap();
         assert_eq!(dates[0].instance, 3);
         assert_eq!(dates[1].instance, 0);
         assert_eq!(crate::dotnet::datetime::format_iso_utc(&dates[0].date), "2026-11-30T15:54:12.1234567Z");

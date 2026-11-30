@@ -40,7 +40,10 @@ mod tests {
     fn required_voice_filter() {
         // ModListDisplayChecks: "The voice error flood filter is in every server save".
         let mut filters = vec!["LogNet=Error".to_string()];
-        assert!(ensure_required_server_filters(&mut filters) && filters.contains(&"LogOnlineSubsystemFls=Fatal".to_string()));
+        assert!(
+            ensure_required_server_filters(&mut filters)
+                && filters.contains(&"LogOnlineSubsystemFls=Fatal".to_string())
+        );
         assert!(!ensure_required_server_filters(&mut filters) && filters.len() == 2);
         let mut custom = vec!["LogOnlineSubsystemFls = Error".to_string()];
         assert!(!ensure_required_server_filters(&mut custom) && custom.len() == 1);

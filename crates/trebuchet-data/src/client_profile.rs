@@ -194,7 +194,8 @@ mod tests {
         let old: ClientProfile = from_json_str("{}").unwrap();
         assert!(!old.enable_console_on_hotkey);
         assert_eq!(old.console_hotkey, "Insert");
-        let saved = ClientProfile { enable_console_on_hotkey: true, console_hotkey: "F10".into(), ..Default::default() };
+        let saved =
+            ClientProfile { enable_console_on_hotkey: true, console_hotkey: "F10".into(), ..Default::default() };
         let back: ClientProfile = from_json_str(&to_string_indented(&saved).unwrap()).unwrap();
         assert!(back.enable_console_on_hotkey);
         assert_eq!(back.console_hotkey, "F10");
@@ -223,7 +224,10 @@ mod tests {
             assert!(!in_place.client_args("mods.txt", false, edition).contains("dpcvar"));
         }
         let logged = ClientProfile { log: true, use_all_cores: true, ..Default::default() };
-        assert_eq!(logged.client_args("m.txt", false, GameEdition::Legacy), "-log -useallavailablecores -modlist=\"m.txt\"");
+        assert_eq!(
+            logged.client_args("m.txt", false, GameEdition::Legacy),
+            "-log -useallavailablecores -modlist=\"m.txt\""
+        );
     }
 
     #[test]

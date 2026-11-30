@@ -148,12 +148,8 @@ pub const DEFAULT_RESTART_WARNING3: Text = Text {
     fr: None,
 };
 /// `ExampleProfileName`.
-pub const EXAMPLE_PROFILE_NAME: Text = Text {
-    key: "ExampleProfileName",
-    en: "Example-All-Options",
-    de: "Beispiel-Alle-Optionen",
-    fr: None,
-};
+pub const EXAMPLE_PROFILE_NAME: Text =
+    Text { key: "ExampleProfileName", en: "Example-All-Options", de: "Beispiel-Alle-Optionen", fr: None };
 /// `ExampleServerName`.
 pub const EXAMPLE_SERVER_NAME: Text = Text {
     key: "ExampleServerName",
@@ -162,26 +158,14 @@ pub const EXAMPLE_SERVER_NAME: Text = Text {
     fr: None,
 };
 /// `ExampleAdminPassword`.
-pub const EXAMPLE_ADMIN_PASSWORD: Text = Text {
-    key: "ExampleAdminPassword",
-    en: "change-admin-password",
-    de: "Admin-Passwort-hier-aendern",
-    fr: None,
-};
+pub const EXAMPLE_ADMIN_PASSWORD: Text =
+    Text { key: "ExampleAdminPassword", en: "change-admin-password", de: "Admin-Passwort-hier-aendern", fr: None };
 /// `ExampleServerPassword`.
-pub const EXAMPLE_SERVER_PASSWORD: Text = Text {
-    key: "ExampleServerPassword",
-    en: "Example-Password",
-    de: "Beispiel-Passwort",
-    fr: None,
-};
+pub const EXAMPLE_SERVER_PASSWORD: Text =
+    Text { key: "ExampleServerPassword", en: "Example-Password", de: "Beispiel-Passwort", fr: None };
 /// `ExampleRConPassword`.
-pub const EXAMPLE_RCON_PASSWORD: Text = Text {
-    key: "ExampleRConPassword",
-    en: "change-rcon-password",
-    de: "RCon-Passwort-hier-aendern",
-    fr: None,
-};
+pub const EXAMPLE_RCON_PASSWORD: Text =
+    Text { key: "ExampleRConPassword", en: "change-rcon-password", de: "RCon-Passwort-hier-aendern", fr: None };
 /// `ExampleWarning15`.
 pub const EXAMPLE_WARNING15: Text = Text {
     key: "ExampleWarning15",
@@ -218,19 +202,11 @@ pub const EXAMPLE_DISCORD_MESSAGE: Text = Text {
     fr: None,
 };
 /// `ExampleScriptFileName`.
-pub const EXAMPLE_SCRIPT_FILE_NAME: Text = Text {
-    key: "ExampleScriptFileName",
-    en: "example-after-backup.bat",
-    de: "beispiel-nach-backup.bat",
-    fr: None,
-};
+pub const EXAMPLE_SCRIPT_FILE_NAME: Text =
+    Text { key: "ExampleScriptFileName", en: "example-after-backup.bat", de: "beispiel-nach-backup.bat", fr: None };
 /// `ExampleReadmeFileName`.
-pub const EXAMPLE_README_FILE_NAME: Text = Text {
-    key: "ExampleReadmeFileName",
-    en: "README.txt",
-    de: "LIESMICH.txt",
-    fr: None,
-};
+pub const EXAMPLE_README_FILE_NAME: Text =
+    Text { key: "ExampleReadmeFileName", en: "README.txt", de: "LIESMICH.txt", fr: None };
 /// `ExampleReadme`.
 pub const EXAMPLE_README: Text = Text {
     key: "ExampleReadme",

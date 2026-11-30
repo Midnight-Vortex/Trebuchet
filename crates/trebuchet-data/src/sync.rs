@@ -79,8 +79,11 @@ pub fn classify_sync_url(text: &str) -> Result<SyncSource, SyncUrlError> {
         _ => url::Url::parse(&format!("http://{text}")).map_err(|_| SyncUrlError::InvalidUrl)?,
     };
     if url.host_str() == Some(STEAM_COMMUNITY_HOST) {
-        let values: Vec<String> =
-            url.query_pairs().filter(|(key, _)| key.eq_ignore_ascii_case("id")).map(|(_, value)| value.into_owned()).collect();
+        let values: Vec<String> = url
+            .query_pairs()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("id"))
+            .map(|(_, value)| value.into_owned())
+            .collect();
         if values.is_empty() {
             return Err(SyncUrlError::InvalidCollection);
         }
@@ -161,7 +164,10 @@ mod tests {
     fn response_checks() {
         assert_eq!(check_sync_response(Some(10), Some("application/json")), Ok(()));
         assert_eq!(check_sync_response(None, Some("application/json; charset=utf-8")), Ok(()));
-        assert_eq!(check_sync_response(Some(SYNC_MAX_CONTENT_LENGTH + 1), Some("application/json")), Err(SyncDownloadError::TooBig));
+        assert_eq!(
+            check_sync_response(Some(SYNC_MAX_CONTENT_LENGTH + 1), Some("application/json")),
+            Err(SyncDownloadError::TooBig)
+        );
         assert_eq!(check_sync_response(Some(1), Some("text/plain")), Err(SyncDownloadError::NotJson));
         assert_eq!(check_sync_response(Some(1), None), Err(SyncDownloadError::NotJson));
     }

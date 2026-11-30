@@ -303,7 +303,10 @@ async fn pre_cancelled_and_overlapping_copies_write_nothing() {
     let result = copy_directory(&fixture.source, &path, cancel.clone(), CopyOptions::default()).await;
     assert!(matches!(result, Err(CopyError::Cancelled)));
     assert!(!path.exists(), "pre-cancelled operations create no destination");
-    assert!(matches!(copy_directory_blocking(&fixture.source, &path, &cancel, CopyOptions::default()), Err(CopyError::Cancelled)));
+    assert!(matches!(
+        copy_directory_blocking(&fixture.source, &path, &cancel, CopyOptions::default()),
+        Err(CopyError::Cancelled)
+    ));
     assert!(!path.exists());
 
     let child = fixture.source.join("child");

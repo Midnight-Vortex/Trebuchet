@@ -540,7 +540,8 @@ mod tests {
         let saved = root.path().join("Saved");
         make_directory_link(&saved, &profile).unwrap();
         make_directory_link(&profile.join("Config"), &config).unwrap();
-        let resolved = resolve_reparse_points_in_path(&saved.join("Config").join("Game.ini"), DEFAULT_MAX_HOPS).unwrap();
+        let resolved =
+            resolve_reparse_points_in_path(&saved.join("Config").join("Game.ini"), DEFAULT_MAX_HOPS).unwrap();
         assert_eq!(resolved, full_path(&config.join("Game.ini")).unwrap());
         assert!(junction::exists(&saved).unwrap());
         assert!(!junction::exists(&config).unwrap());

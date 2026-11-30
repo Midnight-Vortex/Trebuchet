@@ -40,7 +40,7 @@ mod unix;
 #[cfg(windows)]
 mod win;
 
-pub use error::os_error_code;
 #[cfg(windows)]
 pub(crate) use error::context;
+pub use error::os_error_code;
 pub(crate) use error::unsupported;

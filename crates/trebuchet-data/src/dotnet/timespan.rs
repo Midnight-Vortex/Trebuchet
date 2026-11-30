@@ -252,7 +252,9 @@ mod tests {
         assert_eq!(parse("01.12:30"), Some(TimeSpan::from_days(1) + TimeSpan::from_minutes(750)));
         assert_eq!(parse("10675199.02:48:05.4775807"), Some(TimeSpan::MAX));
         assert_eq!(parse("-10675199.02:48:05.4775808"), Some(TimeSpan::MIN));
-        for bad in ["5", "00:60:00", "24:00:00", "00:00:00.12345678", "2021-06-18", "aa:bb:cc", "00:00:00 ", " 00:00:00"] {
+        for bad in
+            ["5", "00:60:00", "24:00:00", "00:00:00.12345678", "2021-06-18", "aa:bb:cc", "00:00:00 ", " 00:00:00"]
+        {
             assert_eq!(parse(bad), None, "{bad}");
         }
     }

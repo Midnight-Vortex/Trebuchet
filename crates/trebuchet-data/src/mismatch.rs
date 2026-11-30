@@ -220,7 +220,10 @@ fn is_client_log(name: &str) -> bool {
 
 /// Lines of a log as `StreamReader.ReadLine` gives them: the encoding follows the byte order mark (UTF-8 without
 /// one, invalid bytes become U+FFFD), lines end at `\n`, `\r\n` or `\r`.
-fn for_each_line(path: &Path, mut on_line: impl FnMut(&str) -> Result<(), MismatchScanError>) -> Result<(), MismatchScanError> {
+fn for_each_line(
+    path: &Path,
+    mut on_line: impl FnMut(&str) -> Result<(), MismatchScanError>,
+) -> Result<(), MismatchScanError> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let start = reader.fill_buf()?;
@@ -278,7 +281,7 @@ pub fn find_newest(
             metadata.is_file().then(|| (metadata.modified().unwrap_or(std::time::UNIX_EPOCH), entry.path()))
         })
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|file| std::cmp::Reverse(file.0));
     for (_, file) in files.into_iter().take(max_files) {
         if cancelled() {
             return Err(MismatchScanError::Cancelled);
@@ -358,24 +361,38 @@ mod tests {
     #[test]
     fn list_rules() {
         let comma = parse_list("Swords, Shields and More (123456789), Lamps (987654321).");
-        assert_eq!(comma, [ModMismatchEntry::new("Swords, Shields and More", 123456789), ModMismatchEntry::new("Lamps", 987654321)]);
+        assert_eq!(
+            comma,
+            [ModMismatchEntry::new("Swords, Shields and More", 123456789), ModMismatchEntry::new("Lamps", 987654321)]
+        );
         let no_id = parse_list("Lamps (987654321), My local mod");
         assert_eq!(no_id, [ModMismatchEntry::new("Lamps", 987654321), ModMismatchEntry::new("My local mod", 0)]);
-        let mut mods = vec![ModMismatchEntry::new("A", 2), ModMismatchEntry::new("B", 1), ModMismatchEntry::new("A again", 2)];
+        let mut mods =
+            vec![ModMismatchEntry::new("A", 2), ModMismatchEntry::new("B", 1), ModMismatchEntry::new("A again", 2)];
         mods.extend(no_id);
-        let report = ModMismatchReport { log_file: "ConanSandbox.log".into(), time_utc: None, server: String::new(), mods };
+        let report =
+            ModMismatchReport { log_file: "ConanSandbox.log".into(), time_utc: None, server: String::new(), mods };
         assert_eq!(report.modlist(), ["2", "1", "987654321"]);
         assert_eq!(report.entries_without_id(), ["My local mod"]);
         assert!(parse_list("").is_empty() && parse_list(" . ").is_empty());
-        assert_eq!(parse_list("Big (123456789012345678901)"), [ModMismatchEntry::new("Big (123456789012345678901)", 0)]);
+        assert_eq!(
+            parse_list("Big (123456789012345678901)"),
+            [ModMismatchEntry::new("Big (123456789012345678901)", 0)]
+        );
         assert_eq!(parse_list("Huge (99999999999999999999)"), [ModMismatchEntry::new("Huge", 0)]);
     }
 
     #[test]
     fn finds_the_last_refusal() {
         let found = find_last(session(), "ConanSandbox.log").unwrap();
-        assert_eq!((found.server.as_str(), found.mods.len(), found.log_file.as_str()), ("54.38.92.192:7777", 5, "ConanSandbox.log"));
-        assert_eq!(found.time_utc, Some(DateTime::parse_from_rfc3339("2026-11-06T16:08:52Z").unwrap().with_timezone(&Utc)));
+        assert_eq!(
+            (found.server.as_str(), found.mods.len(), found.log_file.as_str()),
+            ("54.38.92.192:7777", 5, "ConanSandbox.log")
+        );
+        assert_eq!(
+            found.time_utc,
+            Some(DateTime::parse_from_rfc3339("2026-11-06T16:08:52Z").unwrap().with_timezone(&Utc))
+        );
         assert_eq!(found.suggested_name(crate::localized::UiLanguage::German), "Server 54.38.92.192:7777");
         assert_eq!(found.suggested_name(crate::localized::UiLanguage::French), "Serveur 54.38.92.192:7777");
 
@@ -383,7 +400,11 @@ mod tests {
         later.push("[2026.11.06-17.00.00:000][  5]LogNet: Browse: 1.2.3.4:7779/Game/Maps/Startup?Name=Player");
         later.push(FAILURE_LINE);
         let later = find_last(later, "x.log").unwrap();
-        assert_eq!((later.server.as_str(), later.mods.len()), ("1.2.3.4:7779", 2), "a later attempt replaces the earlier refusal");
+        assert_eq!(
+            (later.server.as_str(), later.mods.len()),
+            ("1.2.3.4:7779", 2),
+            "a later attempt replaces the earlier refusal"
+        );
         assert!(find_last(["[2026.11.06-16.08.51:459][981]LogNet: Browse: 1.2.3.4/Game"], "x.log").is_none());
     }
 
@@ -399,7 +420,12 @@ mod tests {
         File::options().write(true).open(&backup).unwrap().set_modified(old).unwrap();
         let current = dir.path().join("ConanSandbox.log");
         fs::write(&current, "\u{FEFF}[2026.11.07-10.00.00:000][  0]LogInit: Display: Starting Game.\n").unwrap();
-        File::options().write(true).open(&current).unwrap().set_modified(old + std::time::Duration::from_secs(3600)).unwrap();
+        File::options()
+            .write(true)
+            .open(&current)
+            .unwrap()
+            .set_modified(old + std::time::Duration::from_secs(3600))
+            .unwrap();
         fs::write(dir.path().join("notes.txt"), CLOSE_LINE).unwrap();
 
         let from_backup = find_newest(dir.path(), DEFAULT_MAX_FILES, &never).unwrap().unwrap();
@@ -409,7 +435,8 @@ mod tests {
 
         // The game appends to its log while it runs.
         let mut game = File::options().append(true).open(&current).unwrap();
-        writeln!(game, "[2026.11.07-10.05.00:000][ 50]LogNet: Browse: 9.8.7.6:7777/Game/Maps/Startup?Name=Player").unwrap();
+        writeln!(game, "[2026.11.07-10.05.00:000][ 50]LogNet: Browse: 9.8.7.6:7777/Game/Maps/Startup?Name=Player")
+            .unwrap();
         writeln!(game, "{FAILURE_LINE}").unwrap();
         game.flush().unwrap();
         let from_current = find_newest(dir.path(), DEFAULT_MAX_FILES, &never).unwrap().unwrap();

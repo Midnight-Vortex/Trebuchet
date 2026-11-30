@@ -70,7 +70,10 @@ mod tests {
     fn embedded_presets_in_file_order() {
         let maps = default_map_list();
         let names: Vec<&str> = maps.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["Exile Land", "Siptah", "Savage Wild", "Sapphire Exile", "MagMell", "Wolves Beyond the Border"]);
+        assert_eq!(
+            names,
+            ["Exile Land", "Siptah", "Savage Wild", "Sapphire Exile", "MagMell", "Wolves Beyond the Border"]
+        );
         assert_eq!(maps[0].path, crate::ServerProfile::MAP_DEFAULT);
         assert_eq!(maps[1].path, "/Game/DLC_EXT/DLC_Siptah/Maps/DLC_Isle_of_Siptah");
     }
@@ -81,6 +84,9 @@ mod tests {
         assert_eq!(load_map_list(dir.path()), default_map_list());
         std::fs::write(dir.path().join("maps.json"), r#"{"B":"/b","A":"/a","B":"/b2"}"#).unwrap();
         let maps = load_map_list(dir.path());
-        assert_eq!(maps, [MapPreset { name: "B".into(), path: "/b2".into() }, MapPreset { name: "A".into(), path: "/a".into() }]);
+        assert_eq!(
+            maps,
+            [MapPreset { name: "B".into(), path: "/b2".into() }, MapPreset { name: "A".into(), path: "/a".into() }]
+        );
     }
 }

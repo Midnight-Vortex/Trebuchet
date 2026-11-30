@@ -45,7 +45,8 @@ pub enum ConsoleLogSource {
 /// Bit of a console filter that says the console is popped out into its own window.
 pub const CONSOLE_POPUP_BIT: i32 = 1 << 31;
 /// Filter of an instance without a stored value: server log and Trebuchet messages on.
-pub const CONSOLE_FILTER_DEFAULT: i32 = (1 << ConsoleLogSource::ServerLog as i32) | (1 << ConsoleLogSource::Trebuchet as i32);
+pub const CONSOLE_FILTER_DEFAULT: i32 =
+    (1 << ConsoleLogSource::ServerLog as i32) | (1 << ConsoleLogSource::Trebuchet as i32);
 
 /// Port of `UIConfig`. Field order is the property order of the C# class.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
