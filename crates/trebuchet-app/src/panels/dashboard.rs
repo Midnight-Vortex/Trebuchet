@@ -37,6 +37,33 @@ pub struct DashView {
     /// seconds, at once when the settings changed. Drawing must not look at the disk every frame.
     resolved: HashMap<String, (Instant, Option<String>)>,
     resolved_version: u64,
+    /// The workshop mods of the mod lists the cards show, read again after a few seconds.
+    list_mods: HashMap<String, (Instant, Vec<u64>)>,
+}
+
+/// The workshop mods of the mod list `uri` (from the cache when younger than 2 s).
+fn list_mods(view: &mut DashView, files: &trebuchet_data::files::AppFiles, uri: &str) -> Vec<u64> {
+    if let Some((at, ids)) = view.list_mods.get(uri)
+        && at.elapsed() < Duration::from_secs(2)
+    {
+        return ids.clone();
+    }
+    let ids = files.resolve_mod_list(uri).map(|r| files.mods_from_list(&r)).unwrap_or_default();
+    view.list_mods.insert(uri.to_string(), (Instant::now(), ids.clone()));
+    ids
+}
+
+/// The mods of `ids` that need a download by what Steam said last (`HasModListUpdates`, also a mod that was just
+/// added and is missing): an update, missing or damaged, and a file on the workshop to get.
+fn outdated_of(details: &HashMap<u64, trebuchet_steam::PublishedMod>, ids: &[u64]) -> Vec<u64> {
+    ids.iter()
+        .copied()
+        .filter(|id| {
+            details
+                .get(id)
+                .is_some_and(|d| d.has_workshop_file && d.status.status != trebuchet_steam::UgcStatus::UpToDate)
+        })
+        .collect()
 }
 
 /// A resolved reference of the cache, or `resolve` when it is older than 2 s.
@@ -148,6 +175,8 @@ enum Act {
     Postpone(usize, bool),
     CopyInfo(usize),
     UpdateInstance(usize),
+    /// The mods of the game's mod list (`ClientInstanceDashboard.UpdateModsCommand`).
+    UpdateClientMods,
     LaunchAll,
     CloseAll,
     KillAll,
@@ -192,8 +221,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 }
             };
             enabled_icon(ui, can_mods, icon::CHECK_CIRCLE, l.tr("VerifyFiles"), Act::Verify);
-            enabled_icon(ui, can_mods, icon::PUZZLE_PIECE, l.tr("UpdateMods"), Act::UpdateMods);
             enabled_icon(ui, can_server, icon::CLOUD_ARROW_DOWN, l.tr("UpdateServers"), Act::UpdateServers);
+            // `UpdateAllModsCommand`: every mod the game and the servers use; stands out when one needs an update.
+            let any_update = model.outdated_mods > 0;
+            let kind = if any_update { Kind::Primary } else { Kind::Secondary };
+            if button_enabled(ui, kind, Some(icon::ARROWS_CLOCKWISE), l.tr("UpdateAllMods"), can_mods).clicked() {
+                acts.push(Act::UpdateMods);
+            }
             ui.add_space(6.0);
             if button(ui, Kind::Danger, Some(icon::SKULL), l.tr("KillAll")).clicked() {
                 acts.push(Act::KillAll);
@@ -424,6 +458,18 @@ fn client_actions(ui: &mut Ui, l: Lang, c: &ClientRow, model: &Model, acts: &mut
         {
             acts.push(Act::ClientLaunch(true));
         }
+        if c.update
+            && button_enabled(
+                ui,
+                Kind::Secondary,
+                Some(icon::DOWNLOAD_SIMPLE),
+                l.tr("UpdateMods"),
+                model.can_download_mods,
+            )
+            .clicked()
+        {
+            acts.push(Act::UpdateClientMods);
+        }
     }
 }
 
@@ -622,7 +668,12 @@ fn server_card(ui: &mut Ui, l: Lang, row: &ServerRow, model: &Model, show_load: 
                 if icon_button(ui, icon::CLIPBOARD_TEXT, l.tr("CopyConnectionInfo")).clicked() {
                     acts.push(Act::CopyInfo(i));
                 }
-                if button_enabled(ui, Kind::Ghost, Some(icon::DOWNLOAD_SIMPLE), "", !running && !model.steam_busy)
+                // `UpdateModsCommand` of the card: with its text when the mod list needs an update and the server is
+                // stopped (a running server gets its mods at the next restart; the "Update" mark above shows it).
+                let can = !running && !model.steam_busy;
+                let (kind, text) =
+                    if row.update && can { (Kind::Primary, l.tr("UpdateMods")) } else { (Kind::Ghost, "") };
+                if button_enabled(ui, kind, Some(icon::DOWNLOAD_SIMPLE), text, can)
                     .on_hover_text(l.t("Mods dieser Instanz aktualisieren", "Update the mods of this instance"))
                     .clicked()
                 {
@@ -842,6 +893,17 @@ fn real_model(s: &mut AppState) -> Model {
     let count = config.server_instance_count.max(0) as usize;
     let servers_store: ProfileStore<ServerProfile> = ProfileStore::for_paths(&paths);
     let now = Utc::now();
+    // Outdated mods by the launcher's last check, and by what Steam said in the app since (a mod added in the Mods
+    // panel shows as missing at once, not only at the next check of the launcher).
+    let mut outdated: std::collections::HashSet<u64> = snapshot.outdated_mods.iter().copied().collect();
+    let mut without_details: Vec<u64> = Vec::new();
+    let mut list_outdated = |dash: &mut DashView, details: &HashMap<u64, trebuchet_steam::PublishedMod>, uri: &str| {
+        let ids = list_mods(dash, &files, uri);
+        without_details.extend(ids.iter().filter(|id| !details.contains_key(id)));
+        let found = outdated_of(details, &ids);
+        outdated.extend(found.iter().copied());
+        !found.is_empty()
+    };
     let mut servers = Vec::with_capacity(count);
     for instance in 0..count {
         let snap = snapshot.server(instance as i32);
@@ -885,7 +947,9 @@ fn real_model(s: &mut AppState) -> Model {
             ports: info.as_ref().map_or((0, 0, 0), |i| i.ports),
             countdown,
             sequence: snap.and_then(|x| x.sequence.as_ref()).map(|q| (q.current, q.total)),
-            update: status.is_some_and(|x| x.update_pending) || snap.is_some_and(|x| x.mod_list_update),
+            update: status.is_some_and(|x| x.update_pending)
+                || snap.is_some_and(|x| x.mod_list_update)
+                || list_outdated(&mut s.dash, &s.mod_details, config.instance_modlist(instance)),
             paused_until: status.and_then(|x| x.paused_until_utc).filter(|t| *t > now),
             next_restart: status.and_then(|x| x.next_scheduled_restart_utc),
             installed: status.is_none_or(|x| x.installed),
@@ -895,10 +959,12 @@ fn real_model(s: &mut AppState) -> Model {
     }
     let client = snapshot.client.as_ref().filter(|c| c.state != ProcessState::Stopped);
     let client_modlist = list_index(&mut s.dash, &config.selected_client_modlist);
+    let client_outdated =
+        s.client_install_valid() && list_outdated(&mut s.dash, &s.mod_details, &config.selected_client_modlist);
     let client_uri = &config.selected_client_profile;
     let client_save =
         cached(&mut s.dash, format!("client:{client_uri}"), || files.client.resolve_reference(client_uri).ok());
-    Model {
+    let model = Model {
         servers,
         client: ClientRow {
             running: client.is_some(),
@@ -909,19 +975,26 @@ fn real_model(s: &mut AppState) -> Model {
             pid: client.map(|c| c.stats.pid),
             save: client_save.and_then(|name| client_saves.iter().position(|c| c.label == name)),
             modlist: client_modlist,
-            update: client_modlist
-                .and_then(|i| lists.get(i))
-                .is_some_and(|c| snapshot.mod_lists_with_updates.iter().any(|x| is_same_reference(x, &c.uri))),
+            update: client_outdated
+                || client_modlist
+                    .and_then(|i| lists.get(i))
+                    .is_some_and(|c| snapshot.mod_lists_with_updates.iter().any(|x| is_same_reference(x, &c.uri))),
         },
         client_saves,
         server_saves,
         lists,
-        outdated_mods: snapshot.outdated_mods.len(),
+        outdated_mods: outdated.len(),
         server_update: snapshot.server_update,
         steam_busy: !snapshot.can_launch(),
         can_download_mods: snapshot.can_download_mods(),
         can_download_server: snapshot.can_download_server(),
+    };
+    // What Steam has not said anything about yet is asked for (at most once a minute per mod, see `ensure_details`).
+    if !without_details.is_empty() {
+        let entries: Vec<String> = without_details.iter().map(u64::to_string).collect();
+        super::mods::ensure_details(s, &entries, false);
     }
+    model
 }
 
 /// The name of a map path from the map list (`MapField`), else the last part of the path.
@@ -1102,6 +1175,14 @@ fn run(s: &mut AppState, model: &Model, act: Act) {
         }),
         Act::UpdateMods => spawn_reported(s, handle, |h| async move { h.update_mods(None).await.map(drop) }),
         Act::UpdateServers => spawn_reported(s, handle, |h| async move { h.update_servers().await.map(drop) }),
+        Act::UpdateClientMods => {
+            let files = trebuchet_data::files::AppFiles::new(&s.store.paths());
+            let ids = files
+                .resolve_mod_list(&s.store.config.selected_client_modlist)
+                .map(|reference| files.mods_from_list(&reference))
+                .unwrap_or_default();
+            spawn_reported(s, handle, move |h| async move { h.update_mods(Some(ids)).await.map(drop) });
+        }
         Act::UpdateInstance(i) => {
             let ids = instance_mods(s, i);
             spawn_reported(s, handle, move |h| async move { h.update_mods(Some(ids)).await.map(drop) });
@@ -1328,5 +1409,44 @@ fn run_sample(s: &mut AppState, act: Act) {
         Act::ClientSave(index) => s.client.save = index,
         Act::ClientList(index) => s.client.modlist = index,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trebuchet_steam::{PublishedMod, UgcFileStatus, UgcStatus};
+
+    fn published(id: u64, status: UgcStatus, has_workshop_file: bool) -> PublishedMod {
+        PublishedMod {
+            status: UgcFileStatus::new(id, status),
+            title: format!("Mod {id}"),
+            preview_url: String::new(),
+            time_updated: 0,
+            has_workshop_file,
+            content_id: 1,
+            published_file_id: id,
+            file_size: 1,
+            creator_app_id: 440_900,
+            consumer_app_id: 440_900,
+            tags: Vec::new(),
+        }
+    }
+
+    // A mod just added in the Mods panel is missing: the card shows "Update mods" at once.
+    #[test]
+    fn missing_damaged_and_outdated_mods_need_an_update() {
+        let details: HashMap<u64, PublishedMod> = [
+            published(1, UgcStatus::UpToDate, true),
+            published(2, UgcStatus::Missing, true),
+            published(3, UgcStatus::Updatable, true),
+            published(4, UgcStatus::Corrupted, true),
+            published(5, UgcStatus::Missing, false),
+        ]
+        .into_iter()
+        .map(|m| (m.published_file_id, m))
+        .collect();
+        assert_eq!(outdated_of(&details, &[1, 2, 3, 4, 5, 6]), [2, 3, 4], "not without a file to get, nor unknown");
+        assert!(outdated_of(&details, &[1]).is_empty());
     }
 }

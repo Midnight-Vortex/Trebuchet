@@ -301,9 +301,25 @@ impl Steam {
                 .map(|&id| WorkshopItem { published_file_id: id, consumer_app_id: APP_ID_LIVE_CLIENT, manifest_id: 0 })
                 .collect()
         } else {
-            details
+            // As DepotDownloader did for the C# version: a mod whose installed manifest is the current one and whose
+            // file is there is not looked at again (checking every file of every mod takes long). "Verify all" in
+            // the settings checks them all.
+            let verify_all = self.settings().verify_all;
+            let needed: Vec<&PublishedMod> = details
                 .iter()
                 .filter(|m| m.has_workshop_file)
+                .filter(|m| {
+                    verify_all
+                        || m.status.status != UgcStatus::UpToDate
+                        || self.layout.resolve_mod_file(m.published_file_id).is_none()
+                })
+                .collect();
+            let current = details.iter().filter(|m| m.has_workshop_file).count() - needed.len();
+            if current > 0 {
+                info!("{current} mods are up to date, {} to download or repair", needed.len());
+            }
+            needed
+                .into_iter()
                 .map(|m| WorkshopItem {
                     published_file_id: m.published_file_id,
                     consumer_app_id: if m.consumer_app_id == 0 { APP_ID_LIVE_CLIENT } else { m.consumer_app_id },
@@ -772,6 +788,29 @@ mod tests {
         assert!(seen.contains(&SteamProgress { current: 10, total: 10, published_id: 2 }));
         assert_eq!(*seen.last().unwrap(), SteamProgress { current: 20, total: 20, published_id: 0 });
         assert_eq!(s.steam.status(), SteamStatus::StandBy);
+    }
+
+    // The "Update mods" buttons: current mods whose file is there are not downloaded or checked again (that took
+    // long for big lists); a file that is gone is fetched again; "verify all" checks every mod.
+    #[tokio::test]
+    async fn an_update_skips_mods_that_are_current_and_on_disk() {
+        let s = setup(FakeBackend::default(), vec![published(1, 440_900, "11"), published(2, 440_900, "22")]);
+        s.steam.update_mods(&[1, 2]).await.unwrap();
+        assert_eq!(s.backend.items.lock().unwrap().len(), 2, "missing mods are downloaded");
+
+        let outcomes = s.steam.update_mods(&[1, 2]).await.unwrap();
+        assert!(outcomes.is_empty(), "both are current");
+        assert_eq!(s.backend.items.lock().unwrap().len(), 2);
+
+        std::fs::remove_file(s.steam.layout().item_dir(440_900, 2).join("Mod.pak")).unwrap();
+        s.steam.update_mods(&[1, 2]).await.unwrap();
+        let items = s.backend.items.lock().unwrap().clone();
+        assert_eq!(items.len(), 3, "the store says current, but the file is gone");
+        assert_eq!(items[2].published_file_id, 2);
+
+        s.steam.set_settings(SteamSettings { verify_all: true, ..SteamSettings::default() });
+        s.steam.update_mods(&[1, 2]).await.unwrap();
+        assert_eq!(s.backend.items.lock().unwrap().len(), 5, "verify all looks at every mod");
     }
 
     #[tokio::test]

@@ -184,7 +184,7 @@ impl Demo {
                     ports: (7781, 27019, 25579),
                     countdown: None,
                     sequence: None,
-                    update_needed: false,
+                    update_needed: true,
                     save: 2,
                     modlist: 2,
                 },

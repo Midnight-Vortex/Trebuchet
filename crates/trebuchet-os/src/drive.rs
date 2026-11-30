@@ -57,8 +57,9 @@ mod tests {
     fn free_space_of_a_missing_folder_is_that_of_its_drive() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("a").join("b");
-        let free = free_space(&missing);
-        assert!(free.is_some());
-        assert_eq!(free, free_space(dir.path()));
+        let free = free_space(&missing).expect("the drive of a missing folder");
+        // Other tests write to the same drive at the same time, so the two readings may differ a little.
+        let of_drive = free_space(dir.path()).expect("the drive of the folder");
+        assert!(free.abs_diff(of_drive) < 512 << 20, "{free} and {of_drive} are not the same drive");
     }
 }
