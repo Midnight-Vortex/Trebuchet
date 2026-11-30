@@ -849,31 +849,6 @@ impl DialogTexts for Lang {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn delay_presets_follow_the_original() {
-        let stop = DelayRequest::stop(Lang::En, 0);
-        assert_eq!(stop.presets_minutes, [1, 5, 10, 15, 30, 60]);
-        assert!(stop.now_label.is_some());
-        let restart = DelayRequest::restart(Lang::En, 0);
-        assert_eq!(restart.presets_minutes.last(), Some(&120));
-        let pause = DelayRequest::pause(Lang::De, 1, false);
-        assert_eq!(pause.presets_minutes, [30, 60, 120, 180, 240, 360]);
-        assert!(pause.now_label.is_none());
-        assert_eq!(DelayRequest::pause(Lang::De, 1, true).now_label.as_deref(), Some("Nur abbrechen"));
-    }
-
-    #[test]
-    fn minutes_and_hours() {
-        assert_eq!(format_minutes(Lang::En, 90), "90 min");
-        assert_eq!(format_minutes(Lang::En, 120), "2 h");
-        assert_eq!(format_minutes(Lang::De, 60), "1 Std.");
-    }
-}
-
 /// `--demo-dialog <kind>`: a sample of each dialog, for screenshots and trying the look.
 pub fn demo(state: &crate::app::AppState, kind: &str) {
     let lang = state.lang;
@@ -921,4 +896,29 @@ pub fn demo(state: &crate::app::AppState, kind: &str) {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delay_presets_follow_the_original() {
+        let stop = DelayRequest::stop(Lang::En, 0);
+        assert_eq!(stop.presets_minutes, [1, 5, 10, 15, 30, 60]);
+        assert!(stop.now_label.is_some());
+        let restart = DelayRequest::restart(Lang::En, 0);
+        assert_eq!(restart.presets_minutes.last(), Some(&120));
+        let pause = DelayRequest::pause(Lang::De, 1, false);
+        assert_eq!(pause.presets_minutes, [30, 60, 120, 180, 240, 360]);
+        assert!(pause.now_label.is_none());
+        assert_eq!(DelayRequest::pause(Lang::De, 1, true).now_label.as_deref(), Some("Nur abbrechen"));
+    }
+
+    #[test]
+    fn minutes_and_hours() {
+        assert_eq!(format_minutes(Lang::En, 90), "90 min");
+        assert_eq!(format_minutes(Lang::En, 120), "2 h");
+        assert_eq!(format_minutes(Lang::De, 60), "1 Std.");
+    }
 }
