@@ -183,6 +183,27 @@ Trebuchet sendet Modliste, Mod-Versionen und Serverzustand einer Instanz an eine
 | Boulder: `boulder bot` sendet mit, `boulder modapi status/send/set-key` | ✅ | `boulder` (`modapi.rs`) | Neu gegenüber C# (dort nur im Fenster) |
 | Live gegen `sul-tools.schattenundlichtrp.de` | ⬜ | | Erster echter Push vom PC des Nutzers (`boulder modapi send` oder „Jetzt senden“) |
 
+## Bewusste Abweichungen vom Original (Fehler des Originals, im Rust-Port behoben)
+
+Gefunden bei der Durchsicht aller Crates (fünf Prüfer, jeder Befund gegen Code und C# geprüft). Das Original hat
+diese Fehler auch; der Rust-Port verhält sich hier absichtlich anders.
+
+| Bereich | Original | Rust-Port |
+|---|---|---|
+| Spielstart | Zweimal „Starten“ startet das Spiel zweimal | Der zweite Start tut nichts, solange der erste läuft |
+| Start während einer Start-Sequenz | Startet den Server neben der Sequenz, ihre Aktionen fallen weg | Tut nichts, die Sequenz startet den Server selbst |
+| Stopp von Hand während eines Neustarts | Wird übergangen, der Server kommt wieder | Der Neustart entfällt, der Server bleibt aus (Kill behält den Neustart) |
+| Starts „heute“ an Tagen der Zeitumstellung | Eine Stunde daneben | Ab lokaler Mitternacht |
+| Prozesswächter | Zählt ab dem Finden des Prozesses | Zählt ab dem Prozessstart (frühe `RequiresRestart.txt` gilt) |
+| Server-Update ohne bekannte Build-ID | Kopien 1..N bleiben alt | Werden neu gemacht, wenn sich Instanz 0 geändert hat |
+| Kopieren in einen Ordner, der selbst ein Link ist | Schreibt durch den Link | Abgelehnt |
+| Import aus ZIP | Einträge mit Laufwerk, `..`, `:` konnten aus dem Zielordner ausbrechen | Jeder Pfadteil geprüft, Ziel muss im Ordner bleiben |
+| Profilnamen `.`, `..`, Endung Punkt/Leerzeichen, Gerätenamen (CON, NUL …) | Angenommen (`..` landete im Ordner darüber) | Beim Anlegen/Umbenennen abgelehnt; vorhandene Profile werden weiter gelesen |
+| RCon-Warteschlange | Unbegrenzt, gescheiterte Befehle liefen später doch | Höchstens 256 Befehle, 60 s; `send_many` nimmt seine Befehle bei Fehlern zurück; Länge in UTF-8-Bytes |
+| Selbst-Update | Startet die erste `.exe` ohne Größenprüfung | Nur `Trebuchet*Setup*.exe`, Größe muss stimmen, eigener Ordner in `%TEMP%`; keine Entwürfe und Testbuilds |
+| Workshop-Änderungsnotizen im Discord | Ausgeschriebene Links blieben klickbar | Werden zur Domain |
+| Avatar-Abruf des Bots | Adressen im Link (127.0.0.1, LAN) wurden abgerufen | Nur Adressen im Internet |
+
 ---
 
 ## Neu im Rust-Port (nicht im Original)
