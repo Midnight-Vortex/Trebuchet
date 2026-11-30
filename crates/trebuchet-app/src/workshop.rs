@@ -22,11 +22,18 @@ pub struct WorkshopView {
     results: Vec<WorkshopSearchResult>,
     /// The search did not get an answer.
     failed: bool,
+    /// Number of the last search: an older answer that arrives later is dropped.
+    request: u64,
+    /// Mods being added (Steam is asked first): their button waits, a second click does nothing.
+    adding: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<u64>>>,
 }
 
 impl WorkshopView {
-    /// A page arrived (`None`: Steam did not answer).
-    pub fn page_loaded(&mut self, page: Option<WorkshopSearchPage>) {
+    /// A page arrived (`None`: Steam did not answer); answers of older searches are dropped.
+    pub fn page_loaded(&mut self, request: u64, page: Option<WorkshopSearchPage>) {
+        if request != self.request {
+            return;
+        }
         self.loading = false;
         match page {
             Some(page) => {
@@ -55,10 +62,12 @@ fn search(s: &mut AppState, page: u32) {
     let Some(steam) = s.steam.clone() else { return };
     s.workshop.loading = true;
     s.workshop.page = page.max(1);
+    s.workshop.request += 1;
+    let number = s.workshop.request;
     let request = WorkshopSearchRequest::for_edition(s.edition, s.workshop.search.trim(), page.max(1));
     s.spawn(move |_, events| async move {
         let page = steam.query_workshop_search(&request).await;
-        let _ = events.send(AppEvent::WorkshopPage(page));
+        let _ = events.send(AppEvent::WorkshopPage { request: number, page });
     });
 }
 
@@ -112,9 +121,11 @@ fn body(ui: &mut Ui, s: &mut AppState) {
         .map(|x| x.modlist.iter().filter_map(|e| trebuchet_data::modlist::try_parse_mod_id(e)).collect())
         .unwrap_or_default();
     let mut add = None;
+    let adding = s.workshop.adding.lock().map(|x| x.clone()).unwrap_or_default();
     egui::ScrollArea::vertical().max_height(ui.available_height() - 44.0).auto_shrink([false, false]).show(ui, |ui| {
         for result in &s.workshop.results {
-            if result_row(ui, l, result, in_list.contains(&result.published_file_id), &s.thumbs) {
+            let id = result.published_file_id;
+            if result_row(ui, l, result, in_list.contains(&id), adding.contains(&id), &s.thumbs) {
                 add = Some(result.clone());
             }
             ui.add_space(6.0);
@@ -146,6 +157,7 @@ fn result_row(
     l: Lang,
     result: &WorkshopSearchResult,
     in_list: bool,
+    adding: bool,
     thumbs: &crate::thumbs::Thumbs,
 ) -> bool {
     let p = Palette::current(ui.ctx());
@@ -195,6 +207,8 @@ fn result_row(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if in_list {
                     widgets::pill(ui, Tone::Success, l.t("In der Liste", "In the list"), false);
+                } else if adding {
+                    ui.spinner();
                 } else if widgets::button(ui, Kind::Secondary, Some(icon::PLUS), l.tr("Add")).clicked() {
                     add = true;
                 }
@@ -210,27 +224,49 @@ fn result_row(
 }
 
 /// `ModListViewModel.Add(WorkshopSearchResult)`: the details are asked again (the search may lack the tags), a mod
-/// for another edition is refused, otherwise it joins the selected mod list.
+/// for another edition is refused, otherwise it joins the mod list that is selected now (also when another one is
+/// chosen while Steam answers).
 fn add_mod(s: &AppState, result: WorkshopSearchResult) {
-    let (Some(steam), true) = (s.steam.clone(), s.mod_lists.profile.is_some()) else { return };
+    let (Some(steam), Some(list)) = (s.steam.clone(), s.mod_lists.selected.clone()) else { return };
+    let id = result.published_file_id;
+    if !s.workshop.adding.lock().is_ok_and(|mut adding| adding.insert(id)) {
+        return;
+    }
+    let adding = s.workshop.adding.clone();
     let l = s.lang;
     let edition = s.edition;
     s.spawn(move |dialogs, events| async move {
-        let details = steam.request_mod_details(&[result.published_file_id], false).await;
-        let published = details.into_iter().next();
-        let tags =
-            published.as_ref().filter(|d| !d.tags.is_empty()).map_or_else(|| result.tags.clone(), |d| d.tags.clone());
-        let app_id = published.as_ref().map_or(result.app_id, |d| d.consumer_app_id);
-        let title = published.as_ref().map_or_else(|| result.title.clone(), |d| d.title.clone());
-        if !trebuchet_core::workshop::is_mod_compatible(edition, &tags, app_id, Some(&title)) {
-            let text = l.tf("ErrorModWrongEdition", &[&title, &edition.display_name()]);
-            dialogs.error(l.tr("WorkshopSteam"), text).await;
-            return;
+        add_checked(&dialogs, &events, l, edition, &steam, list, result).await;
+        if let Ok(mut adding) = adding.lock() {
+            adding.remove(&id);
         }
-        tracing::info!("Adding mod {} from workshop", result.published_file_id);
-        if let Some(published) = published {
-            let _ = events.send(AppEvent::ModDetails(vec![published]));
-        }
-        let _ = events.send(AppEvent::ModAdd(result.published_file_id));
     });
+}
+
+/// The check of the edition and the add (the part of [`add_mod`] that runs while Steam answers).
+async fn add_checked(
+    dialogs: &crate::dialogs::Dialogs,
+    events: &std::sync::mpsc::Sender<AppEvent>,
+    l: Lang,
+    edition: trebuchet_core::GameEdition,
+    steam: &trebuchet_steam::Steam,
+    list: String,
+    result: WorkshopSearchResult,
+) {
+    let details = steam.request_mod_details(&[result.published_file_id], false).await;
+    let published = details.into_iter().next();
+    let tags =
+        published.as_ref().filter(|d| !d.tags.is_empty()).map_or_else(|| result.tags.clone(), |d| d.tags.clone());
+    let app_id = published.as_ref().map_or(result.app_id, |d| d.consumer_app_id);
+    let title = published.as_ref().map_or_else(|| result.title.clone(), |d| d.title.clone());
+    if !trebuchet_core::workshop::is_mod_compatible(edition, &tags, app_id, Some(&title)) {
+        let text = l.tf("ErrorModWrongEdition", &[&title, &edition.display_name()]);
+        dialogs.error(l.tr("WorkshopSteam"), text).await;
+        return;
+    }
+    tracing::info!("Adding mod {} from workshop", result.published_file_id);
+    if let Some(published) = published {
+        let _ = events.send(AppEvent::ModDetails(vec![published]));
+    }
+    let _ = events.send(AppEvent::ModAdd { list, id: result.published_file_id });
 }

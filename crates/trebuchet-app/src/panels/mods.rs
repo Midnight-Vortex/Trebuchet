@@ -91,7 +91,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        chip(ui, Tone::Neutral, &mod_list::count_label(l, &s.mods_view, &entries, &s.mod_details));
+        chip(ui, Tone::Neutral, &mod_list::count_label(l, &mut s.mods_view, &entries, &s.mod_details));
         chip(ui, Tone::Neutral, &l.size(bytes)).on_hover_text(l.tr("ModlistSizeTip"));
         if !outdated.is_empty() {
             chip(ui, Tone::Warning, &format!("{} {}", outdated.len(), l.t("zu laden", "to download")));
@@ -141,12 +141,17 @@ pub fn ensure_details(s: &mut AppState, entries: &[String], fresh: bool) {
     let ids: Vec<u64> = entries
         .iter()
         .filter_map(|e| trebuchet_data::modlist::try_parse_mod_id(e))
-        .filter(|id| fresh || !s.mod_details.contains_key(id) && !s.details_requested.contains(id))
+        .filter(|id| {
+            fresh
+                || !s.mod_details.contains_key(id)
+                    && s.details_requested.get(id).is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(60))
+        })
         .collect();
     if ids.is_empty() || (s.details_loading && !fresh) {
         return;
     }
-    s.details_requested.extend(ids.iter().copied());
+    let now = std::time::Instant::now();
+    s.details_requested.extend(ids.iter().map(|&id| (id, now)));
     s.details_loading = true;
     s.spawn(move |_, events| async move {
         if fresh {
@@ -157,8 +162,6 @@ pub fn ensure_details(s: &mut AppState, entries: &[String], fresh: bool) {
     });
 }
 
-/// Downloads the workshop mods `ids` (`ModListViewModel.UpdateMods`), with the progress of Steam; then the details
-/// are read again. Not while the game or a server runs, as in the original.
 /// Whether mods may be downloaded now (`CanDownloadMods`: Steam is there, no game, server or download runs) and the
 /// mod Steam downloads now with its done part.
 pub fn download_state(s: &AppState) -> (bool, Option<(u64, f32)>) {
@@ -170,6 +173,8 @@ pub fn download_state(s: &AppState) -> (bool, Option<(u64, f32)>) {
     (can, progress)
 }
 
+/// Downloads the workshop mods `ids` (`ModListViewModel.UpdateMods`), with the progress of Steam; then the details
+/// are read again. Not while the game or a server runs, as in the original.
 pub fn update_mods(s: &mut AppState, ids: Vec<u64>) {
     let Some(steam) = s.steam.clone() else { return };
     if ids.is_empty() {

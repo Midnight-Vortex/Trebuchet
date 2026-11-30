@@ -26,6 +26,23 @@ pub struct ModListView {
     pub descending: bool,
     local: HashMap<String, Option<Local>>,
     scanned: Option<Instant>,
+    /// The look at the files under way (after the first one, on a thread of its own), and whether the entries changed
+    /// meanwhile.
+    scanning: Option<std::sync::mpsc::Receiver<HashMap<String, Option<Local>>>>,
+    rescan_wanted: bool,
+    /// The last [`ModListView::filter`] and what it was made of: the list draws and counts every frame.
+    cache: Option<(FilterKey, Filtered)>,
+}
+
+/// What a filtered view depends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FilterKey {
+    search: String,
+    sort: usize,
+    descending: bool,
+    entries: u64,
+    details: usize,
+    scanned: Option<Instant>,
 }
 
 /// A mod file on this PC.
@@ -98,27 +115,84 @@ impl ModListView {
         Filtered { order, error: None }
     }
 
-    /// Looks at the files of `entries` again soon (after a download or a change of the list).
-    pub fn rescan(&mut self) {
-        self.scanned = None;
+    /// [`ModListView::filter`], made again only when the search, the sort, the entries, the Steam details or the files
+    /// on disk changed.
+    pub fn filtered(&mut self, entries: &[String], details: &HashMap<u64, PublishedMod>) -> Filtered {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        entries.hash(&mut hasher);
+        let key = FilterKey {
+            search: self.search.clone(),
+            sort: self.sort,
+            descending: self.descending,
+            entries: hasher.finish(),
+            details: details.len(),
+            scanned: self.scanned,
+        };
+        if let Some((cached, filtered)) = &self.cache
+            && *cached == key
+        {
+            return filtered.clone();
+        }
+        let filtered = self.filter(entries, details);
+        self.cache = Some((key, filtered.clone()));
+        filtered
     }
 
-    fn scan(&mut self, entries: &[String], workshop: &Path) {
-        if self.scanned.is_some_and(|at| at.elapsed() < RESCAN) {
+    /// Looks at the files of `entries` again soon (after a download or a change of the list).
+    pub fn rescan(&mut self) {
+        self.rescan_wanted = true;
+    }
+
+    /// Looks at the files: new entries at once (so nothing shows as missing for a frame), the refresh every few
+    /// seconds and after a download on a thread of its own (hundreds of mods on a slow disk must not stall the
+    /// window).
+    fn scan(&mut self, entries: &[String], workshop: &Path, ctx: &egui::Context) {
+        // New entries (another list, added mods) are looked at at once; only the refresh of known ones waits.
+        if self.scanned.is_none() || entries.iter().any(|e| !self.local.contains_key(e)) {
+            self.local = look_at_files(entries, workshop);
+            self.scanned = Some(Instant::now());
+            self.rescan_wanted = false;
+            self.scanning = None;
             return;
         }
-        self.scanned = Some(Instant::now());
-        self.local = entries
-            .iter()
-            .map(|entry| {
-                let local = trebuchet_data::modlist::resolve_mod_path(workshop, entry).map(PathBuf::from).map(|path| {
-                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                    Local { path, size }
-                });
-                (entry.clone(), local)
-            })
-            .collect();
+        if let Some(scanning) = &self.scanning {
+            match scanning.try_recv() {
+                Ok(local) => {
+                    self.local = local;
+                    self.scanned = Some(Instant::now());
+                    self.scanning = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.scanning = None,
+            }
+        }
+        if !self.rescan_wanted && self.scanned.is_some_and(|at| at.elapsed() < RESCAN) {
+            return;
+        }
+        self.rescan_wanted = false;
+        let (entries, workshop, ctx) = (entries.to_vec(), workshop.to_path_buf(), ctx.clone());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(look_at_files(&entries, &workshop));
+            ctx.request_repaint();
+        });
+        self.scanning = Some(receive);
     }
+}
+
+/// Where each entry is on this PC and how big it is.
+fn look_at_files(entries: &[String], workshop: &Path) -> HashMap<String, Option<Local>> {
+    entries
+        .iter()
+        .map(|entry| {
+            let local = trebuchet_data::modlist::resolve_mod_path(workshop, entry).map(PathBuf::from).map(|path| {
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                Local { path, size }
+            });
+            (entry.clone(), local)
+        })
+        .collect()
 }
 
 /// What the user asked for in the list.
@@ -235,9 +309,14 @@ pub fn toolbar(ui: &mut Ui, l: Lang, view: &mut ModListView) {
 }
 
 /// The count of the list: "n Mods", or "shown / all mods" while the view is searched or sorted (`ResultCount`).
-pub fn count_label(l: Lang, view: &ModListView, entries: &[String], details: &HashMap<u64, PublishedMod>) -> String {
+pub fn count_label(
+    l: Lang,
+    view: &mut ModListView,
+    entries: &[String],
+    details: &HashMap<u64, PublishedMod>,
+) -> String {
     if view.is_active() {
-        let shown = view.filter(entries, details).order.len();
+        let shown = view.filtered(entries, details).order.len();
         l.tf("ModViewCount", &[&shown, &entries.len()])
     } else {
         format!("{} Mods", entries.len())
@@ -254,7 +333,7 @@ pub fn show(
 ) -> Option<ListAction> {
     let Sources { details, workshop, thumbs, editable, can_download, progress } = *sources;
     let p = Palette::current(ui.ctx());
-    view.scan(entries, workshop);
+    view.scan(entries, workshop, ui.ctx());
     let mut action = None;
 
     // Files dropped onto the window (`DropFiles`: only .pak files).
@@ -276,7 +355,7 @@ pub fn show(
         }
     }
 
-    let filtered = view.filter(entries, details);
+    let filtered = view.filtered(entries, details);
     let order = filtered.order;
     let can_drag = editable && !view.is_active();
 
@@ -605,10 +684,15 @@ mod tests {
         view.search = "(".into();
         let filtered = view.filter(&entries, &details);
         assert!(filtered.order.is_empty() && filtered.error == Some("ModViewInvalidRegex"));
-        assert_eq!(count_label(Lang::En, &view, &entries, &details), "0 / 4 mods");
+        assert_eq!(count_label(Lang::En, &mut view, &entries, &details), "0 / 4 mods");
         view.sort = 2;
         view.reset();
         assert!(!view.is_active() && view.search.is_empty() && view.sort == 0);
-        assert_eq!(count_label(Lang::En, &view, &entries, &details), "4 Mods");
+        assert_eq!(count_label(Lang::En, &mut view, &entries, &details), "4 Mods");
+        view.search = "torch".into();
+        let first = view.filtered(&entries, &details);
+        assert_eq!(view.filtered(&entries, &details), first, "the same view comes from the cache");
+        view.search = "first".into();
+        assert_ne!(view.filtered(&entries, &details), first, "a new search is filtered again");
     }
 }

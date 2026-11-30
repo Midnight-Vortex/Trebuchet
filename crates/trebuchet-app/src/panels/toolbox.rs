@@ -17,14 +17,22 @@ pub struct ToolboxView {
     /// Unused mods, counted when the panel shows (`DisplayPanel`).
     unused: Option<usize>,
     counted: Option<Instant>,
+    /// The count under way: it reads every list and the workshop folder, so not on the window's thread.
+    counting: Option<std::sync::mpsc::Receiver<Option<usize>>>,
 }
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
-    if s.toolbox.counted.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
+    if let Some(counting) = &s.toolbox.counting
+        && let Ok(unused) = counting.try_recv()
+    {
+        s.toolbox.unused = unused;
+        s.toolbox.counting = None;
+    }
+    if s.toolbox.counting.is_none() && s.toolbox.counted.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
         s.toolbox.counted = Some(Instant::now());
-        s.toolbox.unused = count_unused(s);
+        count_unused(s, ui.ctx());
     }
     let unused = s.toolbox.unused.unwrap_or(0);
     widgets::card(ui, |ui| {
@@ -52,7 +60,10 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
 /// The workshop mods of every mod list and sync list (`Operations.GetUsedMods`): servers and the game can use sync
 /// lists too.
 fn used_mods(s: &AppState) -> HashSet<u64> {
-    let paths = s.store.paths();
+    used_mods_in(&s.store.paths())
+}
+
+fn used_mods_in(paths: &trebuchet_data::files::AppPaths) -> HashSet<u64> {
     let mut used = HashSet::new();
     let lists: ProfileStore<ModListProfile> = ProfileStore::new(paths.profile_folder(ProfileKind::ModList));
     for name in lists.list() {
@@ -69,12 +80,24 @@ fn used_mods(s: &AppState) -> HashSet<u64> {
     used
 }
 
-fn count_unused(s: &AppState) -> Option<usize> {
+/// Counts the unused mods on a thread of its own; the panel shows the result when it is there.
+fn count_unused(s: &mut AppState, ctx: &egui::Context) {
     if s.sample {
-        return Some(4);
+        s.toolbox.unused = Some(4);
+        return;
     }
-    let steam = s.steam.as_ref()?;
-    Some(steam.unused_mods(&used_mods(s)).len())
+    let Some(steam) = s.steam.clone() else {
+        s.toolbox.unused = None;
+        return;
+    };
+    let paths = s.store.paths();
+    let (send, receive) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(Some(steam.unused_mods(&used_mods_in(&paths)).len()));
+        ctx.request_repaint();
+    });
+    s.toolbox.counting = Some(receive);
 }
 
 /// `OnBoardingRemoveUnusedMods`: tells when there is nothing to remove, otherwise asks, then removes with progress.

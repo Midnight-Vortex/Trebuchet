@@ -138,6 +138,30 @@ impl<T: Profile + Send + 'static> ProfileMenu<T> {
         }
     }
 
+    /// Changes the profile `name` and saves it: the selected one in place, another one on disk (a flow that ended
+    /// after the user chose another profile still changes the one it was started for).
+    pub fn update_named(&mut self, name: &str, change: impl FnOnce(&mut T) -> bool) {
+        if self.selected.as_deref() == Some(name) {
+            if let Some(profile) = self.profile.as_mut()
+                && change(profile)
+            {
+                self.save();
+            }
+            return;
+        }
+        let Some(store) = &self.store else { return };
+        match store.load(name) {
+            Ok(mut profile) => {
+                if change(&mut profile)
+                    && let Err(e) = store.save(name, &profile)
+                {
+                    tracing::error!("Failed to save the profile {name}: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("The profile {name} is gone, nothing changed: {e}"),
+        }
+    }
+
     /// Bytes of the selected save, when known.
     pub fn size(&self) -> Option<u64> {
         let size = self.size.lock().ok()?;

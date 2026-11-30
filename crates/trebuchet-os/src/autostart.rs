@@ -35,13 +35,7 @@ pub fn current_auto_start_value(edition: GameEdition) -> Option<String> {
 
 /// `TryGetLogonRun`: the value of the logon entry, `None` when there is none or it cannot be read.
 pub fn logon_run(name: &str) -> Option<String> {
-    #[cfg(windows)]
-    return crate::win::registry::get_string(RUN_KEY, name).ok().flatten();
-    #[cfg(not(windows))]
-    {
-        let _ = name;
-        None
-    }
+    value_in(RUN_KEY, name)
 }
 
 /// `HasLogonRun`.
@@ -49,24 +43,43 @@ pub fn has_logon_run(name: &str) -> bool {
     logon_run(name).is_some()
 }
 
-/// `SetLogonRun`: writes the entry; false when that failed (always outside Windows).
+/// `SetLogonRun`: writes the entry; false when that failed (always outside Windows). The `Run` key must exist, as
+/// in the original.
 pub fn set_logon_run(name: &str, data: &str) -> bool {
-    #[cfg(windows)]
-    return crate::win::registry::set_string(RUN_KEY, name, data).is_ok();
-    #[cfg(not(windows))]
-    {
-        let _ = (name, data);
-        false
-    }
+    set_value_in(RUN_KEY, name, data)
 }
 
 /// `RemoveLogonRun`: removes the entry (a missing one is fine); false when that failed (always outside Windows).
 pub fn remove_logon_run(name: &str) -> bool {
+    remove_value_in(RUN_KEY, name)
+}
+
+fn value_in(key: &str, name: &str) -> Option<String> {
     #[cfg(windows)]
-    return crate::win::registry::delete(RUN_KEY, name).is_ok();
+    return crate::win::registry::get_string(key, name).ok().flatten();
     #[cfg(not(windows))]
     {
-        let _ = name;
+        let _ = (key, name);
+        None
+    }
+}
+
+fn set_value_in(key: &str, name: &str, data: &str) -> bool {
+    #[cfg(windows)]
+    return crate::win::registry::set_string(key, name, data).is_ok();
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name, data);
+        false
+    }
+}
+
+fn remove_value_in(key: &str, name: &str) -> bool {
+    #[cfg(windows)]
+    return crate::win::registry::delete(key, name).is_ok();
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name);
         false
     }
 }
@@ -102,14 +115,18 @@ mod tests {
         assert!(!remove_logon_run(AUTO_START_LIVE));
     }
 
+    // The registry code, on a value of its own below `HKCU\SOFTWARE`: a test never writes a real logon entry (and
+    // virus scanners may refuse writes to the `Run` key).
     #[cfg(windows)]
     #[test]
-    fn logon_entries_round_trip() {
+    fn registry_values_round_trip() {
+        let key = "SOFTWARE";
         let name = format!("TrebuchetOsTest{}", std::process::id());
-        assert!(set_logon_run(&name, r#""C:\x.exe" --live"#));
-        assert_eq!(logon_run(&name).as_deref(), Some(r#""C:\x.exe" --live"#));
-        assert!(remove_logon_run(&name));
-        assert!(!has_logon_run(&name));
-        assert!(remove_logon_run(&name), "a missing entry is fine");
+        assert!(set_value_in(key, &name, r#""C:\x.exe" --live"#));
+        assert_eq!(value_in(key, &name).as_deref(), Some(r#""C:\x.exe" --live"#));
+        assert!(remove_value_in(key, &name));
+        assert_eq!(value_in(key, &name), None);
+        assert!(remove_value_in(key, &name), "a missing entry is fine");
+        assert!(!has_logon_run(&name), "nothing was written to the Run key");
     }
 }

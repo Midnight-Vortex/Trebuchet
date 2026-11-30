@@ -7,7 +7,7 @@ use crate::i18n::{Lang, LangExt};
 use crate::operations;
 use crate::store::File;
 use crate::theme::{self, Palette, ThemeMode};
-use crate::widgets::{self, Kind, Tone, button, segmented};
+use crate::widgets::{self, Kind, Tone, button, button_enabled, segmented};
 use egui::{RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use std::time::Duration;
@@ -267,7 +267,7 @@ fn installation(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::current(ui.ctx());
     fields::section(ui, icon::HARD_DRIVES, Tone::Success, l.tr("OnBoardingUsageChoice"), |ui| {
         // The game: where it is, and whether Trebuchet manages its files.
-        let valid = operations::is_client_install_valid(&s.store.config.client_path, s.edition);
+        let valid = s.client_install_valid();
         let f = Field::new(l.tr("SettingClientInstallation")).text(l.tr("SettingClientInstallationText"));
         fields::custom(ui, l, f, true, |ui| {
             ui.vertical(|ui| {
@@ -331,7 +331,10 @@ fn installation(ui: &mut Ui, s: &mut AppState) {
                 {
                     operations::reset_data_directory(s);
                 }
-                if button(ui, Kind::Ghost, Some(icon::ARROW_SQUARE_OUT), l.t("Öffnen", "Open")).clicked() {
+                // Sample data opens nothing: opening creates the folder.
+                if button_enabled(ui, Kind::Ghost, Some(icon::ARROW_SQUARE_OUT), l.t("Öffnen", "Open"), !s.sample)
+                    .clicked()
+                {
                     operations::open_folder(&data);
                 }
             });
@@ -350,7 +353,10 @@ fn installation(ui: &mut Ui, s: &mut AppState) {
                 {
                     operations::change_profile_directory(s, true);
                 }
-                if button(ui, Kind::Ghost, Some(icon::ARROW_SQUARE_OUT), l.t("Öffnen", "Open")).clicked() {
+                // Sample data opens nothing: opening creates the folder.
+                if button_enabled(ui, Kind::Ghost, Some(icon::ARROW_SQUARE_OUT), l.t("Öffnen", "Open"), !s.sample)
+                    .clicked()
+                {
                     operations::open_folder(&profiles);
                 }
             });

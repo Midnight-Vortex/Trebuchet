@@ -203,7 +203,8 @@ pub struct AppState {
     pub sync_view: crate::mod_list::ModListView,
     /// What Steam said about the workshop mods (`Steam.RequestModDetails`, cached by the service as well).
     pub mod_details: std::collections::HashMap<u64, trebuchet_steam::PublishedMod>,
-    pub details_requested: std::collections::HashSet<u64>,
+    /// When the details of a mod were last asked for: one Steam did not answer is asked again after a minute.
+    pub details_requested: std::collections::HashMap<u64, std::time::Instant>,
     pub details_loading: bool,
     /// The Toolbox panel.
     pub toolbox: crate::panels::toolbox::ToolboxView,
@@ -235,6 +236,8 @@ pub struct AppState {
     pub discord: crate::panels::discord_bot::DiscordBotView,
     /// The Mod API push and its settings (`modapi.<edition>.json`).
     pub modapi: crate::modapi::ModApiView,
+    /// The last look at the game folder: path, when, valid ([`AppState::client_install_valid`]).
+    client_check: std::cell::RefCell<Option<(String, std::time::Instant, bool)>>,
     /// The maps of the map field (`maps.json` next to Trebuchet, or the built-in list).
     pub maps: Vec<trebuchet_data::maps::MapPreset>,
     /// Settings › Move & back up: found once in the background.
@@ -265,9 +268,9 @@ pub enum AppEvent {
     /// Mods were downloaded or removed: look at the files again.
     ModsChanged,
     /// A page of the workshop search (`None`: Steam did not answer).
-    WorkshopPage(Option<trebuchet_steam::WorkshopSearchPage>),
-    /// A workshop mod joins the selected mod list.
-    ModAdd(u64),
+    WorkshopPage { request: u64, page: Option<trebuchet_steam::WorkshopSearchPage> },
+    /// A workshop mod joins the mod list that was selected when it was asked for.
+    ModAdd { list: String, id: u64 },
     /// New entries of the selected mod list (edited as text).
     ModListEntries(Vec<String>),
     /// A profile to select (after create, import, duplicate, rename or delete; `None`: nothing selected).
@@ -337,17 +340,19 @@ impl AppState {
                     self.mods_view.rescan();
                     self.sync_view.rescan();
                 }
-                AppEvent::WorkshopPage(page) => self.workshop.page_loaded(page),
+                AppEvent::WorkshopPage { request, page } => self.workshop.page_loaded(request, page),
                 AppEvent::Network(event) => self.server_view.network.apply(event),
-                AppEvent::ModAdd(id) => {
-                    if let Some(profile) = self.mod_lists.profile.as_mut() {
-                        let text = id.to_string();
-                        if !profile.modlist.iter().any(|x| trebuchet_data::modlist::try_parse_mod_id(x) == Some(id)) {
-                            profile.modlist.push(text);
-                            self.mod_lists.save();
-                            self.mods_view.rescan();
+                AppEvent::ModAdd { list, id } => {
+                    self.mod_lists.update_named(&list, |profile| {
+                        // Duplicates are ignored (`ModListViewModel.Add`).
+                        let known =
+                            profile.modlist.iter().any(|x| trebuchet_data::modlist::try_parse_mod_id(x) == Some(id));
+                        if !known {
+                            profile.modlist.push(id.to_string());
                         }
-                    }
+                        !known
+                    });
+                    self.mods_view.rescan();
                 }
                 AppEvent::ModListEntries(entries) => {
                     if let Some(profile) = self.mod_lists.profile.as_mut() {
@@ -409,8 +414,23 @@ impl AppState {
         if self.sample {
             return self.client_ready;
         }
-        self.store.config.manage_client
-            && crate::operations::is_client_install_valid(&self.store.config.client_path, self.edition)
+        self.store.config.manage_client && self.client_install_valid()
+    }
+
+    /// `Tools.IsClientInstallValid` for the folder of the settings; the disk is asked at most every 2 s (the sidebar
+    /// and the dashboard ask every frame).
+    pub fn client_install_valid(&self) -> bool {
+        let path = &self.store.config.client_path;
+        let mut check = self.client_check.borrow_mut();
+        if let Some((checked, at, valid)) = check.as_ref()
+            && checked == path
+            && at.elapsed() < std::time::Duration::from_secs(2)
+        {
+            return *valid;
+        }
+        let valid = crate::operations::is_client_install_valid(path, self.edition);
+        *check = Some((path.clone(), std::time::Instant::now(), valid));
+        valid
     }
 
     /// Experimental options are shown (`--experiment` or `UIConfig.Experiments`, `AppSetup.Experiment`).
@@ -727,6 +747,7 @@ impl AppState {
             server_view: Default::default(),
             discord: Default::default(),
             modapi: Default::default(),
+            client_check: Default::default(),
             maps,
             migration: None,
             migration_loading: false,

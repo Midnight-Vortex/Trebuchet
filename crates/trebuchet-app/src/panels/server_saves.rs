@@ -22,6 +22,8 @@ pub struct ServerSavesView {
     save: Option<String>,
     sudo_admins: String,
     log_filters: String,
+    /// The webhook field as typed (the save keeps it trimmed).
+    webhooks: String,
     /// The sequence being edited: `true` the starting one, `false` the stopping one.
     pub sequence: Option<bool>,
     /// The network field and the RCon test.
@@ -58,6 +60,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         let profile = s.server_saves.profile.as_ref();
         s.server_view.sudo_admins = profile.map(|x| x.sudo_super_admins.join("\n")).unwrap_or_default();
         s.server_view.log_filters = profile.map(|x| x.log_filters.join("\n")).unwrap_or_default();
+        s.server_view.webhooks = profile.map(|x| x.discord_web_hook_notifications.clone()).unwrap_or_default();
     }
     if let Some(starting) = s.server_view.sequence {
         super::sequence_editor::show(ui, s, starting);
@@ -414,9 +417,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     });
 
     section(ui, icon::DISCORD_LOGO, Tone::Purple, l.tr("CatDiscord"), |ui| {
-        let mut hooks = v.discord_web_hook_notifications.clone();
-        if fields::multiline(ui, l, f(l, "SettingServerDiscordNotificationsWebhook"), &mut hooks, "") {
-            v.discord_web_hook_notifications = hooks.trim().to_string();
+        if fields::multiline(ui, l, f(l, "SettingServerDiscordNotificationsWebhook"), &mut view.webhooks, "") {
+            v.discord_web_hook_notifications = view.webhooks.trim().to_string();
             changed = true;
         }
         changed |= fields::text(

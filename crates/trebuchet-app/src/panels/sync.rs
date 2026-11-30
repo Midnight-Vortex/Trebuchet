@@ -69,7 +69,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        chip(ui, Tone::Neutral, &mod_list::count_label(l, &s.sync_view, &entries, &s.mod_details));
+        chip(ui, Tone::Neutral, &mod_list::count_label(l, &mut s.sync_view, &entries, &s.mod_details));
         chip(ui, Tone::Neutral, &l.size(bytes)).on_hover_text(l.tr("ModlistSizeTip"));
         if s.details_loading {
             widgets::pill(ui, Tone::Info, l.t("Lade Daten von Steam …", "Loading data from Steam …"), true);

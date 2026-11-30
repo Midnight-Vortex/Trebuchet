@@ -33,6 +33,22 @@ pub struct DashView {
     seen_tick: u64,
     /// Map, name and ports of the server saves, read again after a few seconds.
     saves: HashMap<String, (Instant, Option<SaveInfo>)>,
+    /// Saves and mod lists the settings name, resolved on the disk (`Resolve`, `ResolveModList`): again after a few
+    /// seconds, at once when the settings changed. Drawing must not look at the disk every frame.
+    resolved: HashMap<String, (Instant, Option<String>)>,
+    resolved_version: u64,
+}
+
+/// A resolved reference of the cache, or `resolve` when it is older than 2 s.
+fn cached(view: &mut DashView, key: String, resolve: impl FnOnce() -> Option<String>) -> Option<String> {
+    if let Some((at, value)) = view.resolved.get(&key)
+        && at.elapsed() < Duration::from_secs(2)
+    {
+        return value.clone();
+    }
+    let value = resolve();
+    view.resolved.insert(key, (Instant::now(), value.clone()));
+    value
 }
 
 #[derive(Clone)]
@@ -783,6 +799,10 @@ fn real_model(s: &mut AppState) -> Model {
     let snapshot: std::sync::Arc<LauncherSnapshot> =
         s.launcher.as_ref().map(|t| t.handle.snapshot()).unwrap_or_default();
     record_load(&mut s.dash, &snapshot);
+    if s.dash.resolved_version != s.store.config_version {
+        s.dash.resolved_version = s.store.config_version;
+        s.dash.resolved.clear();
+    }
     let paths = s.store.paths();
     let config = s.store.config.clone();
     let server_saves: Vec<Choice> = s
@@ -813,8 +833,11 @@ fn real_model(s: &mut AppState) -> Model {
     // the first mod list (`Resolve`, `ResolveModList`).
     let files = trebuchet_data::files::AppFiles::new(&paths);
     let index_of = |choices: &[Choice], value: &str| choices.iter().position(|c| is_same_reference(&c.uri, value));
-    let list_index = |value: &str| {
-        index_of(&lists, value).or_else(|| files.resolve_mod_list(value).ok().and_then(|r| index_of(&lists, &r.uri())))
+    let list_index = |dash: &mut DashView, value: &str| {
+        index_of(&lists, value).or_else(|| {
+            cached(dash, format!("list:{value}"), || files.resolve_mod_list(value).ok().map(|r| r.uri()))
+                .and_then(|uri| index_of(&lists, &uri))
+        })
     };
     let count = config.server_instance_count.max(0) as usize;
     let servers_store: ProfileStore<ServerProfile> = ProfileStore::for_paths(&paths);
@@ -823,7 +846,9 @@ fn real_model(s: &mut AppState) -> Model {
     for instance in 0..count {
         let snap = snapshot.server(instance as i32);
         let save_uri = config.instance_profile(instance).to_string();
-        let save_name = servers_store.resolve_reference(&save_uri).unwrap_or_default();
+        let save_name =
+            cached(&mut s.dash, format!("server:{save_uri}"), || servers_store.resolve_reference(&save_uri).ok())
+                .unwrap_or_default();
         let info = save_info(&mut s.dash, &servers_store, &save_name);
         let state = match snap.and_then(|x| x.status.state) {
             _ if snap.is_some_and(|x| x.status.crashed) => RunState::Crashed,
@@ -865,12 +890,14 @@ fn real_model(s: &mut AppState) -> Model {
             next_restart: status.and_then(|x| x.next_scheduled_restart_utc),
             installed: status.is_none_or(|x| x.installed),
             save: server_saves.iter().position(|c| c.label == save_name),
-            modlist: list_index(config.instance_modlist(instance)),
+            modlist: list_index(&mut s.dash, config.instance_modlist(instance)),
         });
     }
     let client = snapshot.client.as_ref().filter(|c| c.state != ProcessState::Stopped);
-    let client_modlist = list_index(&config.selected_client_modlist);
-    let client_save = files.client.resolve_reference(&config.selected_client_profile).ok();
+    let client_modlist = list_index(&mut s.dash, &config.selected_client_modlist);
+    let client_uri = &config.selected_client_profile;
+    let client_save =
+        cached(&mut s.dash, format!("client:{client_uri}"), || files.client.resolve_reference(client_uri).ok());
     Model {
         servers,
         client: ClientRow {

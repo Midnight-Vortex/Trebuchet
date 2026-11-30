@@ -89,16 +89,17 @@ impl ModApiView {
         }
     }
 
-    /// Saves at once and tells the publisher (`OnModApiChanged`).
+    /// Saves at once and tells the publisher (`OnModApiChanged`). The fields keep what is typed (an emptied server ID
+    /// stays empty while a new one is typed); only the saved and sent copy is trimmed and filled in.
     fn changed(&mut self) {
-        self.config = self.config.normalized();
+        let config = self.config.normalized();
         if let Some(path) = &self.path
-            && let Err(e) = self.config.save(path)
+            && let Err(e) = config.save(path)
         {
             tracing::error!("The Mod API settings could not be saved: {e}");
         }
         if let Some(publisher) = &self.publisher {
-            publisher.settings_changed(self.config.clone());
+            publisher.settings_changed(config);
         }
     }
 }
