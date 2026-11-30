@@ -157,7 +157,11 @@ pub fn render_status(message: &BotStatusMessage) -> OutgoingMessage {
 /// A short plain note (`RenderNote`).
 pub fn render_note(text: &str) -> OutgoingMessage {
     let clean = cut(text, MAX_TEXT_LENGTH);
-    OutgoingMessage { text: if clean.trim().is_empty() { "…".into() } else { clean.to_string() }, embeds: Vec::new(), rows: Vec::new() }
+    OutgoingMessage {
+        text: if clean.trim().is_empty() { "…".into() } else { clean.to_string() },
+        embeds: Vec::new(),
+        rows: Vec::new(),
+    }
 }
 
 /// One embed of a status message (`ToEmbed`).
@@ -211,7 +215,8 @@ fn components_of(statuses: &[&BotStatusMessage], question: Option<&BotQuestion>)
     // Several servers in one answer: say on every button which server it is for.
     let with_buttons = statuses.iter().filter(|s| !s.buttons.is_empty()).count();
     for status in statuses {
-        let buttons: Vec<RenderedComponent> = status.buttons.iter().filter_map(|b| button_of(b, with_buttons > 1)).collect();
+        let buttons: Vec<RenderedComponent> =
+            status.buttons.iter().filter_map(|b| button_of(b, with_buttons > 1)).collect();
         for chunk in buttons.chunks(MAX_BUTTONS_PER_ROW) {
             if rows.len() >= button_rows {
                 break;
@@ -227,7 +232,8 @@ fn components_of(statuses: &[&BotStatusMessage], question: Option<&BotQuestion>)
 
 fn button_of(button: &crate::status_message::BotButton, with_instance: bool) -> Option<RenderedComponent> {
     // Only IDs of the bot itself: anything else would make Discord refuse the whole message.
-    let parsed = custom_id::parse(Some(&button.custom_id), ANY_INSTANCE).filter(|p| p.kind == BotCustomIdKind::Action)?;
+    let parsed =
+        custom_id::parse(Some(&button.custom_id), ANY_INSTANCE).filter(|p| p.kind == BotCustomIdKind::Action)?;
     let label = if with_instance { format!("#{} {}", parsed.instance, button.label) } else { button.label.clone() };
     Some(RenderedComponent::Button {
         custom_id: button.custom_id.clone(),
@@ -265,7 +271,10 @@ fn question_row(question: &BotQuestion) -> Option<Vec<RenderedComponent>> {
             let mut seen = Vec::new();
             let mut options = Vec::new();
             for choice in choices {
-                if choice.value.trim().is_empty() || utf16_len(&choice.value) > MAX_OPTION_TEXT || seen.contains(&choice.value) {
+                if choice.value.trim().is_empty()
+                    || utf16_len(&choice.value) > MAX_OPTION_TEXT
+                    || seen.contains(&choice.value)
+                {
                     continue;
                 }
                 seen.push(choice.value.clone());
@@ -318,7 +327,11 @@ mod tests {
         let reply = BotReply {
             text: "Status".into(),
             embeds: Some(many),
-            question: Some(BotQuestion::Confirm { nonce: "A".repeat(22), confirm_label: "OK".into(), cancel_label: "".into() }),
+            question: Some(BotQuestion::Confirm {
+                nonce: "A".repeat(22),
+                confirm_label: "OK".into(),
+                cancel_label: "".into(),
+            }),
         };
         let rendered = render_reply(&reply);
         assert_eq!(rendered.embeds.len(), MAX_EMBEDS);
@@ -334,7 +347,8 @@ mod tests {
 
     #[test]
     fn menus_and_windows() {
-        let mut choices: Vec<BotChoice> = (0..30).map(|i| BotChoice { label: format!("{i}"), value: format!("{i}") }).collect();
+        let mut choices: Vec<BotChoice> =
+            (0..30).map(|i| BotChoice { label: format!("{i}"), value: format!("{i}") }).collect();
         choices.push(BotChoice { label: "dup".into(), value: "1".into() });
         choices.push(BotChoice { label: "empty".into(), value: " ".into() });
         let reply = BotReply {
@@ -343,9 +357,14 @@ mod tests {
             question: Some(BotQuestion::Select { nonce: "B".repeat(22), placeholder: "p".repeat(200), choices }),
         };
         let rendered = render_reply(&reply);
-        let RenderedComponent::Select { options, placeholder, custom_id } = &rendered.rows[0][0] else { panic!("select") };
+        let RenderedComponent::Select { options, placeholder, custom_id } = &rendered.rows[0][0] else {
+            panic!("select")
+        };
         assert!(options.len() == 25 && placeholder.as_ref().unwrap().len() == 150 && custom_id.starts_with("tb1:pp:"));
-        let bad = BotReply { question: Some(BotQuestion::Select { nonce: "bad".into(), placeholder: String::new(), choices: vec![] }), ..reply };
+        let bad = BotReply {
+            question: Some(BotQuestion::Select { nonce: "bad".into(), placeholder: String::new(), choices: vec![] }),
+            ..reply
+        };
         assert!(render_reply(&bad).rows.is_empty());
         let modal = render_modal(&BotReasonModal {
             nonce: "C".repeat(22),
@@ -354,7 +373,12 @@ mod tests {
             placeholder: "p".repeat(200),
             max_length: 0,
         });
-        assert!(modal.title.len() == 45 && modal.label.len() == 45 && modal.placeholder.len() == 100 && modal.max_length == 1);
+        assert!(
+            modal.title.len() == 45
+                && modal.label.len() == 45
+                && modal.placeholder.len() == 100
+                && modal.max_length == 1
+        );
         assert!(modal.custom_id.starts_with("tb1:rs:") && modal.field_id == "reason");
         assert_eq!(render_note("  ").text, "…");
     }

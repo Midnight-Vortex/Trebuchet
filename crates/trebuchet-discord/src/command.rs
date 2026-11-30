@@ -168,7 +168,10 @@ mod tests {
     fn levels_and_confirmations() {
         assert!(BotCommand::ALL.iter().all(|c| needs_confirmation(*c) == (level_of(*c) >= BotLevel::Critical)));
         assert!(!needs_confirmation(BotCommand::Postpone) && !needs_confirmation(BotCommand::Status));
-        assert!(ENABLED_BY_DEFAULT.contains(&BotCommand::CheckUpdates) && level_of(BotCommand::CheckUpdates) == BotLevel::Manage);
+        assert!(
+            ENABLED_BY_DEFAULT.contains(&BotCommand::CheckUpdates)
+                && level_of(BotCommand::CheckUpdates) == BotLevel::Manage
+        );
         assert!(!needs_confirmation(BotCommand::CheckUpdates) && !is_limited(BotCommand::CheckUpdates));
         assert!(ENABLED_BY_DEFAULT.contains(&BotCommand::Cancel) && level_of(BotCommand::Cancel) == BotLevel::Manage);
         assert!(!needs_confirmation(BotCommand::Cancel) && !is_limited(BotCommand::Cancel));

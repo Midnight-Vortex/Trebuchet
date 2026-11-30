@@ -19,11 +19,14 @@ use tokio_util::sync::CancellationToken;
 pub const ANY_SERVER: u64 = u64::MAX;
 
 static URL_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/([0-9]{17,20})/([A-Za-z0-9_-]{20,120})/?$")
-        .expect("webhook pattern")
+    Regex::new(
+        r"^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/([0-9]{17,20})/([A-Za-z0-9_-]{20,120})/?$",
+    )
+    .expect("webhook pattern")
 });
 static SEARCH_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)discord(?:app)?\.com/api(?:/v\d+)?/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{20,}").expect("webhook search")
+    Regex::new(r"(?i)discord(?:app)?\.com/api(?:/v\d+)?/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{20,}")
+        .expect("webhook search")
 });
 static THREAD_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|&)thread_id=([0-9]{1,20})(?:&|$)").expect("thread pattern"));
@@ -105,7 +108,12 @@ pub struct BotWebhookEmbed {
 
 impl BotWebhookEmbed {
     /// An embed without link and picture.
-    pub fn new(title: impl Into<String>, description: impl Into<String>, color: u32, timestamp: Option<UtcTime>) -> Self {
+    pub fn new(
+        title: impl Into<String>,
+        description: impl Into<String>,
+        color: u32,
+        timestamp: Option<UtcTime>,
+    ) -> Self {
         Self { title: title.into(), description: description.into(), color, timestamp, url: None, thumbnail_url: None }
     }
 }
@@ -302,7 +310,9 @@ impl BotWebhookClient for HttpBotWebhookClient {
         if expected_guild_id != ANY_SERVER {
             let guild = self.guild_of(&webhook, token).await?;
             if expected_guild_id == 0 || guild != expected_guild_id {
-                return Err(BotWebhookError::Failed("The webhook belongs to another Discord server than the bot's.".into()));
+                return Err(BotWebhookError::Failed(
+                    "The webhook belongs to another Discord server than the bot's.".into(),
+                ));
             }
         }
         self.post(&normalized.url, &webhook_payload(message), token).await
@@ -382,7 +392,9 @@ pub fn webhook_payload(message: &BotWebhookMessage) -> String {
 
 /// An https link of at most 2000 characters (`IsHttps`).
 pub(crate) fn is_https(link: Option<&str>) -> bool {
-    link.is_some_and(|l| !l.is_empty() && utf16_len(l) <= 2000 && url::Url::parse(l).is_ok_and(|u| u.scheme() == "https"))
+    link.is_some_and(|l| {
+        !l.is_empty() && utf16_len(l) <= 2000 && url::Url::parse(l).is_ok_and(|u| u.scheme() == "https")
+    })
 }
 
 /// The JSON of an embed (`ToEmbed`).
@@ -408,22 +420,31 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    const HOOK: &str = "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789ABCDEF";
+    const HOOK: &str = "https://discord.com/api/webhooks/123456789012345678/WebhookPartOfTheChecks_0123456789-QRSTUV";
 
     #[test]
     fn urls_are_normalized_and_threads_kept() {
-        let pasted = format!("  \"{}?wait=true&thread_id=123456789012345678#x\"  ", HOOK.replace("discord.com", "ptb.discordapp.com"));
+        let pasted = format!(
+            "  \"{}?wait=true&thread_id=123456789012345678#x\"  ",
+            HOOK.replace("discord.com", "ptb.discordapp.com")
+        );
         let normalized = normalize_webhook(Some(&pasted)).expect("a webhook");
         assert_eq!(normalized.url, format!("{HOOK}?thread_id=123456789012345678"));
         assert_eq!(normalized.thread_id, Some(123_456_789_012_345_678));
         assert_eq!(webhook_without_thread(&normalized.url), HOOK);
         assert_eq!(normalize_webhook(Some(&format!("{HOOK}?wait=true"))).map(|n| n.url).as_deref(), Some(HOOK));
-        for bad in ["", "http://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz", "https://evil.com/api/webhooks/1/2"] {
+        for bad in [
+            "",
+            "http://discord.com/api/webhooks/123456789012345678/WebhookPartOfTheChecks_9876543210",
+            "https://evil.com/api/webhooks/1/2",
+        ] {
             assert!(normalize_webhook(Some(bad)).is_none(), "{bad}");
         }
         assert!(normalize_webhook(Some(&format!("{HOOK}?thread_id=0"))).is_some_and(|n| n.thread_id.is_none()));
         assert!(contains_webhook(Some(&format!("name {}", HOOK.to_uppercase()))));
-        assert!(contains_webhook(Some("discord.com/api/v10/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz")));
+        assert!(contains_webhook(Some(
+            "discord.com/api/v10/webhooks/123456789012345678/WebhookPartOfTheChecks_9876543210"
+        )));
         assert!(!contains_webhook(Some("Trebuchet")));
         assert_eq!(versioned(HOOK), HOOK.replace("/api/webhooks/", "/api/v10/webhooks/"));
     }
@@ -476,7 +497,13 @@ mod tests {
 
     #[async_trait]
     impl BotWebhookClient for Slow {
-        async fn send(&self, _: &str, _: &BotWebhookMessage, _: u64, token: &CancellationToken) -> Result<(), BotWebhookError> {
+        async fn send(
+            &self,
+            _: &str,
+            _: &BotWebhookMessage,
+            _: u64,
+            token: &CancellationToken,
+        ) -> Result<(), BotWebhookError> {
             token.cancelled().await;
             Err(BotWebhookError::Cancelled)
         }
@@ -485,7 +512,9 @@ mod tests {
     #[tokio::test]
     async fn a_send_over_budget_is_cancelled() {
         let token = CancellationToken::new();
-        let result = send_within(&Slow, HOOK, &BotWebhookMessage::default(), ANY_SERVER, Duration::from_millis(20), &token).await;
+        let result =
+            send_within(&Slow, HOOK, &BotWebhookMessage::default(), ANY_SERVER, Duration::from_millis(20), &token)
+                .await;
         assert_eq!(result, Err(BotWebhookError::Failed("Discord did not answer in time.".into())));
     }
 }

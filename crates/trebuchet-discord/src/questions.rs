@@ -124,7 +124,14 @@ impl BotPendingActions {
 
     /// Takes the action out (`TryTake`): another user, an expired code or a code of another kind gets nothing and leaves
     /// the code as it is. A menu can be answered again until it runs out (`consume` false).
-    pub fn try_take(&self, nonce: Option<&str>, user_id: u64, now: UtcTime, kind: BotPendingKind, consume: bool) -> Option<BotPending> {
+    pub fn try_take(
+        &self,
+        nonce: Option<&str>,
+        user_id: u64,
+        now: UtcTime,
+        kind: BotPendingKind,
+        consume: bool,
+    ) -> Option<BotPending> {
         let nonce = nonce.filter(|n| !n.is_empty())?;
         let mut entries = self.entries.lock().ok()?;
         let entry = entries.get(nonce)?.clone();
@@ -208,7 +215,14 @@ impl BotPostponeBudget {
 
     /// The minutes that may be postponed now: the requested ones, less when the chain reaches its limit, 0 when it is
     /// used up (`Reserve`).
-    pub fn reserve(&self, instance: i32, server_started: Option<UtcTime>, requested_minutes: i32, max_pause: TimeDelta, now: UtcTime) -> i32 {
+    pub fn reserve(
+        &self,
+        instance: i32,
+        server_started: Option<UtcTime>,
+        requested_minutes: i32,
+        max_pause: TimeDelta,
+        now: UtcTime,
+    ) -> i32 {
         if requested_minutes < 1 {
             return 0;
         }
@@ -271,7 +285,8 @@ const ACTION_NAMES: [(BotCommand, &str); 7] = [
     (BotCommand::CheckUpdates, "check"),
 ];
 
-static ACTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^tb1:a:([a-z]{4,10}):([0-9]{1,3})$").expect("action id"));
+static ACTION_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^tb1:a:([a-z]{4,10}):([0-9]{1,3})$").expect("action id"));
 static QUESTION_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^tb1:(ok|no|pp|rs):([A-Za-z0-9_-]{22})$").expect("question id"));
 
@@ -316,7 +331,12 @@ pub mod custom_id {
             if instance < 0 || instance >= instance_count {
                 return None;
             }
-            return Some(ParsedCustomId { kind: BotCustomIdKind::Action, command: *command, instance, nonce: String::new() });
+            return Some(ParsedCustomId {
+                kind: BotCustomIdKind::Action,
+                command: *command,
+                instance,
+                nonce: String::new(),
+            });
         }
         let question = QUESTION_PATTERN.captures(custom_id)?;
         let kind = match &question[1] {
@@ -367,7 +387,10 @@ mod tests {
         let menu = pending.create(kind(BotPendingKind::Menu, 1), t0);
         assert!(pending.try_take(Some(&menu), OPERATOR, t0, BotPendingKind::Reason, true).is_none());
         assert!(pending.try_take(Some(&menu), OPERATOR, t0, BotPendingKind::Confirm, true).is_none());
-        assert_eq!(pending.try_take(Some(&menu), OPERATOR, t0, BotPendingKind::Menu, false).map(|p| p.instance), Some(1));
+        assert_eq!(
+            pending.try_take(Some(&menu), OPERATOR, t0, BotPendingKind::Menu, false).map(|p| p.instance),
+            Some(1)
+        );
         assert!(pending.try_take(Some(&menu), OPERATOR, t0 + s(1), BotPendingKind::Menu, true).is_some());
         assert!(pending.try_take(Some(&menu), OPERATOR, t0 + s(2), BotPendingKind::Menu, true).is_none());
         let reason = pending.create(kind(BotPendingKind::Reason, 1), t0);
@@ -451,8 +474,14 @@ mod tests {
         let confirm = custom_id::parse(Some(&custom_id::for_confirm(&code)), 1).unwrap();
         assert!(confirm.kind == BotCustomIdKind::Confirm && confirm.nonce == code);
         assert_eq!(custom_id::parse(Some(&custom_id::for_cancel(&code)), 1).unwrap().kind, BotCustomIdKind::Cancel);
-        assert_eq!(custom_id::parse(Some(&custom_id::for_postpone_select(&code)), 1).unwrap().kind, BotCustomIdKind::PostponeSelect);
-        assert_eq!(custom_id::parse(Some(&custom_id::for_reason_modal(&code)), 1).unwrap().kind, BotCustomIdKind::ReasonModal);
+        assert_eq!(
+            custom_id::parse(Some(&custom_id::for_postpone_select(&code)), 1).unwrap().kind,
+            BotCustomIdKind::PostponeSelect
+        );
+        assert_eq!(
+            custom_id::parse(Some(&custom_id::for_reason_modal(&code)), 1).unwrap().kind,
+            BotCustomIdKind::ReasonModal
+        );
         assert!(custom_id::for_action(BotCommand::Status, 0).is_none());
     }
 }

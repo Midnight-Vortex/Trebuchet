@@ -109,7 +109,11 @@ pub struct BotTokenStore {
 
 impl BotTokenStore {
     /// A store for the file at `path`. Without a protector the token can only come from the environment.
-    pub fn new(path: impl Into<PathBuf>, protector: Option<Arc<dyn SecretStore>>, environment: EnvironmentSource) -> Self {
+    pub fn new(
+        path: impl Into<PathBuf>,
+        protector: Option<Arc<dyn SecretStore>>,
+        environment: EnvironmentSource,
+    ) -> Self {
         Self { path: path.into(), protector, environment }
     }
 
@@ -120,7 +124,7 @@ impl BotTokenStore {
 
     /// A token is stored in the file, or comes from the environment (`HasToken`).
     pub fn has_token(&self) -> bool {
-        self.path.exists() || self.from_environment().is_some()
+        self.path.exists() || self.environment_token().is_some()
     }
 
     /// A token can be stored here (`CanSave`).
@@ -141,7 +145,7 @@ impl BotTokenStore {
     /// The token, `None` when none is set or it can not be read (other user, damaged file) (`Load`). The environment
     /// variable wins.
     pub fn load(&self) -> Option<String> {
-        let mut token = self.from_environment();
+        let mut token = self.environment_token();
         if token.is_none()
             && let Some(protector) = &self.protector
             && self.path.exists()
@@ -163,7 +167,7 @@ impl BotTokenStore {
         delete_with_temp(&self.path)
     }
 
-    fn from_environment(&self) -> Option<String> {
+    fn environment_token(&self) -> Option<String> {
         normalize_token((self.environment)(TOKEN_ENVIRONMENT_VARIABLE).as_deref())
     }
 }
@@ -369,7 +373,10 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()), "The token file holds no plain token");
         let empty: EnvironmentSource = Arc::new(|_| Some(String::new()));
-        assert_eq!(BotTokenStore::new(&path, Some(Arc::new(ScrambleSecretStore)), empty).load().as_deref(), Some(token.as_str()));
+        assert_eq!(
+            BotTokenStore::new(&path, Some(Arc::new(ScrambleSecretStore)), empty).load().as_deref(),
+            Some(token.as_str())
+        );
         let other = token.replace("GabcDE", "GzzzZZ");
         let from_env = other.clone();
         let environment: EnvironmentSource = Arc::new(move |_| Some(from_env.clone()));
@@ -386,10 +393,13 @@ mod tests {
     #[test]
     fn webhooks_are_stored_protected() {
         let folder = tempfile::tempdir().unwrap();
-        let webhooks = BotWebhooks::for_token_path(&folder.path().join("discord-bot.legacy.token"), Some(Arc::new(ScrambleSecretStore)));
+        let webhooks = BotWebhooks::for_token_path(
+            &folder.path().join("discord-bot.legacy.token"),
+            Some(Arc::new(ScrambleSecretStore)),
+        );
         assert!(webhooks.paths.audit_webhook.ends_with("discord-bot.legacy.audit-webhook"));
         assert!(webhooks.paths.mod_versions.ends_with("discord-bot.legacy.mod-versions"));
-        let hook = "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789ABCDEF";
+        let hook = "https://discord.com/api/webhooks/123456789012345678/WebhookPartOfTheChecks_0123456789-QRSTUV";
         assert!(matches!(webhooks.community.save("nonsense"), Err(SecretError::NotAWebhook)));
         webhooks.community.save(&format!(" {hook}?wait=true ")).unwrap();
         assert_eq!(webhooks.community.load().as_deref(), Some(hook));
@@ -409,7 +419,10 @@ mod tests {
         {
             let first = locks.try_acquire(&token_lock_name(&token));
             assert!(first.is_some(), "The first bot gets the token");
-            assert!(locks.try_acquire(&token_lock_name(&token)).is_none(), "A second bot with the same token does not start");
+            assert!(
+                locks.try_acquire(&token_lock_name(&token)).is_none(),
+                "A second bot with the same token does not start"
+            );
             assert!(locks.try_acquire(&token_lock_name(&other)).is_some(), "Another token is free");
         }
         assert!(locks.try_acquire(&token_lock_name(&token)).is_some(), "The token is free again when the bot ended");

@@ -1,7 +1,9 @@
 //! Stand-ins for the launcher, Discord and the settings, used by the tests (the fakes of the C# checks).
 
 use crate::actions::{BotActionOutcome, BotActionResult, BotActions};
-use crate::interaction::{BotChannelClient, BotEditResult, BotError, BotReasonModal, BotReply, BotResponder, BotSettings};
+use crate::interaction::{
+    BotChannelClient, BotEditResult, BotError, BotReasonModal, BotReply, BotResponder, BotSettings,
+};
 use crate::policy::BotPolicy;
 use crate::status_message::{BotServerStatus, BotStatusMessage};
 use crate::util::{Clock, UtcTime};
@@ -381,7 +383,13 @@ impl FakeWebhooks {
 
 #[async_trait]
 impl BotWebhookClient for FakeWebhooks {
-    async fn send(&self, url: &str, message: &BotWebhookMessage, expected: u64, _: &CancellationToken) -> Result<(), BotWebhookError> {
+    async fn send(
+        &self,
+        url: &str,
+        message: &BotWebhookMessage,
+        expected: u64,
+        _: &CancellationToken,
+    ) -> Result<(), BotWebhookError> {
         if *self.refuse.lock().unwrap() {
             return Err(BotWebhookError::Failed("Discord refused the webhook (HTTP 404)".into()));
         }

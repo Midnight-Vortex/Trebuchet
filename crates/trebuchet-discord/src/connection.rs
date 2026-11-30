@@ -175,7 +175,9 @@ pub fn next_state(
         E::Stopping => (S::Stopping, P::None),
         E::Stopped => (S::Stopped, P::None),
         E::ReadyVerified if live => (S::Connected, healthy),
-        E::ReadyVerifiedCommandsFailed if live => (S::Connected, if settings_valid { P::CommandsNotRegistered } else { healthy }),
+        E::ReadyVerifiedCommandsFailed if live => {
+            (S::Connected, if settings_valid { P::CommandsNotRegistered } else { healthy })
+        }
         // Back after a resume: only connected when this connection had seen the server.
         E::GatewayConnected if live && guild_verified => (S::Connected, keep),
         // While starting a lost connection is retried, the deadline decides.
@@ -212,17 +214,36 @@ mod tests {
         assert_eq!(next_state(S::Stopped, P::None, E::Starting, false, true), (S::Starting, P::None));
         assert_eq!(next_state(S::Starting, P::None, E::ReadyVerified, true, true), (S::Connected, P::None));
         assert_eq!(next_state(S::Starting, P::None, E::ReadyVerified, true, false), (S::Connected, P::InvalidSettings));
-        assert_eq!(next_state(S::Starting, P::None, E::ReadyVerifiedCommandsFailed, true, true), (S::Connected, P::CommandsNotRegistered));
-        assert_eq!(next_state(S::Connected, P::None, E::GatewayDisconnected, true, true), (S::Error, P::ConnectionLost));
+        assert_eq!(
+            next_state(S::Starting, P::None, E::ReadyVerifiedCommandsFailed, true, true),
+            (S::Connected, P::CommandsNotRegistered)
+        );
+        assert_eq!(
+            next_state(S::Connected, P::None, E::GatewayDisconnected, true, true),
+            (S::Error, P::ConnectionLost)
+        );
         assert_eq!(next_state(S::Error, P::ConnectionLost, E::GatewayConnected, true, true), (S::Connected, P::None));
-        assert_eq!(next_state(S::Error, P::ConnectionLost, E::GatewayConnected, false, true), (S::Error, P::ConnectionLost));
+        assert_eq!(
+            next_state(S::Error, P::ConnectionLost, E::GatewayConnected, false, true),
+            (S::Error, P::ConnectionLost)
+        );
         assert_eq!(next_state(S::Starting, P::None, E::GatewayDisconnected, false, true), (S::Starting, P::None));
         assert_eq!(next_state(S::Starting, P::None, E::ConnectDeadline, false, true), (S::Error, P::ConnectionLost));
         assert_eq!(next_state(S::Connected, P::None, E::ConnectDeadline, true, true), (S::Connected, P::None));
-        assert_eq!(next_state(S::Connected, P::CommandsNotRegistered, E::SettingsApplied, true, true), (S::Connected, P::CommandsNotRegistered));
-        assert_eq!(next_state(S::Connected, P::CommandsNotRegistered, E::SettingsApplied, true, false), (S::Connected, P::InvalidSettings));
+        assert_eq!(
+            next_state(S::Connected, P::CommandsNotRegistered, E::SettingsApplied, true, true),
+            (S::Connected, P::CommandsNotRegistered)
+        );
+        assert_eq!(
+            next_state(S::Connected, P::CommandsNotRegistered, E::SettingsApplied, true, false),
+            (S::Connected, P::InvalidSettings)
+        );
         assert_eq!(next_state(S::Stopped, P::None, E::SettingsApplied, false, true), (S::Stopped, P::None));
-        assert_eq!(next_state(S::Stopped, P::None, E::ReadyVerified, true, true), (S::Stopped, P::None), "late news of an old connection");
+        assert_eq!(
+            next_state(S::Stopped, P::None, E::ReadyVerified, true, true),
+            (S::Stopped, P::None),
+            "late news of an old connection"
+        );
         assert_eq!(next_state(S::Error, P::LoginFailed, E::GatewayConnected, true, true), (S::Error, P::LoginFailed));
         for (event, problem) in [
             (E::SettingsInvalid, P::InvalidSettings),

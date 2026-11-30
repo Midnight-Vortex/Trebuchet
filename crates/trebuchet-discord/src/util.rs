@@ -113,7 +113,10 @@ mod tests {
 
     #[test]
     fn templates_replace_numbered_arguments() {
-        assert_eq!(format_template("{0} um <t:{1}:t> (<t:{1}:R>)", &["Neustart", "42"]), "Neustart um <t:42:t> (<t:42:R>)");
+        assert_eq!(
+            format_template("{0} um <t:{1}:t> (<t:{1}:R>)", &["Neustart", "42"]),
+            "Neustart um <t:42:t> (<t:42:R>)"
+        );
         assert_eq!(format_template("{x} {0", &["a"]), "{x} {0");
     }
 }

@@ -249,7 +249,14 @@ impl BotStatusBoard {
     }
 
     // A server that was taken out of the settings keeps its old message: it is replaced by a note without buttons, once.
-    async fn retire_unmanaged(&self, state: &mut BoardState, policy: &BotPolicy, texts: &BotTexts, channel_id: u64, now: UtcTime) -> TimeDelta {
+    async fn retire_unmanaged(
+        &self,
+        state: &mut BoardState,
+        policy: &BotPolicy,
+        texts: &BotTexts,
+        channel_id: u64,
+        now: UtcTime,
+    ) -> TimeDelta {
         let mut next = self.timings.heartbeat_interval;
         if policy.managed_instances.is_none() {
             return next;
@@ -297,7 +304,8 @@ fn back_off(entry: &mut Entry, now: UtcTime) -> TimeDelta {
 }
 
 fn signature(message: &BotStatusMessage) -> String {
-    let fields: Vec<String> = message.fields.iter().map(|f| format!("{}\u{1d}{}\u{1d}{}", f.name, f.value, f.inline)).collect();
+    let fields: Vec<String> =
+        message.fields.iter().map(|f| format!("{}\u{1d}{}\u{1d}{}", f.name, f.value, f.inline)).collect();
     let buttons: Vec<String> = message
         .buttons
         .iter()

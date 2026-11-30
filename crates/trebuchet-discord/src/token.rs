@@ -5,10 +5,12 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-static TOKEN_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{20,}$").expect("token pattern"));
-static TOKEN_SEARCH_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{20,}").expect("token search pattern"));
+static TOKEN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{20,}$").expect("token pattern")
+});
+static TOKEN_SEARCH_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{20,}").expect("token search pattern")
+});
 
 /// Takes what was pasted ("Bot " in front, quotes, spaces) and returns the token when it looks like one
 /// (`BotToken.TryNormalize`).

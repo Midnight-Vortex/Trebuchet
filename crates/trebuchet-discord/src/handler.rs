@@ -1,6 +1,6 @@
 //! Everything that happens after Discord delivered a command, click, menu choice or window (port of
 //! `BotInteractionHandler.cs`), without any Discord type: gate, questions, the action through
-//! [`BotActions`](crate::actions::BotActions), audit, answer.
+//! [`BotActions`], audit, answer.
 //!
 //! Order for every request: read what was asked (no decision yet) → the gate (server, channel, user ID and role, command
 //! switch, level, wait and limits) → validate the inputs → ask a question or act → audit → answer. A user who is not
@@ -13,17 +13,17 @@ use crate::command::{BotCommand, CANCEL_HOLD_MINUTES, bot_id, needs_confirmation
 use crate::config::HARD_MAX_PAUSE_MINUTES;
 use crate::gate::{BotGuard, BotGuardOutcome, BotThrottle, GateStep};
 use crate::input_rules::{
-    MAX_REASON_LENGTH, delay_choices, max_delay_minutes, sanitize_launcher_reason, try_parse_delay_choice, try_parse_instance,
-    try_parse_minutes, try_parse_postpone_choice,
+    MAX_REASON_LENGTH, delay_choices, max_delay_minutes, sanitize_launcher_reason, try_parse_delay_choice,
+    try_parse_instance, try_parse_minutes, try_parse_postpone_choice,
 };
 use crate::interaction::{
-    BotChoice, BotError, BotInteraction, BotInteractionKind, BotQuestion, BotReasonModal, BotReply, BotResponder, BotSettings,
-    REASON_FIELD,
+    BotChoice, BotError, BotInteraction, BotInteractionKind, BotQuestion, BotReasonModal, BotReply, BotResponder,
+    BotSettings, REASON_FIELD,
 };
 use crate::policy::BotPolicy;
 use crate::questions::{
-    BotCustomIdKind, BotPending, BotPendingActions, BotPendingKind, BotPostponeBudget, DEFAULT_QUESTION_LIFETIME, PendingQuestion,
-    custom_id,
+    BotCustomIdKind, BotPending, BotPendingActions, BotPendingKind, BotPostponeBudget, DEFAULT_QUESTION_LIFETIME,
+    PendingQuestion, custom_id,
 };
 use crate::status_message::build_status_message;
 use crate::texts::{BotMessages, BotTexts};
@@ -100,7 +100,11 @@ fn delay_option(command: BotCommand) -> BotSlashOption {
 /// The slash commands the Discord layer registers for the server (`SlashCommands`): names and options, no logic.
 pub fn slash_commands() -> Vec<BotSlashCommand> {
     vec![
-        BotSlashCommand { path: "status", description: "Show the state of the servers", options: vec![instance_option(false)] },
+        BotSlashCommand {
+            path: "status",
+            description: "Show the state of the servers",
+            options: vec![instance_option(false)],
+        },
         BotSlashCommand {
             path: "restart postpone",
             description: "Postpone a pending restart, stop or update",
@@ -146,8 +150,16 @@ pub fn slash_commands() -> Vec<BotSlashCommand> {
         },
         BotSlashCommand { path: "start", description: "Start a stopped server", options: vec![instance_option(true)] },
         BotSlashCommand { path: "update", description: "Check for updates and install them", options: vec![] },
-        BotSlashCommand { path: "updatecheck", description: "Check for mod and server updates (installs nothing)", options: vec![] },
-        BotSlashCommand { path: "bot channel set", description: "Make this channel the admin channel of the bot", options: vec![] },
+        BotSlashCommand {
+            path: "updatecheck",
+            description: "Check for mod and server updates (installs nothing)",
+            options: vec![],
+        },
+        BotSlashCommand {
+            path: "bot channel set",
+            description: "Make this channel the admin channel of the bot",
+            options: vec![],
+        },
     ]
 }
 
@@ -281,7 +293,12 @@ impl BotInteractionHandler {
         }
     }
 
-    async fn handle_core(&self, i: &BotInteraction, responder: &dyn BotResponder, token: &CancellationToken) -> Result<(), BotError> {
+    async fn handle_core(
+        &self,
+        i: &BotInteraction,
+        responder: &dyn BotResponder,
+        token: &CancellationToken,
+    ) -> Result<(), BotError> {
         let policy = self.settings.policy();
         let messages = BotMessages::for_language(policy.as_deref().map(|p| p.language.as_str()));
         let now = (self.clock)();
@@ -312,7 +329,8 @@ impl BotInteractionHandler {
             }
             BotGuardOutcome::Throttled => {
                 self.audit(i, BotAuditResult::Throttled, &ask, &gate.throttle.to_string());
-                let text = if gate.throttle == BotThrottle::CriticalLimit { messages.critical_limit } else { messages.wait };
+                let text =
+                    if gate.throttle == BotThrottle::CriticalLimit { messages.critical_limit } else { messages.wait };
                 return answer(responder, BotReply::text(text), ask.update_message).await;
             }
             BotGuardOutcome::Allowed => {}
@@ -347,10 +365,13 @@ impl BotInteractionHandler {
             BotCommand::Postpone => self.postpone(i, &ask, &policy, messages, responder, token).await,
             BotCommand::Resume | BotCommand::Cancel => match ask.instance {
                 None => answer(responder, instance_error(&ask, messages), false).await,
-                Some(instance) => self.run(i, &ask, ask.command, instance, 0, &policy, messages, responder, false, token, None).await,
+                Some(instance) => {
+                    self.run(i, &ask, ask.command, instance, 0, &policy, messages, responder, false, token, None).await
+                }
             },
             BotCommand::CheckUpdates => {
-                self.run(i, &ask, BotCommand::CheckUpdates, -1, 0, &policy, messages, responder, false, token, None).await
+                self.run(i, &ask, BotCommand::CheckUpdates, -1, 0, &policy, messages, responder, false, token, None)
+                    .await
             }
             BotCommand::RestartNow | BotCommand::Stop if i.kind == BotInteractionKind::Button => {
                 // The buttons of the status message ask for the warning time first, like the dialog in Trebuchet.
@@ -464,7 +485,8 @@ impl BotInteractionHandler {
             Step::Initial => "Initial",
         };
         let mut parameters = describe(Some(pending.instance as i64), Some(pending.minutes as i64), None, Some(""));
-        parameters = if parameters.is_empty() { format!("step={step_name}") } else { format!("{parameters} step={step_name}") };
+        parameters =
+            if parameters.is_empty() { format!("step={step_name}") } else { format!("{parameters} step={step_name}") };
         if let Some(reason) = typed.as_deref().filter(|t| !t.is_empty()) {
             parameters.push_str(&format!(" reason={reason}"));
         }
@@ -536,7 +558,21 @@ impl BotInteractionHandler {
                 return answer(responder, BotReply::text(messages.invalid_input), false).await;
             };
             let reason = ask.reason.clone();
-            return self.run(i, ask, BotCommand::Postpone, instance, minutes, policy, messages, responder, false, token, reason.as_deref()).await;
+            return self
+                .run(
+                    i,
+                    ask,
+                    BotCommand::Postpone,
+                    instance,
+                    minutes,
+                    policy,
+                    messages,
+                    responder,
+                    false,
+                    token,
+                    reason.as_deref(),
+                )
+                .await;
         }
         // The button of the status message: the user picks the minutes from the offered ones.
         let nonce = self.pending.create(
@@ -554,7 +590,12 @@ impl BotInteractionHandler {
             .map(|m| BotChoice { label: messages.format_minutes(*m), value: m.to_string() })
             .collect();
         let question = BotQuestion::Select { nonce, placeholder: messages.postpone_placeholder.into(), choices };
-        answer(responder, BotReply { text: messages.postpone_placeholder.into(), embeds: None, question: Some(question) }, false).await
+        answer(
+            responder,
+            BotReply { text: messages.postpone_placeholder.into(), embeds: None, question: Some(question) },
+            false,
+        )
+        .await
     }
 
     async fn ask_delay(
@@ -585,7 +626,8 @@ impl BotInteractionHandler {
                 value: m.to_string(),
             })
             .collect();
-        let template = if command == BotCommand::RestartNow { messages.ask_restart_delay } else { messages.ask_stop_delay };
+        let template =
+            if command == BotCommand::RestartNow { messages.ask_restart_delay } else { messages.ask_stop_delay };
         let text = format_template(template, &[&self.server_label(instance, token).await]);
         let question = BotQuestion::Select { nonce, placeholder: messages.delay_placeholder.into(), choices };
         answer(responder, BotReply { text, embeds: None, question: Some(question) }, false).await
@@ -601,7 +643,8 @@ impl BotInteractionHandler {
         messages: &BotMessages,
         responder: &dyn BotResponder,
     ) -> Result<(), BotError> {
-        let asked_elsewhere = ask.pending.as_ref().is_some_and(|p| p.channel_id != 0 && i.channel_id != Some(p.channel_id));
+        let asked_elsewhere =
+            ask.pending.as_ref().is_some_and(|p| p.channel_id != 0 && i.channel_id != Some(p.channel_id));
         let mut minutes = None;
         if ask.instance.is_some() && i.kind == BotInteractionKind::Select && !asked_elsewhere && i.values.len() == 1 {
             let picked = Some(i.values[0].as_str());
@@ -614,7 +657,11 @@ impl BotInteractionHandler {
         let (Some(minutes), Some(instance)) = (minutes, ask.instance) else {
             return answer(responder, BotReply::text(messages.invalid_input), true).await;
         };
-        let time = if ask.command == BotCommand::Postpone || minutes > 0 { messages.format_minutes(minutes) } else { messages.now_choice.into() };
+        let time = if ask.command == BotCommand::Postpone || minutes > 0 {
+            messages.format_minutes(minutes)
+        } else {
+            messages.now_choice.into()
+        };
         let template = match ask.command {
             BotCommand::RestartNow => messages.modal_restart,
             BotCommand::Stop => messages.modal_stop,
@@ -675,7 +722,20 @@ impl BotInteractionHandler {
             return answer(responder, BotReply::text(messages.invalid_input), true).await;
         };
         let reason = ask.reason.clone();
-        self.run(i, ask, pending.command, instance, minutes, policy, messages, responder, true, token, reason.as_deref()).await
+        self.run(
+            i,
+            ask,
+            pending.command,
+            instance,
+            minutes,
+            policy,
+            messages,
+            responder,
+            true,
+            token,
+            reason.as_deref(),
+        )
+        .await
     }
 
     async fn ask_confirmation(
@@ -712,7 +772,8 @@ impl BotInteractionHandler {
             return answer(responder, BotReply::text(messages.invalid_input), false).await;
         }
         let server = if instance >= 0 { self.server_label(instance, token).await } else { String::new() };
-        let warning = if delay_minutes == 0 { messages.now.to_string() } else { messages.format_minutes(delay_minutes) };
+        let warning =
+            if delay_minutes == 0 { messages.now.to_string() } else { messages.format_minutes(delay_minutes) };
         let text = match command {
             BotCommand::RestartNow => format_template(messages.ask_restart, &[&server, &warning]),
             BotCommand::Stop => format_template(messages.ask_stop, &[&server, &warning]),
@@ -730,7 +791,11 @@ impl BotInteractionHandler {
             },
             (self.clock)(),
         );
-        let question = BotQuestion::Confirm { nonce, confirm_label: messages.confirm.into(), cancel_label: messages.cancel.into() };
+        let question = BotQuestion::Confirm {
+            nonce,
+            confirm_label: messages.confirm.into(),
+            cancel_label: messages.cancel.into(),
+        };
         answer(responder, BotReply { text, embeds: None, question: Some(question) }, false).await
     }
 
@@ -760,11 +825,26 @@ impl BotInteractionHandler {
                 self.refresh();
                 Ok(())
             }
-            BotCommand::Update => self.run(i, ask, BotCommand::Update, -1, 0, policy, messages, responder, true, token, None).await,
+            BotCommand::Update => {
+                self.run(i, ask, BotCommand::Update, -1, 0, policy, messages, responder, true, token, None).await
+            }
             BotCommand::RestartNow | BotCommand::Stop | BotCommand::Start => match ask.instance {
                 None => answer(responder, BotReply::text(messages.unknown_server), true).await,
                 Some(instance) => {
-                    self.run(i, ask, pending.command, instance, pending.minutes, policy, messages, responder, true, token, None).await
+                    self.run(
+                        i,
+                        ask,
+                        pending.command,
+                        instance,
+                        pending.minutes,
+                        policy,
+                        messages,
+                        responder,
+                        true,
+                        token,
+                        None,
+                    )
+                    .await
                 }
             },
             _ => answer(responder, BotReply::text(messages.unknown_request), true).await,
@@ -898,7 +978,13 @@ impl BotInteractionHandler {
         self.budget.reserve(instance, started, minutes, policy.max_pause, (self.clock)())
     }
 
-    async fn reserve_postpone(&self, instance: i32, minutes: i32, policy: &BotPolicy, token: &CancellationToken) -> i32 {
+    async fn reserve_postpone(
+        &self,
+        instance: i32,
+        minutes: i32,
+        policy: &BotPolicy,
+        token: &CancellationToken,
+    ) -> i32 {
         let statuses = self.actions.statuses(token).await;
         let status = statuses.iter().find(|x| x.instance == instance);
         let now = (self.clock)();
@@ -906,12 +992,15 @@ impl BotInteractionHandler {
         // that is left counts against the chain like the minutes do.
         let ceil_minutes = |end: crate::util::UtcTime| total_minutes(end - now).ceil() as i32;
         let left = match status {
-            Some(s) if s.countdown && s.pending_at.is_some_and(|end| end > now) => ceil_minutes(s.pending_at.unwrap_or(now)),
+            Some(s) if s.countdown && s.pending_at.is_some_and(|end| end > now) => {
+                ceil_minutes(s.pending_at.unwrap_or(now))
+            }
             Some(s) if s.paused_until.is_some_and(|until| until > now) => ceil_minutes(s.paused_until.unwrap_or(now)),
             _ => 0,
         };
         // A server that is not running or not known is refused by the action, which gives the reservation back.
-        let granted = self.budget.reserve(instance, status.and_then(|s| s.started), minutes + left, policy.max_pause, now);
+        let granted =
+            self.budget.reserve(instance, status.and_then(|s| s.started), minutes + left, policy.max_pause, now);
         (granted - left).max(0)
     }
 
@@ -991,13 +1080,26 @@ fn label_of(instance: i32, name: Option<&str>) -> String {
     }
 }
 
-fn result_text(command: BotCommand, server: &str, minutes: i32, result: &BotActionResult, messages: &BotMessages) -> String {
+fn result_text(
+    command: BotCommand,
+    server: &str,
+    minutes: i32,
+    result: &BotActionResult,
+    messages: &BotMessages,
+) -> String {
     match result.outcome {
         BotActionOutcome::Done => match command {
             BotCommand::Postpone => format_template(messages.postponed, &[&messages.format_minutes(minutes)]),
             BotCommand::Resume => messages.resumed.into(),
-            BotCommand::Cancel => match result.detail.strip_prefix("hold=").filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit())) {
-                Some(held) => format_template(messages.countdown_cancelled_held, &[&messages.format_minutes(held.parse().unwrap_or(0))]),
+            BotCommand::Cancel => match result
+                .detail
+                .strip_prefix("hold=")
+                .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit()))
+            {
+                Some(held) => format_template(
+                    messages.countdown_cancelled_held,
+                    &[&messages.format_minutes(held.parse().unwrap_or(0))],
+                ),
                 None => messages.countdown_cancelled.into(),
             },
             BotCommand::RestartNow => format_template(messages.done_restart, &[server]),
@@ -1014,7 +1116,11 @@ fn result_text(command: BotCommand, server: &str, minutes: i32, result: &BotActi
         BotActionOutcome::NotRunning => messages.not_running.into(),
         BotActionOutcome::AlreadyRunning => messages.already_running.into(),
         BotActionOutcome::NothingPending => {
-            if command == BotCommand::Cancel { messages.nothing_to_cancel.into() } else { messages.nothing_pending.into() }
+            if command == BotCommand::Cancel {
+                messages.nothing_to_cancel.into()
+            } else {
+                messages.nothing_pending.into()
+            }
         }
         BotActionOutcome::Busy => messages.busy.into(),
         BotActionOutcome::Failed => messages.failed.into(),

@@ -449,7 +449,8 @@ fn add_id(list: &mut Vec<u64>, id: u64) -> bool {
 
 /// `JsonFile.IsWellFormedJson`: a JSON object.
 fn is_well_formed_json(text: &str) -> bool {
-    !text.trim().is_empty() && matches!(serde_json::from_str::<serde_json::Value>(text), Ok(serde_json::Value::Object(_)))
+    !text.trim().is_empty()
+        && matches!(serde_json::from_str::<serde_json::Value>(text), Ok(serde_json::Value::Object(_)))
 }
 
 /// Writes `bytes` to a temporary file, flushes it to disk, keeps the old file as `.bak` and swaps the new one in
@@ -468,14 +469,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
         let mut attempt = 1;
         loop {
-            let swap = (|| {
-                if path.exists() {
-                    // The previous good version; a locked backup is no reason not to save.
-                    let _ = std::fs::copy(path, suffixed(path, ".bak"));
-                }
-                std::fs::rename(&temp, path)
-            })();
-            match swap {
+            match swap_in(&temp, path) {
                 Ok(()) => return Ok(()),
                 Err(_) if attempt < 3 => {
                     attempt += 1;
@@ -489,6 +483,14 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+fn swap_in(temp: &Path, path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        // The previous good version; a locked backup is no reason not to save.
+        let _ = std::fs::copy(path, suffixed(path, ".bak"));
+    }
+    std::fs::rename(temp, path)
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -539,12 +541,20 @@ mod tests {
         assert!(json.contains(&format!("\"{GUILD}\"")) && json.contains("\"123456789012345678\""));
         assert!(json.contains("\n  \"AutoStart\": false,"), "indented like the C# writer: {json}");
         let loaded = DiscordBotConfig::load_strict(&path).unwrap();
-        assert!(loaded.guild_id == GUILD && loaded.allowed_user_ids == [OPERATOR] && loaded.status_message_ids[&1] == 123_456_789_012_345_678);
+        assert!(
+            loaded.guild_id == GUILD
+                && loaded.allowed_user_ids == [OPERATOR]
+                && loaded.status_message_ids[&1] == 123_456_789_012_345_678
+        );
         assert!(!loaded.auto_start && loaded.is_enabled(BotCommand::Postpone));
         saved.save().unwrap();
         assert!(suffixed(&path, ".bak").exists(), "The old file stays as .bak");
 
-        std::fs::write(&path, format!(r#"{{"GuildId": {GUILD}, "SuperAdminUserId": {SUPER_ADMIN}, "AllowedRoleIds": [{ROLE}]}}"#)).unwrap();
+        std::fs::write(
+            &path,
+            format!(r#"{{"GuildId": {GUILD}, "SuperAdminUserId": {SUPER_ADMIN}, "AllowedRoleIds": [{ROLE}]}}"#),
+        )
+        .unwrap();
         let numbers = DiscordBotConfig::load_strict(&path).unwrap();
         assert!(numbers.guild_id == GUILD && numbers.allowed_role_ids == [ROLE]);
 
@@ -605,7 +615,10 @@ mod tests {
         assert!(!with_cancel.is_enabled(BotCommand::Stop));
         with_cancel.set_enabled(BotCommand::Cancel, false);
         with_cancel.save().unwrap();
-        assert!(!DiscordBotConfig::load_strict(&path).unwrap().is_enabled(BotCommand::Cancel), "Switched off it stays off");
+        assert!(
+            !DiscordBotConfig::load_strict(&path).unwrap().is_enabled(BotCommand::Cancel),
+            "Switched off it stays off"
+        );
         std::fs::write(&path, r#"{ "EnabledCommands": ["Status"] }"#).unwrap();
         assert!(!DiscordBotConfig::load_strict(&path).unwrap().is_enabled(BotCommand::Cancel));
     }

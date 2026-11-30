@@ -2,10 +2,10 @@
 //! handler talks to (port of `BotInteraction.cs` and of the pure part of `BotInteractionMapper.cs`). Nothing here is a
 //! type of a Discord library.
 
+use crate::input_rules::sanitize_for_log;
 use crate::policy::BotPolicy;
 use crate::questions::{BotCustomIdKind, custom_id};
 use crate::render::{REASON_FIELD_ID, cut};
-use crate::input_rules::sanitize_for_log;
 use crate::status_message::BotStatusMessage;
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -281,7 +281,8 @@ pub fn from_slash(
         path.push(current[0].name.clone());
         current = &current[0].options;
     }
-    let mut interaction = create(interaction_id, BotInteractionKind::Slash, user, guild_id, channel_id, &path.join(" "));
+    let mut interaction =
+        create(interaction_id, BotInteractionKind::Slash, user, guild_id, channel_id, &path.join(" "));
     for option in current {
         match &option.value {
             BotRawValue::Integer(n) => {
@@ -342,13 +343,24 @@ pub fn clean_roles(roles: Option<&[u64]>, guild_id: Option<u64>) -> Vec<u64> {
 
 /// How an interaction is acknowledged (`ChooseAck`). Only a question of the bot in a private message may be replaced by
 /// the answer; a button of the public status message gets a new private message.
-pub fn choose_ack(kind: BotInteractionKind, custom_id: Option<&str>, message_is_private: bool, command_path: Option<&str>) -> BotAckKind {
+pub fn choose_ack(
+    kind: BotInteractionKind,
+    custom_id: Option<&str>,
+    message_is_private: bool,
+    command_path: Option<&str>,
+) -> BotAckKind {
     if kind == BotInteractionKind::Slash {
-        return if acts_without_question(command_path) { BotAckKind::NewPrivateMessage } else { BotAckKind::LazyPrivate };
+        return if acts_without_question(command_path) {
+            BotAckKind::NewPrivateMessage
+        } else {
+            BotAckKind::LazyPrivate
+        };
     }
     let parsed = custom_id::parse(custom_id, ANY_INSTANCE);
     if !message_is_private {
-        return if kind == BotInteractionKind::Button && parsed.as_ref().is_some_and(|p| p.kind == BotCustomIdKind::Action) {
+        return if kind == BotInteractionKind::Button
+            && parsed.as_ref().is_some_and(|p| p.kind == BotCustomIdKind::Action)
+        {
             BotAckKind::LazyPrivate
         } else {
             BotAckKind::NewPrivateMessage
@@ -452,7 +464,13 @@ mod tests {
     use super::*;
 
     fn user(roles: Option<Vec<u64>>) -> BotRawUser {
-        BotRawUser { id: 200_000_000_000_000_002, display_name: "Op\n| ALLOWED".into(), is_bot: false, is_webhook: false, role_ids: roles }
+        BotRawUser {
+            id: 200_000_000_000_000_002,
+            display_name: "Op\n| ALLOWED".into(),
+            is_bot: false,
+            is_webhook: false,
+            role_ids: roles,
+        }
     }
 
     const GUILD: u64 = 100_000_000_000_000_001;
@@ -470,9 +488,15 @@ mod tests {
                 BotRawOption { name: "instance".into(), value: BotRawValue::Integer(7), options: vec![] },
             ],
         }];
-        let captured = capture_slash(9, &user(Some(vec![ROLE, GUILD, 0, ROLE])), Some(GUILD), Some(5), "restart", &options);
+        let captured =
+            capture_slash(9, &user(Some(vec![ROLE, GUILD, 0, ROLE])), Some(GUILD), Some(5), "restart", &options);
         let i = &captured.interaction;
-        assert!(i.name == "restart postpone" && i.numbers["instance"] == 1 && i.numbers["minutes"] == 30 && i.texts["reason"] == "Event");
+        assert!(
+            i.name == "restart postpone"
+                && i.numbers["instance"] == 1
+                && i.numbers["minutes"] == 30
+                && i.texts["reason"] == "Event"
+        );
         assert_eq!(i.role_ids, [ROLE], "Without @everyone, zeros and doubles");
         assert!(!i.user_name.contains('\n') && i.is_human && !captured.needs_roles);
         assert_eq!(captured.ack, BotAckKind::NewPrivateMessage, "postpone is acknowledged before it runs");
@@ -499,13 +523,28 @@ mod tests {
         let a22 = "A".repeat(22);
         let action = custom_id::for_action(crate::command::BotCommand::Stop, 0).unwrap();
         assert_eq!(choose_ack(BotInteractionKind::Button, Some(&action), false, None), BotAckKind::LazyPrivate);
-        assert_eq!(choose_ack(BotInteractionKind::Button, Some(&custom_id::for_confirm(&a22)), false, None), BotAckKind::NewPrivateMessage);
+        assert_eq!(
+            choose_ack(BotInteractionKind::Button, Some(&custom_id::for_confirm(&a22)), false, None),
+            BotAckKind::NewPrivateMessage
+        );
         assert_eq!(choose_ack(BotInteractionKind::Button, Some("junk"), false, None), BotAckKind::NewPrivateMessage);
         assert_eq!(choose_ack(BotInteractionKind::Button, Some(&action), true, None), BotAckKind::NewPrivateMessage);
-        assert_eq!(choose_ack(BotInteractionKind::Select, Some(&custom_id::for_postpone_select(&a22)), true, None), BotAckKind::Lazy);
-        assert_eq!(choose_ack(BotInteractionKind::Button, Some(&custom_id::for_cancel(&a22)), true, None), BotAckKind::Lazy);
-        assert_eq!(choose_ack(BotInteractionKind::Button, Some(&custom_id::for_confirm(&a22)), true, None), BotAckKind::UpdateQuestion);
-        assert_eq!(choose_ack(BotInteractionKind::Modal, Some(&custom_id::for_reason_modal(&a22)), true, None), BotAckKind::UpdateQuestion);
+        assert_eq!(
+            choose_ack(BotInteractionKind::Select, Some(&custom_id::for_postpone_select(&a22)), true, None),
+            BotAckKind::Lazy
+        );
+        assert_eq!(
+            choose_ack(BotInteractionKind::Button, Some(&custom_id::for_cancel(&a22)), true, None),
+            BotAckKind::Lazy
+        );
+        assert_eq!(
+            choose_ack(BotInteractionKind::Button, Some(&custom_id::for_confirm(&a22)), true, None),
+            BotAckKind::UpdateQuestion
+        );
+        assert_eq!(
+            choose_ack(BotInteractionKind::Modal, Some(&custom_id::for_reason_modal(&a22)), true, None),
+            BotAckKind::UpdateQuestion
+        );
         assert_eq!(choose_ack(BotInteractionKind::Slash, None, true, Some("status")), BotAckKind::LazyPrivate);
         assert!(acts_without_question(Some("restart postpone")) && !acts_without_question(Some("restart cancel")));
     }

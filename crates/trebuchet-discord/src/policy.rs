@@ -4,8 +4,9 @@
 
 use crate::command::{BotCommand, bot_id};
 use crate::config::{
-    DiscordBotConfig, HARD_MAX_PAUSE_MINUTES, MAX_AVATAR_URL_LENGTH, MAX_BOT_USERNAME_LENGTH, MAX_COMMUNITY_LEAD_MINUTES,
-    MAX_CRITICAL_LIMIT, MAX_IDENTITY_NAME_LENGTH, MAX_POSTPONE_CHOICES, MIN_BOT_USERNAME_LENGTH,
+    DiscordBotConfig, HARD_MAX_PAUSE_MINUTES, MAX_AVATAR_URL_LENGTH, MAX_BOT_USERNAME_LENGTH,
+    MAX_COMMUNITY_LEAD_MINUTES, MAX_CRITICAL_LIMIT, MAX_IDENTITY_NAME_LENGTH, MAX_POSTPONE_CHOICES,
+    MIN_BOT_USERNAME_LENGTH,
 };
 use crate::input_rules::{MAX_INSTANCE, is_control, sanitize_for_log};
 use crate::token::redactor;
@@ -153,7 +154,10 @@ impl BotPolicy {
     /// Checks the settings (`Create`). Settings that are missing give no policy.
     pub fn create(config: Option<&DiscordBotConfig>) -> BotPolicyResult {
         let Some(config) = config else {
-            return BotPolicyResult { policy: None, issues: vec![BotConfigIssue::new(BotConfigIssueKind::GuildMissing, "")] };
+            return BotPolicyResult {
+                policy: None,
+                issues: vec![BotConfigIssue::new(BotConfigIssueKind::GuildMissing, "")],
+            };
         };
         let mut issues = Vec::new();
         use BotConfigIssueKind as K;
@@ -314,7 +318,10 @@ fn check_avatar(issues: &mut Vec<BotConfigIssue>, field: &str, url: &str) {
     let valid = utf16_len(text) <= MAX_AVATAR_URL_LENGTH
         && !text.chars().any(|c| c.is_whitespace() || is_control(c))
         && url::Url::parse(text).is_ok_and(|u| {
-            u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()) && u.username().is_empty() && u.password().is_none()
+            u.scheme() == "https"
+                && u.host_str().is_some_and(|h| !h.is_empty())
+                && u.username().is_empty()
+                && u.password().is_none()
         })
         && !contains_secret(text);
     if !valid {
@@ -363,7 +370,9 @@ pub(crate) mod tests {
     fn missing_or_wrong_settings_give_no_policy() {
         let empty = BotPolicy::create(Some(&DiscordBotConfig::default()));
         assert!(!empty.is_valid());
-        for kind in [BotConfigIssueKind::GuildMissing, BotConfigIssueKind::SuperAdminMissing, BotConfigIssueKind::NoRoles] {
+        for kind in
+            [BotConfigIssueKind::GuildMissing, BotConfigIssueKind::SuperAdminMissing, BotConfigIssueKind::NoRoles]
+        {
             assert!(empty.issues.iter().any(|x| x.kind == kind), "{kind}");
         }
         assert!(!BotPolicy::create(None).is_valid());
@@ -437,7 +446,13 @@ pub(crate) mod tests {
         let mut named = valid_config();
         named.managed_instances = Some(vec![2, -1, 100, 0, 2]);
         let policy = policy_of(&named);
-        assert!(policy.is_managed(0) && policy.is_managed(2) && !policy.is_managed(1) && !policy.is_managed(100) && !policy.is_managed(-1));
+        assert!(
+            policy.is_managed(0)
+                && policy.is_managed(2)
+                && !policy.is_managed(1)
+                && !policy.is_managed(100)
+                && !policy.is_managed(-1)
+        );
         let mut none = valid_config();
         none.managed_instances = Some(vec![]);
         let all = policy_of(&valid_config());
@@ -452,7 +467,8 @@ pub(crate) mod tests {
         assert!(BotPolicy::create(Some(&config)).issues.iter().any(|x| x.kind == BotConfigIssueKind::InvalidName));
         config.community_name = "Dis\u{200B}cord".into();
         assert!(BotPolicy::create(Some(&config)).issues.iter().any(|x| x.kind == BotConfigIssueKind::InvalidName));
-        config.community_name = "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz".into();
+        config.community_name =
+            "https://discord.com/api/webhooks/123456789012345678/WebhookPartOfTheChecks_9876543210".into();
         assert!(!BotPolicy::create(Some(&config)).is_valid());
         config.community_name = "Exiles".into();
         config.community_avatar_url = "http://example.com/a.png".into();

@@ -98,21 +98,21 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Verbindung und Dienst (nur Guilds-Intent, eine Guild, Zustände) | ⬜ | | |
-| Slash-Befehle und Stufen | ⬜ | | |
-| Rechtemodell (10 Prüfungen, fail-closed) | ⬜ | | |
-| Ratenlimits, offene Rückfragen, Verschiebe-Budget | ⬜ | | |
-| Ein-/Ausgaberegeln (Grund, Namen, Antworten) | ⬜ | | |
-| Statusnachricht (Inhalt, Farben, Buttons, Abläufe, Custom-IDs, Aktualisierung) | ⬜ | | |
-| Audit-Log (Datei, Kanal, Webhook) | ⬜ | | |
-| Community-Log | ⬜ | | |
-| Mod-Update-Log | ⬜ | | |
-| Bot-Identität (Name/Bild, sicherer Abruf) | ⬜ | | |
-| Webhook-Regeln | ⬜ | | |
-| Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | ⬜ | | |
-| Einstellungen (`discord-bot.<edition>.json`, strenges Laden) | ⬜ | | |
+| Verbindung und Dienst (nur Guilds-Intent, eine Guild, Zustände) | 🟡 | `trebuchet-discord` (`service`, `connection`, `twilight_transport`) | Zustandsautomat und Lebenszyklus mit Tests gegen Fakes; echte Anbindung über twilight 0.18 (ein Shard, nur Guilds). Fehlt: Live-Test gegen Discord, Anbindung in App/Launcher |
+| Slash-Befehle und Stufen | ✅ | `trebuchet-discord` (`command`, `command_registry`, `handler`) | Nur in der Guild registriert; Rückfall ohne Flags bei HTTP 400, globale Befehle werden geleert |
+| Rechtemodell (10 Prüfungen, fail-closed) | ✅ | `trebuchet-discord` (`authorizer`, `policy`, `gate`) | Reihenfolge der Prüfungen, neutrale Absagen; Checks portiert |
+| Ratenlimits, offene Rückfragen, Verschiebe-Budget | ✅ | `trebuchet-discord` (`questions`, `gate`) | Cooldown, Sperre, Nonces, `tb1:`-IDs, Budget |
+| Ein-/Ausgaberegeln (Grund, Namen, Antworten) | ✅ | `trebuchet-discord` (`input_rules`, `render`) | Grund-Fenster als Label + TextInput (gleiche Grenzen) |
+| Statusnachricht (Inhalt, Farben, Buttons, Abläufe, Custom-IDs, Aktualisierung) | ✅ | `trebuchet-discord` (`status_message`, `board`) | Mit Board-Checks |
+| Audit-Log (Datei, Kanal, Webhook) | ✅ | `trebuchet-discord` (`audit`, `audit_feed`, `audit_texts`) | `logs/discord-bot-audit-<yyyyMM>.log`, Texte de/en |
+| Community-Log | ✅ | `trebuchet-discord` (`community_log`) | Mit Checks |
+| Mod-Update-Log | 🟡 | `trebuchet-discord` (`mod_updates`) | Regeln und Speicher mit Tests. Fehlt: Quelle der Mod-Versionen (Launcher, `BotModUpdates`) |
+| Bot-Identität (Name/Bild, sicherer Abruf) | ✅ | `trebuchet-discord` (`identity`) | Bild als Data-URI für twilight |
+| Webhook-Regeln | ✅ | `trebuchet-discord` (`webhook`) | Nur discord.com-Webhooks, Prüfungen portiert |
+| Geheimnisse (DPAPI, Umgebungsvariable ohne Windows, Mutex je Token) | 🟡 | `trebuchet-discord` (`secrets`, `token`), `trebuchet-os` (DPAPI, Mutex) | Logik hinter `SecretStore`/`BotTokenLocks`, Token-Fingerabdruck und Schwärzung; `TREBUCHET_DISCORD_TOKEN`. Fehlt: Adapter auf DPAPI und den systemweiten Mutex aus `trebuchet-os` |
+| Einstellungen (`discord-bot.<edition>.json`, strenges Laden) | ✅ | `trebuchet-discord` (`config`) | Strenges Laden, atomares Speichern, LimitsVersion-Upgrade, IDs als Zahl oder Text. Abweichung: Nicht-ASCII wird beim Schreiben nicht wie .NET maskiert (Lesen kompatibel) |
 | Bot-Panel | ⬜ | | GUI-Phase |
-| `boulder bot` (headless, Backoff, Exit-Codes) | ⬜ | | |
+| `boulder bot` (headless, Backoff, Exit-Codes) | 🟡 | `trebuchet-discord` (`host`) | Host-Schleife mit Exit-Codes und Tests. Fehlt: Befehl in Boulder, Anbindung an den Launcher |
 
 ## 9. Selbst-Update, Abstürze, Logging, Sprachen, Einstellungen, Windows
 

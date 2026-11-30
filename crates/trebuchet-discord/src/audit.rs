@@ -196,7 +196,15 @@ mod tests {
     use chrono::{TimeDelta, TimeZone, Utc};
     use std::sync::atomic::AtomicUsize;
 
-    fn entry(time: UtcTime, result: BotAuditResult, user: u64, name: &str, command: Option<BotCommand>, parameters: &str, detail: &str) -> BotAuditEntry {
+    fn entry(
+        time: UtcTime,
+        result: BotAuditResult,
+        user: u64,
+        name: &str,
+        command: Option<BotCommand>,
+        parameters: &str,
+        detail: &str,
+    ) -> BotAuditEntry {
         BotAuditEntry {
             time,
             result,
@@ -238,7 +246,15 @@ mod tests {
         assert!(!text.contains(&token) && lines[0].contains(redactor::REPLACEMENT));
         assert_eq!(raised.load(Ordering::Relaxed), 1);
         for i in 0..5 {
-            audit.write(entry(t0 + TimeDelta::minutes(i), BotAuditResult::Allowed, OPERATOR, "Op", Some(BotCommand::Status), "", ""));
+            audit.write(entry(
+                t0 + TimeDelta::minutes(i),
+                BotAuditResult::Allowed,
+                OPERATOR,
+                "Op",
+                Some(BotCommand::Status),
+                "",
+                "",
+            ));
         }
         assert_eq!(audit.recent().len(), 3);
         assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 6);

@@ -90,7 +90,9 @@ pub fn sanitize_launcher_reason(text: Option<&str>) -> String {
     // C# looks at UTF-16 units: a character outside the basic plane (two units) is never a letter there.
     let kept: String = cleaned
         .chars()
-        .filter(|c| c.len_utf16() == 1 && (is_letter_or_digit(*c) || *c == ' ' || LAUNCHER_REASON_PUNCTUATION.contains(*c)))
+        .filter(|c| {
+            c.len_utf16() == 1 && (is_letter_or_digit(*c) || *c == ' ' || LAUNCHER_REASON_PUNCTUATION.contains(*c))
+        })
         .collect();
     truncate(clean(Some(&kept), MAX_REASON_LENGTH * 4).trim(), MAX_REASON_LENGTH)
 }
@@ -201,7 +203,10 @@ mod tests {
 
     #[test]
     fn server_names_are_one_short_clean_line() {
-        assert_eq!(sanitize_name(Some("  Haupt <@123> [Server] `x` |y| *z* ~w~ \\ {a} #b :c:  ")), "Haupt 123 Server x y z w a b c");
+        assert_eq!(
+            sanitize_name(Some("  Haupt <@123> [Server] `x` |y| *z* ~w~ \\ {a} #b :c:  ")),
+            "Haupt 123 Server x y z w a b c"
+        );
         assert_eq!(sanitize_name(None), "");
         assert_eq!(sanitize_name(Some("<>@")), "");
         assert_eq!(utf16_len(&sanitize_name(Some(&"n".repeat(100)))), MAX_NAME_LENGTH);
@@ -213,7 +218,11 @@ mod tests {
     fn instances_and_reasons() {
         assert_eq!(try_parse_instance(0, 2), Some(0));
         assert!(try_parse_instance(1, 2).is_some());
-        assert!(try_parse_instance(2, 2).is_none() && try_parse_instance(-1, 2).is_none() && try_parse_instance(i64::MAX, 2).is_none());
+        assert!(
+            try_parse_instance(2, 2).is_none()
+                && try_parse_instance(-1, 2).is_none()
+                && try_parse_instance(i64::MAX, 2).is_none()
+        );
         assert_eq!(sanitize_reason(Some("Event {servername}\r\nstarts")), "Event servername starts");
         assert_eq!(sanitize_reason(Some("a\u{202E}b\u{200B}c\u{0000}d")), "abcd");
         assert_eq!(sanitize_reason(Some("   a   b   ")), "a b");
@@ -232,7 +241,10 @@ mod tests {
     fn launcher_reasons_are_plain_words() {
         let cases = [
             ("x\" & calc.exe & \"", "x calc.exe"),
-            ("@everyone <@&123456789012345678> | $(whoami) `id` ; %PATH% ^ ~ #", "everyone 123456789012345678 (whoami) id PATH"),
+            (
+                "@everyone <@&123456789012345678> | $(whoami) `id` ; %PATH% ^ ~ #",
+                "everyone 123456789012345678 (whoami) id PATH",
+            ),
             ("\", \"admin\": true, [click](http://evil.example)", ", admin: true, click(http:evil.example)"),
             (
                 "Wartung am Abend (Mod-Update), bitte nicht stören: Jörg ist ß-dran?",

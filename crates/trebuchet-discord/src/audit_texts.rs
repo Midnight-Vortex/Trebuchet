@@ -127,8 +127,10 @@ const ENGLISH_PHRASES: &[(&str, &str)] = &[
     ("not acknowledged in time, nothing done", "Discord did not get the answer in time, nothing was done"),
 ];
 
-static PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(instance|minutes|delay|step|code)=(\w+)").expect("pair"));
-static UPDATE_RESULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^mods=(\d+) server=(True|False)$").expect("updates"));
+static PAIR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(instance|minutes|delay|step|code)=(\w+)").expect("pair"));
+static UPDATE_RESULT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^mods=(\d+) server=(True|False)$").expect("updates"));
 static SERVER_COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+) servers$").expect("servers"));
 
 impl BotAuditTexts {
@@ -269,7 +271,7 @@ impl BotAuditTexts {
             return String::new();
         }
         let what = self.what(entry, &request, server_name, language);
-        let outcome = self.describe(Some(&entry.detail), language);
+        let outcome = self.describe(Some(&entry.detail));
         let mut tail = if outcome.is_empty() { String::new() } else { format!(" – {outcome}") };
         let template = match entry.result {
             BotAuditResult::Allowed => match request.step.as_deref() {
@@ -291,7 +293,13 @@ impl BotAuditTexts {
         format_template(template, &[&what, &tail, &who])
     }
 
-    fn what(&self, entry: &BotAuditEntry, request: &Parameters, server_name: Option<&str>, language: Option<&str>) -> String {
+    fn what(
+        &self,
+        entry: &BotAuditEntry,
+        request: &Parameters,
+        server_name: Option<&str>,
+        language: Option<&str>,
+    ) -> String {
         if request.code.is_some() {
             return self.old_question.to_string();
         }
@@ -323,7 +331,7 @@ impl BotAuditTexts {
 
     /// The outcome as the audit log has it ("Busy stopping", "Done mods=2 server=False", "CriticalLimit") in words
     /// (`Describe`). A text this class does not know is shown as it is (cleaned).
-    pub fn describe(&self, detail: Option<&str>, language: Option<&str>) -> String {
+    pub fn describe(&self, detail: Option<&str>) -> String {
         let text = detail.unwrap_or("").trim();
         if text.is_empty() {
             return String::new();
@@ -339,8 +347,12 @@ impl BotAuditTexts {
             return self.phrase("finished with an error").unwrap_or_default().to_string();
         }
         if head == "finished" && !rest.is_empty() {
-            let inner = self.describe(Some(rest), language);
-            return if inner.is_empty() { self.finished_ok.to_string() } else { format_template(self.finished_format, &[&inner]) };
+            let inner = self.describe(Some(rest));
+            return if inner.is_empty() {
+                self.finished_ok.to_string()
+            } else {
+                format_template(self.finished_format, &[&inner])
+            };
         }
         if head == "Done"
             && let Some(updates) = UPDATE_RESULT.captures(rest)
@@ -348,7 +360,7 @@ impl BotAuditTexts {
             return self.updates(updates[1].parse().unwrap_or(0), &updates[2] == "True");
         }
         if matches!(head, "Done" | "NotRunning" | "AlreadyRunning" | "NothingPending") && !rest.is_empty() {
-            let more = self.describe(Some(rest), language);
+            let more = self.describe(Some(rest));
             let start = self.phrase(head).unwrap_or(head);
             return if more.is_empty() {
                 start.to_string()
@@ -359,10 +371,10 @@ impl BotAuditTexts {
             };
         }
         if head == "Busy" && !rest.is_empty() {
-            return format_template(self.busy_format, &[&self.describe(Some(rest), language)]);
+            return format_template(self.busy_format, &[&self.describe(Some(rest))]);
         }
         if head == "Failed" && !rest.is_empty() {
-            return format_template(self.error_format, &[&self.describe(Some(rest), language)]);
+            return format_template(self.error_format, &[&self.describe(Some(rest))]);
         }
         if let Some(count) = SERVER_COUNT.captures(text) {
             return format_template(self.servers_format, &[&count[1]]);
@@ -382,9 +394,19 @@ impl BotAuditTexts {
     }
 
     /// A server changed its state: told in words, with the name of the server (`StateChanged`).
-    pub fn state_changed(&self, name: Option<&str>, instance: i32, before: BotServerState, after: BotServerState, states: &BotTexts) -> String {
+    pub fn state_changed(
+        &self,
+        name: Option<&str>,
+        instance: i32,
+        before: BotServerState,
+        after: BotServerState,
+        states: &BotTexts,
+    ) -> String {
         let shown = name.filter(|n| !n.trim().is_empty()).map_or_else(|| instance.to_string(), str::to_string);
-        format_template(self.state_change, &[&shown, &instance.to_string(), state_text(before, states), state_text(after, states)])
+        format_template(
+            self.state_change,
+            &[&shown, &instance.to_string(), state_text(before, states), state_text(after, states)],
+        )
     }
 
     /// What is wrong with the bot, in words (`ProblemText`).
@@ -479,53 +501,91 @@ mod tests {
             format!("👍 {mention} bestätigt: Server starten: Server {blacki} (Instanz 0)")
         );
         assert_eq!(
-            de.format(&entry(BotAuditResult::Executed, "instance=0 step=Confirm", "Done under way", start), Some(blacki), de_),
+            de.format(
+                &entry(BotAuditResult::Executed, "instance=0 step=Confirm", "Done under way", start),
+                Some(blacki),
+                de_
+            ),
             format!("✅ Erledigt: Server starten: Server {blacki} (Instanz 0) – läuft jetzt (von {mention})")
         );
         assert_eq!(
-            de.format(&entry(BotAuditResult::Allowed, "instance=0 minutes=5 step=PostponeChoice", "", stop), Some(blacki), de_),
+            de.format(
+                &entry(BotAuditResult::Allowed, "instance=0 minutes=5 step=PostponeChoice", "", stop),
+                Some(blacki),
+                de_
+            ),
             format!("🕒 {mention} wählt die Zeit: Server stoppen: Server {blacki} (Instanz 0), Vorwarnung 5 Min")
         );
         assert_eq!(
             de.format(
-                &entry(BotAuditResult::Executed, "instance=0 minutes=90 reason=Wartung am Abend", "Done", Some(BotCommand::Postpone)),
+                &entry(
+                    BotAuditResult::Executed,
+                    "instance=0 minutes=90 reason=Wartung am Abend",
+                    "Done",
+                    Some(BotCommand::Postpone)
+                ),
                 Some(blacki),
                 de_
             ),
-            format!("✅ Erledigt: Geplante Aktion verschieben: Server {blacki} (Instanz 0), um 1 Std 30 Min, Grund: Wartung am Abend (von {mention})")
+            format!(
+                "✅ Erledigt: Geplante Aktion verschieben: Server {blacki} (Instanz 0), um 1 Std 30 Min, Grund: Wartung am Abend (von {mention})"
+            )
         );
         let check = Some(BotCommand::CheckUpdates);
         assert_eq!(
-            de.format(&entry(BotAuditResult::Executed, "instance=0", "Done mods=0 server=False", check), Some(blacki), de_),
-            format!("✅ Erledigt: Nach Updates suchen: Server {blacki} (Instanz 0) – keine Updates gefunden (von {mention})")
+            de.format(
+                &entry(BotAuditResult::Executed, "instance=0", "Done mods=0 server=False", check),
+                Some(blacki),
+                de_
+            ),
+            format!(
+                "✅ Erledigt: Nach Updates suchen: Server {blacki} (Instanz 0) – keine Updates gefunden (von {mention})"
+            )
         );
         assert!(
-            de.format(&entry(BotAuditResult::Executed, "instance=0", "Done mods=2 server=True", check), Some(blacki), de_)
-                .contains("2 Mod-Update(s) gefunden und Update für den Server gefunden")
+            de.format(
+                &entry(BotAuditResult::Executed, "instance=0", "Done mods=2 server=True", check),
+                Some(blacki),
+                de_
+            )
+            .contains("2 Mod-Update(s) gefunden und Update für den Server gefunden")
         );
         assert_eq!(
             de.format(&entry(BotAuditResult::Executed, "", "3 servers", Some(BotCommand::Status)), None, de_),
             format!("✅ Erledigt: Status anzeigen – 3 Server angezeigt (von {mention})")
         );
-        assert_eq!(de.describe(Some("NotRunning"), de_), "der Server läuft nicht");
-        assert_eq!(de.describe(Some("AlreadyRunning"), de_), "der Server läuft schon");
+        assert_eq!(de.describe(Some("NotRunning")), "der Server läuft nicht");
+        assert_eq!(de.describe(Some("AlreadyRunning")), "der Server läuft schon");
         assert_eq!(
-            de.describe(Some("Busy save in use by another instance"), de_),
+            de.describe(Some("Busy save in use by another instance")),
             "gerade nicht möglich, der Speicherstand wird von einer anderen Instanz benutzt"
         );
-        assert_eq!(de.describe(Some("Failed Steam did not answer"), de_), "Steam hat nicht geantwortet");
-        assert_eq!(de.describe(Some("finished Done"), de_), "im Hintergrund beendet");
-        assert_eq!(de.describe(Some("finished Failed update failed"), de_), "im Hintergrund beendet: das Update ist fehlgeschlagen");
-        assert_eq!(de.describe(Some("finished with an error (InvalidOperationException)"), de_), "im Hintergrund mit einem Fehler beendet");
-        assert_eq!(de.describe(Some("something new"), de_), "something new");
-        assert_eq!(de.describe(Some(""), de_), "");
+        assert_eq!(de.describe(Some("Failed Steam did not answer")), "Steam hat nicht geantwortet");
+        assert_eq!(de.describe(Some("finished Done")), "im Hintergrund beendet");
+        assert_eq!(
+            de.describe(Some("finished Failed update failed")),
+            "im Hintergrund beendet: das Update ist fehlgeschlagen"
+        );
+        assert_eq!(
+            de.describe(Some("finished with an error (InvalidOperationException)")),
+            "im Hintergrund mit einem Fehler beendet"
+        );
+        assert_eq!(de.describe(Some("something new")), "something new");
+        assert_eq!(de.describe(Some("")), "");
         assert!(
             de.format(&entry(BotAuditResult::Allowed, "code=Confirm", "", Some(BotCommand::Status)), None, de_)
                 .ends_with("Rückfrage, die abgelaufen oder nicht von diesem Nutzer ist")
         );
-        assert!(!de.format(&entry(BotAuditResult::Failed, "tb1:ok:secretnonce", "x", None), None, de_).contains("secretnonce"));
+        assert!(
+            !de.format(&entry(BotAuditResult::Failed, "tb1:ok:secretnonce", "x", None), None, de_)
+                .contains("secretnonce")
+        );
         assert_eq!(
-            en.format(&entry(BotAuditResult::Executed, "instance=0 minutes=1 step=Confirm", "Done under way", stop), Some(blacki), Some("en")),
+            en.format(
+                &entry(BotAuditResult::Executed, "instance=0 minutes=1 step=Confirm", "Done under way", stop),
+                Some(blacki),
+                Some("en")
+            ),
             format!("✅ Done: Stop server: Server {blacki} (instance 0), warning 1 min – under way (by {mention})")
         );
         assert_eq!(

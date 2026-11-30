@@ -104,7 +104,8 @@ pub trait BotActions: Send + Sync {
     async fn cancel(&self, instance: i32, token: &CancellationToken) -> BotActionResult;
 
     /// Restart with the warnings of the save during `delay` (zero: now) (`RestartAsync`).
-    async fn restart(&self, instance: i32, delay: Duration, reason: &str, token: &CancellationToken) -> BotActionResult;
+    async fn restart(&self, instance: i32, delay: Duration, reason: &str, token: &CancellationToken)
+    -> BotActionResult;
 
     /// Stop with the warnings of the save during `delay` (zero: now) (`StopAsync`).
     async fn stop(&self, instance: i32, delay: Duration, reason: &str, token: &CancellationToken) -> BotActionResult;

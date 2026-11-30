@@ -136,7 +136,14 @@ mod tests {
     use crate::policy::BotPolicy;
     use crate::policy::tests::*;
 
-    fn request(user: u64, guild: Option<u64>, channel: Option<u64>, roles: &[u64], human: bool, command: BotCommand) -> BotRequest {
+    fn request(
+        user: u64,
+        guild: Option<u64>,
+        channel: Option<u64>,
+        roles: &[u64],
+        human: bool,
+        command: BotCommand,
+    ) -> BotRequest {
         BotRequest {
             user_id: user,
             guild_id: guild,
@@ -161,13 +168,25 @@ mod tests {
         let policy = policy_of(&valid_config());
         assert!(authorize(Some(&policy), Some(&ok(OPERATOR))).allowed);
         assert!(authorize(Some(&policy), Some(&ok(SUPER_ADMIN))).allowed);
-        assert_eq!(reason(&policy, BotRequest { role_ids: Some(vec![OTHER_ROLE]), ..ok(SUPER_ADMIN) }), BotDenyReason::MissingRole);
+        assert_eq!(
+            reason(&policy, BotRequest { role_ids: Some(vec![OTHER_ROLE]), ..ok(SUPER_ADMIN) }),
+            BotDenyReason::MissingRole
+        );
         assert_eq!(reason(&policy, BotRequest { role_ids: Some(vec![]), ..ok(OPERATOR) }), BotDenyReason::MissingRole);
-        assert_eq!(reason(&policy, BotRequest { role_ids: Some(vec![OTHER_ROLE, GUILD]), ..ok(OPERATOR) }), BotDenyReason::MissingRole);
+        assert_eq!(
+            reason(&policy, BotRequest { role_ids: Some(vec![OTHER_ROLE, GUILD]), ..ok(OPERATOR) }),
+            BotDenyReason::MissingRole
+        );
         assert_eq!(reason(&policy, ok(STRANGER)), BotDenyReason::NotListedUser);
-        assert_eq!(reason(&policy, BotRequest { role_ids: Some(vec![]), ..ok(STRANGER) }), BotDenyReason::NotListedUser);
+        assert_eq!(
+            reason(&policy, BotRequest { role_ids: Some(vec![]), ..ok(STRANGER) }),
+            BotDenyReason::NotListedUser
+        );
         assert_eq!(reason(&policy, BotRequest { guild_id: None, ..ok(OPERATOR) }), BotDenyReason::NotInGuild);
-        assert_eq!(reason(&policy, BotRequest { guild_id: Some(GUILD + 1), ..ok(OPERATOR) }), BotDenyReason::WrongGuild);
+        assert_eq!(
+            reason(&policy, BotRequest { guild_id: Some(GUILD + 1), ..ok(OPERATOR) }),
+            BotDenyReason::WrongGuild
+        );
         assert_eq!(reason(&policy, BotRequest { is_human: false, ..ok(OPERATOR) }), BotDenyReason::NotHuman);
         assert_eq!(reason(&policy, ok(0)), BotDenyReason::NotListedUser);
         assert_eq!(authorize(None, Some(&ok(OPERATOR))).reason, BotDenyReason::NoPolicy);
@@ -214,16 +233,23 @@ mod tests {
         assert_eq!(reason(&all_on, with(OPERATOR, BotCommand::Start)), BotDenyReason::LevelTooLow);
         assert_eq!(reason(&all_on, with(OPERATOR, BotCommand::Update)), BotDenyReason::LevelTooLow);
         assert!(BotCommand::ALL.iter().all(|c| authorize(Some(&policy), Some(&with(SUPER_ADMIN, *c))).allowed));
-        assert!(
-            BotCommand::ALL
-                .iter()
-                .filter(|c| !policy.is_command_enabled(**c))
-                .all(|c| reason(&policy, with(OPERATOR, *c)) == BotDenyReason::CommandDisabled)
-        );
+        assert!(BotCommand::ALL.iter().filter(|c| !policy.is_command_enabled(**c)).all(|c| reason(
+            &policy,
+            with(OPERATOR, *c)
+        )
+            == BotDenyReason::CommandDisabled));
         let stop = with(SUPER_ADMIN, BotCommand::Stop);
-        assert_eq!(reason(&policy, BotRequest { role_ids: Some(vec![OTHER_ROLE]), ..stop.clone() }), BotDenyReason::MissingRole);
-        assert!(authorize(Some(&policy), Some(&BotRequest { channel_id: Some(OTHER_CHANNEL), ..stop.clone() })).allowed);
-        assert_eq!(reason(&policy, BotRequest { guild_id: Some(GUILD + 1), ..stop.clone() }), BotDenyReason::WrongGuild);
+        assert_eq!(
+            reason(&policy, BotRequest { role_ids: Some(vec![OTHER_ROLE]), ..stop.clone() }),
+            BotDenyReason::MissingRole
+        );
+        assert!(
+            authorize(Some(&policy), Some(&BotRequest { channel_id: Some(OTHER_CHANNEL), ..stop.clone() })).allowed
+        );
+        assert_eq!(
+            reason(&policy, BotRequest { guild_id: Some(GUILD + 1), ..stop.clone() }),
+            BotDenyReason::WrongGuild
+        );
         assert_eq!(reason(&policy, BotRequest { is_human: false, ..stop.clone() }), BotDenyReason::NotHuman);
         let mut bound = valid_config();
         bound.set_admin_channel(CHANNEL).unwrap();
@@ -236,7 +262,10 @@ mod tests {
         let mut config = valid_config();
         config.set_admin_channel(CHANNEL).unwrap();
         let policy = policy_of(&config);
-        assert_eq!(reason(&policy, BotRequest { channel_id: Some(OTHER_CHANNEL), ..ok(OPERATOR) }), BotDenyReason::WrongChannel);
+        assert_eq!(
+            reason(&policy, BotRequest { channel_id: Some(OTHER_CHANNEL), ..ok(OPERATOR) }),
+            BotDenyReason::WrongChannel
+        );
         assert_eq!(reason(&policy, BotRequest { channel_id: None, ..ok(OPERATOR) }), BotDenyReason::WrongChannel);
         let set = |user| BotRequest { channel_id: Some(OTHER_CHANNEL), command: BotCommand::SetChannel, ..ok(user) };
         assert!(authorize(Some(&policy), Some(&set(SUPER_ADMIN))).allowed);

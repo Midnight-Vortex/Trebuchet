@@ -221,7 +221,13 @@ impl BotGuard {
     }
 
     /// Runs every check for a request (`Evaluate`). `instance` is the server the request is about, for the critical limit.
-    pub fn evaluate(&self, policy: Option<&BotPolicy>, request: &BotRequest, instance: Option<i32>, step: GateStep) -> BotGuardResult {
+    pub fn evaluate(
+        &self,
+        policy: Option<&BotPolicy>,
+        request: &BotRequest,
+        instance: Option<i32>,
+        step: GateStep,
+    ) -> BotGuardResult {
         if !self.limiter.try_mark_interaction(request.interaction_id) {
             return BotGuardResult::of(BotGuardOutcome::Ignored);
         }
@@ -235,10 +241,21 @@ impl BotGuard {
         let decision = authorize(Some(policy), Some(request));
         if !decision.allowed {
             let locked = step.count_denial && self.limiter.register_denied(request.user_id, now, policy);
-            return BotGuardResult { reason: decision.reason, locked_out_now: locked, ..BotGuardResult::of(BotGuardOutcome::Denied) };
+            return BotGuardResult {
+                reason: decision.reason,
+                locked_out_now: locked,
+                ..BotGuardResult::of(BotGuardOutcome::Denied)
+            };
         }
-        let throttle =
-            self.limiter.try_acquire(request.user_id, request.command, instance, step.follow_up, now, policy, step.final_step);
+        let throttle = self.limiter.try_acquire(
+            request.user_id,
+            request.command,
+            instance,
+            step.follow_up,
+            now,
+            policy,
+            step.final_step,
+        );
         if throttle == BotThrottle::None {
             BotGuardResult::of(BotGuardOutcome::Allowed)
         } else {
@@ -283,7 +300,10 @@ mod tests {
         let policy = policy_of(&valid_config());
         let step = GateStep::default();
         assert!(guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Status, 1), Some(0), step).allowed());
-        assert_eq!(guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Status, 1), Some(0), step).outcome, BotGuardOutcome::Ignored);
+        assert_eq!(
+            guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Status, 1), Some(0), step).outcome,
+            BotGuardOutcome::Ignored
+        );
         let second = guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Status, 2), Some(0), step);
         assert!(second.outcome == BotGuardOutcome::Throttled && second.throttle == BotThrottle::Cooldown);
         advance(TimeDelta::seconds(4));
@@ -297,12 +317,24 @@ mod tests {
         }
         let fifth = guard.evaluate(Some(&policy), &request(STRANGER, BotCommand::Status, 0), None, step);
         assert!(fifth.outcome == BotGuardOutcome::Denied && fifth.locked_out_now);
-        assert_eq!(guard.evaluate(Some(&policy), &request(STRANGER, BotCommand::Status, 0), None, step).outcome, BotGuardOutcome::Ignored);
+        assert_eq!(
+            guard.evaluate(Some(&policy), &request(STRANGER, BotCommand::Status, 0), None, step).outcome,
+            BotGuardOutcome::Ignored
+        );
         advance(TimeDelta::minutes(9));
-        assert_eq!(guard.evaluate(Some(&policy), &request(STRANGER, BotCommand::Status, 0), None, step).outcome, BotGuardOutcome::Ignored);
+        assert_eq!(
+            guard.evaluate(Some(&policy), &request(STRANGER, BotCommand::Status, 0), None, step).outcome,
+            BotGuardOutcome::Ignored
+        );
         advance(TimeDelta::minutes(2));
-        assert_eq!(guard.evaluate(Some(&policy), &request(STRANGER, BotCommand::Status, 0), None, step).outcome, BotGuardOutcome::Denied);
-        assert_eq!(guard.evaluate(None, &request(OPERATOR, BotCommand::Status, 0), Some(0), step).reason, BotDenyReason::NoPolicy);
+        assert_eq!(
+            guard.evaluate(Some(&policy), &request(STRANGER, BotCommand::Status, 0), None, step).outcome,
+            BotGuardOutcome::Denied
+        );
+        assert_eq!(
+            guard.evaluate(None, &request(OPERATOR, BotCommand::Status, 0), Some(0), step).reason,
+            BotDenyReason::NoPolicy
+        );
     }
 
     #[test]
@@ -320,19 +352,29 @@ mod tests {
         for _ in 0..policy.critical_limit {
             advance(TimeDelta::seconds(5));
             assert!(guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(0), step).allowed());
-            assert!(guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(0), follow()).allowed());
+            assert!(
+                guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(0), follow()).allowed()
+            );
         }
         advance(TimeDelta::seconds(5));
         let refused = guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(0), step);
         assert!(refused.outcome == BotGuardOutcome::Throttled && refused.throttle == BotThrottle::CriticalLimit);
         advance(TimeDelta::seconds(4));
-        assert!(guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(1), step).allowed(), "per server");
+        assert!(
+            guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(1), step).allowed(),
+            "per server"
+        );
         advance(TimeDelta::minutes(11));
-        assert!(guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(0), step).allowed(), "runs out");
+        assert!(
+            guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Stop, 0), Some(0), step).allowed(),
+            "runs out"
+        );
         advance(TimeDelta::seconds(5));
         for _ in 0..5 {
             advance(TimeDelta::seconds(5));
-            assert!(guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Postpone, 0), Some(0), step).allowed());
+            assert!(
+                guard.evaluate(Some(&policy), &request(OPERATOR, BotCommand::Postpone, 0), Some(0), step).allowed()
+            );
         }
         let limiter = guard.limiter();
         assert!(limiter.try_mark_interaction(0) && limiter.try_mark_interaction(0));

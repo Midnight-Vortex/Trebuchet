@@ -37,21 +37,29 @@ pub type ServerNames = Arc<dyn Fn(i32) -> Option<String> + Send + Sync>;
 /// Caches what a webhook source returns for a few seconds (it reads a protected file).
 pub(crate) struct WebhookCache {
     source: Option<WebhookSource>,
-    cache_time: Duration,
+    cache_time: Mutex<Duration>,
     cached: Mutex<Option<(Option<String>, Instant)>>,
 }
 
 impl WebhookCache {
     pub(crate) fn new(source: Option<WebhookSource>, cache_time: Duration) -> Self {
-        Self { source, cache_time, cached: Mutex::new(None) }
+        Self { source, cache_time: Mutex::new(cache_time), cached: Mutex::new(None) }
+    }
+
+    /// How long a read is reused (`WebhookCacheTime`, 5 s).
+    pub(crate) fn set_cache_time(&self, cache_time: Duration) {
+        if let Ok(mut time) = self.cache_time.lock() {
+            *time = cache_time;
+        }
     }
 
     /// The webhook, `None` when none is set or it can not be read.
     pub(crate) fn get(&self) -> Option<String> {
         let source = self.source.as_ref()?;
+        let cache_time = self.cache_time.lock().map(|t| *t).unwrap_or_default();
         if let Ok(cached) = self.cached.lock()
             && let Some((url, at)) = cached.as_ref()
-            && at.elapsed() < self.cache_time
+            && at.elapsed() < cache_time
         {
             return url.clone();
         }

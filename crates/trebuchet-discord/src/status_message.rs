@@ -173,7 +173,14 @@ pub struct BotStatusMessage {
 impl BotStatusMessage {
     /// A note without buttons that replaces an old status message (moved channel, no longer managed).
     pub fn note(title: &str, footer: &str, updated: Option<UtcTime>) -> Self {
-        Self { title: title.into(), color: 0x95A5A6, fields: Vec::new(), buttons: Vec::new(), footer: footer.into(), updated }
+        Self {
+            title: title.into(),
+            color: 0x95A5A6,
+            fields: Vec::new(),
+            buttons: Vec::new(),
+            footer: footer.into(),
+            updated,
+        }
     }
 }
 
@@ -191,7 +198,11 @@ pub const BLUE: u32 = 0x3498DB;
 pub fn build_status_message(status: &BotServerStatus, texts: &BotTexts, now: UtcTime) -> BotStatusMessage {
     let mut fields = vec![BotField::new(texts.state_field, state_text(status.state, texts), true)];
     if status.state == BotServerState::Online {
-        fields.push(BotField::new(texts.players_field, format!("{} / {}", status.players.max(0), status.max_players.max(0)), true));
+        fields.push(BotField::new(
+            texts.players_field,
+            format!("{} / {}", status.players.max(0), status.max_players.max(0)),
+            true,
+        ));
     }
     if matches!(status.state, BotServerState::Online | BotServerState::Starting)
         && let Some(started) = status.started
@@ -244,7 +255,9 @@ fn buttons_of(status: &BotServerStatus, texts: &BotTexts, now: UtcTime) -> Vec<B
         }
     };
     match status.state {
-        BotServerState::Stopped | BotServerState::Crashed => add(BotCommand::Start, texts.start, BotButtonStyle::Success, false),
+        BotServerState::Stopped | BotServerState::Crashed => {
+            add(BotCommand::Start, texts.start, BotButtonStyle::Success, false)
+        }
         BotServerState::Starting | BotServerState::Online => {
             add(BotCommand::RestartNow, texts.restart, BotButtonStyle::Primary, false);
             add(BotCommand::Stop, texts.stop, BotButtonStyle::Danger, false);
@@ -370,38 +383,69 @@ mod tests {
         }
         let restart = BotServerStatus { pending: BotPendingAction::Restart, ..online() };
         let english = build_status_message(&restart, &BotTexts::ENGLISH, t0);
-        assert_eq!(english.buttons.iter().find(|b| b.command == BotCommand::Postpone).unwrap().label, "Postpone restart");
+        assert_eq!(
+            english.buttons.iter().find(|b| b.command == BotCommand::Postpone).unwrap().label,
+            "Postpone restart"
+        );
         let put_off = BotServerStatus { paused_until: Some(t0 + TimeDelta::hours(1)), ..restart.clone() };
         let message = build_status_message(&put_off, &BotTexts::GERMAN, t0);
         assert_eq!(message.color, BLUE);
         assert_eq!(
             commands(&message),
-            [BotCommand::RestartNow, BotCommand::Stop, BotCommand::Postpone, BotCommand::Resume, BotCommand::CheckUpdates]
+            [
+                BotCommand::RestartNow,
+                BotCommand::Stop,
+                BotCommand::Postpone,
+                BotCommand::Resume,
+                BotCommand::CheckUpdates
+            ]
         );
         for (pending, label) in [
             (BotPendingAction::Restart, "Neustart abbrechen"),
             (BotPendingAction::Stop, "Stopp abbrechen"),
             (BotPendingAction::Update, "Update abbrechen"),
         ] {
-            let status = BotServerStatus { pending, pending_at: Some(t0 + TimeDelta::minutes(10)), countdown: true, ..online() };
+            let status =
+                BotServerStatus { pending, pending_at: Some(t0 + TimeDelta::minutes(10)), countdown: true, ..online() };
             let counting = build_status_message(&status, &BotTexts::GERMAN, t0);
             assert_eq!(
                 commands(&counting),
-                [BotCommand::RestartNow, BotCommand::Stop, BotCommand::Postpone, BotCommand::Cancel, BotCommand::CheckUpdates]
+                [
+                    BotCommand::RestartNow,
+                    BotCommand::Stop,
+                    BotCommand::Postpone,
+                    BotCommand::Cancel,
+                    BotCommand::CheckUpdates
+                ]
             );
             let cancel = counting.buttons.iter().find(|b| b.command == BotCommand::Cancel).unwrap();
             assert!(cancel.style == BotButtonStyle::Secondary && cancel.label == label);
         }
         let planned_only = BotServerStatus { pending_at: Some(t0 + TimeDelta::minutes(10)), ..restart.clone() };
-        assert!(build_status_message(&planned_only, &BotTexts::GERMAN, t0).buttons.iter().all(|b| b.command != BotCommand::Cancel));
+        assert!(
+            build_status_message(&planned_only, &BotTexts::GERMAN, t0)
+                .buttons
+                .iter()
+                .all(|b| b.command != BotCommand::Cancel)
+        );
         let countdown_only = BotServerStatus { countdown: true, ..online() };
-        assert!(build_status_message(&countdown_only, &BotTexts::GERMAN, t0).buttons.iter().all(|b| b.command != BotCommand::Cancel));
+        assert!(
+            build_status_message(&countdown_only, &BotTexts::GERMAN, t0)
+                .buttons
+                .iter()
+                .all(|b| b.command != BotCommand::Cancel)
+        );
         let paused = BotServerStatus { paused_until: Some(t0 + TimeDelta::hours(1)), ..online() };
         let paused_message = build_status_message(&paused, &BotTexts::GERMAN, t0);
         assert!(paused_message.color == BLUE && paused_message.fields.iter().any(|f| f.name == "Verschoben bis"));
-        assert_eq!(commands(&paused_message), [BotCommand::RestartNow, BotCommand::Stop, BotCommand::Resume, BotCommand::CheckUpdates]);
+        assert_eq!(
+            commands(&paused_message),
+            [BotCommand::RestartNow, BotCommand::Stop, BotCommand::Resume, BotCommand::CheckUpdates]
+        );
         let over = BotServerStatus { paused_until: Some(t0 - TimeDelta::minutes(1)), ..online() };
-        assert!(build_status_message(&over, &BotTexts::GERMAN, t0).buttons.iter().all(|b| b.command != BotCommand::Resume));
+        assert!(
+            build_status_message(&over, &BotTexts::GERMAN, t0).buttons.iter().all(|b| b.command != BotCommand::Resume)
+        );
         let full = build_status_message(&restart, &BotTexts::GERMAN, t0);
         let styles: Vec<_> = full.buttons.iter().map(|b| (b.command, b.style)).collect();
         assert_eq!(
@@ -418,15 +462,43 @@ mod tests {
     #[test]
     fn stopped_crashed_and_changing_servers() {
         let t0 = t0();
-        let stopped =
-            build_status_message(&BotServerStatus { state: BotServerState::Stopped, players: 0, started: None, ..online() }, &BotTexts::GERMAN, t0);
-        assert!(stopped.color == RED && stopped.buttons.len() == 2 && !stopped.fields.iter().any(|f| f.name == "Spieler"));
-        assert!(stopped.buttons[0].command == BotCommand::Start && stopped.buttons[0].style == BotButtonStyle::Success && !stopped.buttons[0].disabled);
-        let crashed = build_status_message(&BotServerStatus { state: BotServerState::Crashed, ..online() }, &BotTexts::GERMAN, t0);
+        let stopped = build_status_message(
+            &BotServerStatus { state: BotServerState::Stopped, players: 0, started: None, ..online() },
+            &BotTexts::GERMAN,
+            t0,
+        );
+        assert!(
+            stopped.color == RED && stopped.buttons.len() == 2 && !stopped.fields.iter().any(|f| f.name == "Spieler")
+        );
+        assert!(
+            stopped.buttons[0].command == BotCommand::Start
+                && stopped.buttons[0].style == BotButtonStyle::Success
+                && !stopped.buttons[0].disabled
+        );
+        let crashed = build_status_message(
+            &BotServerStatus { state: BotServerState::Crashed, ..online() },
+            &BotTexts::GERMAN,
+            t0,
+        );
         assert!(crashed.color == RED && crashed.buttons[0].command == BotCommand::Start);
-        let stopping = build_status_message(&BotServerStatus { state: BotServerState::Stopping, ..online() }, &BotTexts::GERMAN, t0);
-        assert!(stopping.color == YELLOW && stopping.buttons.len() == 2 && stopping.buttons[0].disabled && !stopping.buttons[1].disabled);
-        let starting = build_status_message(&BotServerStatus { state: BotServerState::Starting, ..online() }, &BotTexts::GERMAN, t0);
-        assert!(starting.color == YELLOW && starting.buttons.len() == 3 && starting.buttons.iter().all(|b| !b.disabled));
+        let stopping = build_status_message(
+            &BotServerStatus { state: BotServerState::Stopping, ..online() },
+            &BotTexts::GERMAN,
+            t0,
+        );
+        assert!(
+            stopping.color == YELLOW
+                && stopping.buttons.len() == 2
+                && stopping.buttons[0].disabled
+                && !stopping.buttons[1].disabled
+        );
+        let starting = build_status_message(
+            &BotServerStatus { state: BotServerState::Starting, ..online() },
+            &BotTexts::GERMAN,
+            t0,
+        );
+        assert!(
+            starting.color == YELLOW && starting.buttons.len() == 3 && starting.buttons.iter().all(|b| !b.disabled)
+        );
     }
 }
