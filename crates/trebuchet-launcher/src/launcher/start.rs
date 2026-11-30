@@ -71,6 +71,13 @@ impl Launcher {
         Box::pin(self.catapult_server_with(name, list, instance)).await
     }
 
+    /// The main action of a starting sequence: launches the server of the instance without running the sequence again.
+    pub(crate) async fn catapult_server_from_sequence(self: &Rc<Self>, instance: i32) -> Result<(), LauncherError> {
+        let name = self.resolve_instance_profile(instance)?;
+        let list = self.resolve_instance_mod_list(instance)?;
+        Box::pin(self.catapult_server_core(name, list, instance, true)).await
+    }
+
     /// `CatapultServer(profile, modlist, instance)`: runs the starting sequence of the save when it has one (its main
     /// action starts the server), otherwise launches the server and watches it.
     pub async fn catapult_server_with(
@@ -78,6 +85,19 @@ impl Launcher {
         name: String,
         list: ProfileRef,
         instance: i32,
+    ) -> Result<(), LauncherError> {
+        Box::pin(self.catapult_server_core(name, list, instance, false)).await
+    }
+
+    /// `from_sequence`: called by the main action of the starting sequence. Any other start runs the starting sequence
+    /// of the save, and does nothing while a sequence of the instance runs (a starting sequence launches the server
+    /// itself; the C# version could not tell the two apart and launched a second time beside the sequence).
+    async fn catapult_server_core(
+        self: &Rc<Self>,
+        name: String,
+        list: ProfileRef,
+        instance: i32,
+        from_sequence: bool,
     ) -> Result<(), LauncherError> {
         if self.process(instance).is_some() {
             return Ok(());
@@ -91,10 +111,16 @@ impl Launcher {
             return Ok(());
         }
         let profile = self.load_server_profile(&name)?;
-        if !profile.starting_sequence.actions.is_empty() && !self.state.borrow().sequences.contains_key(&instance) {
-            let actions = profile.starting_sequence.actions.iter().cloned().map(RunAction::Saved).collect();
-            Box::pin(self.run_sequence(instance, actions, MainAction::Start, false, false, false)).await;
-            return Ok(());
+        if !from_sequence {
+            if self.state.borrow().sequences.contains_key(&instance) {
+                info!("Server {} is not started: a sequence of the instance runs", self.instance_label(instance));
+                return Ok(());
+            }
+            if !profile.starting_sequence.actions.is_empty() {
+                let actions = profile.starting_sequence.actions.iter().cloned().map(RunAction::Saved).collect();
+                Box::pin(self.run_sequence(instance, actions, MainAction::Start, false, false, false)).await;
+                return Ok(());
+            }
         }
         // Two starts of one instance (button and automatic start) must not launch two servers on the same save.
         if !self.state.borrow_mut().launching.insert(instance) {
@@ -128,7 +154,9 @@ impl Launcher {
             title: profile.server_name.clone(),
         };
         let log = self.files().files.server.game_log(name).unwrap_or_default();
-        let start = self.now();
+        // From the start of the process, not from the end of its search: a `RequiresRestart.txt` written meanwhile
+        // is not stale.
+        let start = system_time_utc(started.start).unwrap_or_else(|| self.now());
         let server = self.build_server_watcher(started.pid, start, infos, &log, true, profile.enable_rcon);
         if self.state.borrow().servers.contains_key(&instance) {
             // Attached meanwhile by the process scan: this second watcher would leak.
@@ -199,9 +227,12 @@ impl Launcher {
         self.state.borrow().manual_stops_utc.get(&instance).is_some_and(|&stopped| stopped >= attempt)
     }
 
+    /// Runs, is launched, or a sequence of the instance runs (a starting sequence launches it itself).
     fn running_or_launching(&self, instance: i32) -> bool {
         let state = self.state.borrow();
-        state.servers.contains_key(&instance) || state.launching.contains(&instance)
+        state.servers.contains_key(&instance)
+            || state.launching.contains(&instance)
+            || state.sequences.contains_key(&instance)
     }
 
     /// `RetryFailedStart`: an automatic start that failed is tried again after a minute, like a crashed server
@@ -500,7 +531,19 @@ impl Launcher {
         if self.is_client_running() {
             return Ok(());
         }
-        let started = self.catapult_client_process(battle_eye, auto_connect).await?;
+        // Two starts at once (a double click, the window and the bot) must not launch the game twice.
+        if std::mem::replace(&mut self.state.borrow_mut().client_launching, true) {
+            return Ok(());
+        }
+        self.server_status_changed();
+        let started = self.catapult_client_process(battle_eye, auto_connect).await;
+        self.state.borrow_mut().client_launching = false;
+        self.server_status_changed();
+        let started = started?;
+        if self.is_client_running() {
+            // Attached meanwhile: a second watcher of the game is not needed.
+            return Ok(());
+        }
         let start = self.now();
         let client = Rc::new(ClientProcess::new(started.pid, start, self.deps.os.clone()));
         self.state.borrow_mut().client = Some(client);
@@ -654,9 +697,9 @@ impl Launcher {
         self.deps.os.processes_by_name(FILE_SERVER_BIN).len()
     }
 
-    /// `FindExistingClient`: attaches the game when it runs.
+    /// `FindExistingClient`: attaches the game when it runs (not while it is being started: the start attaches it).
     pub(crate) async fn find_existing_client(self: &Rc<Self>) {
-        if self.is_client_running() {
+        if self.is_client_running() || self.state.borrow().client_launching {
             return;
         }
         let Some(process) = self.find_client_process() else { return };

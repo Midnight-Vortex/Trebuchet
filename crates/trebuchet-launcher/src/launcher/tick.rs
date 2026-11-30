@@ -11,7 +11,7 @@ use crate::schedule::{
     auto_restart_min_uptime, in_restart_window, restart_start_times, restart_warning_lead, since_midnight,
 };
 use crate::state::ProcessState;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use std::rc::Rc;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
@@ -24,6 +24,8 @@ use trebuchet_os::process::{ProcessPriority, clamp_affinity_to};
 pub const HELD_START_TIMEOUT: TimeDelta = TimeDelta::minutes(5);
 /// The external IP is checked this often while servers run.
 pub const EXTERNAL_IP_CHECK_INTERVAL: TimeDelta = TimeDelta::minutes(10);
+/// A crashed server whose process still runs is killed again after this time.
+pub const CRASHED_KILL_INTERVAL: TimeDelta = TimeDelta::seconds(30);
 /// The reason of a `RequiresRestart.txt` is cut to this length.
 const REQUIRES_RESTART_REASON_LENGTH: usize = 200;
 
@@ -135,18 +137,31 @@ impl Launcher {
             // A hung server reported as crashed can still run (its kill is pending or failed): it is removed once it
             // is gone, so no second server starts on the same save meanwhile.
             if server.state() == ProcessState::Crashed && !server.has_exited() {
-                if self.state.borrow_mut().crashed_still_running.insert(instance) {
+                // Killed when first seen, then again every 30 s (not every tick: kills that hang would pile up).
+                let now = self.now();
+                let (first, kill) = {
+                    let mut state = self.state.borrow_mut();
+                    let last = state.crashed_still_running.get(&instance).copied();
+                    let kill = last.is_none_or(|last| now - last >= CRASHED_KILL_INTERVAL);
+                    if kill {
+                        state.crashed_still_running.insert(instance, now);
+                    }
+                    (last.is_none(), kill)
+                };
+                if first {
                     warn!(
                         "Server {} is reported as {} but still runs, waiting until it is gone",
                         self.instance_label(instance),
                         server.state()
                     );
                 }
-                let os = self.deps.os.clone();
-                let pid = server.pid();
-                tokio::task::spawn_local(async move {
-                    let _ = os.kill_tree(pid).await;
-                });
+                if kill {
+                    let os = self.deps.os.clone();
+                    let pid = server.pid();
+                    tokio::task::spawn_local(async move {
+                        let _ = os.kill_tree(pid).await;
+                    });
+                }
                 continue;
             }
             let exit_code = server.exit_code().map_or_else(|| "n/a".to_string(), |code| code.to_string());
@@ -317,10 +332,11 @@ impl Launcher {
         }
     }
 
-    /// Starts of the instance since local midnight (`StartDateCountToday`).
+    /// Starts of the instance since local midnight (`StartDateCountToday`). Midnight is converted by the clock: on the
+    /// days the clocks change, "now minus the time of day" is an hour off.
     pub(crate) fn start_count_today(&self, instance: i32) -> usize {
-        let now = self.now();
-        let since = now - since_midnight(self.deps.clock.now_local().time());
+        let clock = &self.deps.clock;
+        let since = clock.local_to_utc(clock.now_local().date().and_time(NaiveTime::MIN));
         count_starts_since(&self.state.borrow().start_dates, instance, since)
     }
 

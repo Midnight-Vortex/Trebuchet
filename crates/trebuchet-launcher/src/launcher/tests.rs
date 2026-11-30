@@ -10,11 +10,11 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::SystemTime;
 use tokio::task::LocalSet;
-use trebuchet_core::constants::{FILE_SERVER_BIN, FILE_START_DATE_JSON};
+use trebuchet_core::constants::{FILE_CLIENT_BE_BIN, FILE_SERVER_BIN, FILE_START_DATE_JSON};
 use trebuchet_data::config::auto_update_status;
 use trebuchet_data::sequence::{
     BroadcastAction, DiscordWebhookAction, MainAction as SavedMainAction, RestRequestAction, SequenceAction,
-    WaitOfflineAction, WaitOnlineAction,
+    WaitAction, WaitOfflineAction, WaitOnlineAction,
 };
 use trebuchet_data::{ModListProfile, RestartWarning, TimeSpan};
 use trebuchet_steam::SteamStatus;
@@ -1160,6 +1160,197 @@ async fn updates_are_checked_every_update_check_frequency() {
         advance(6).await;
         h.launcher.tick().await;
         assert_eq!(h.steam.detail_requests(), before + 2, "no check while Steam downloads");
+    })
+    .await;
+}
+
+/// Two starts of the game at once (a double click, the window and the bot) launch it once, and the process scan of the
+/// tick leaves the game to the start that launches it.
+#[tokio::test(start_paused = true)]
+async fn a_second_client_start_while_the_game_launches_does_nothing() {
+    local(async {
+        let h = Harness::new(0, auto_update_status::NEVER);
+        let files = h.launcher.files();
+        files.files.client.save("Me", &trebuchet_data::ClientProfile::default()).unwrap();
+        let uri = files.files.client.reference("Me").uri();
+        h.settings.update(|c| c.selected_client_profile = uri);
+        let binary = h.root.join("client").join("ConanSandbox").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&binary).unwrap();
+        std::fs::write(binary.join(FILE_CLIENT_BE_BIN), "exe").unwrap();
+        // With BattlEye the start waits for the game process behind the launcher.
+        let launcher = h.launcher.clone();
+        let first = tokio::task::spawn_local(async move { launcher.catapult_client(true, None).await });
+        settle().await;
+        assert!(!first.is_finished() && h.launcher.is_anything_running_or_starting());
+        h.launcher.catapult_client(true, None).await.unwrap();
+        assert_eq!(h.os.spawned().len(), 1, "the second start launches nothing");
+        let game_bin = GameEdition::Enhanced.client_bin();
+        let game = h.os.add_process(game_bin, Some(binary.join(game_bin)));
+        h.launcher.find_existing_client().await;
+        assert!(!h.launcher.is_client_running(), "the scan leaves the game to its start");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        settle().await;
+        first.await.unwrap().unwrap();
+        assert_eq!(h.launcher.state.borrow().client.as_ref().map(|c| c.pid()), Some(game));
+        assert!(!h.launcher.state.borrow().client_launching);
+        assert_eq!(h.os.spawned().len(), 1);
+    })
+    .await;
+}
+
+/// A start while the starting sequence of the instance runs leaves the launch to the main action of the sequence.
+#[tokio::test(start_paused = true)]
+async fn a_start_during_the_starting_sequence_leaves_the_launch_to_it() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |p| {
+            p.starting_sequence.actions = vec![
+                SequenceAction::Wait(WaitAction { wait_time: TimeSpan::from_minutes(1), skip_if_no_players: false }),
+                SequenceAction::MainAction(SavedMainAction {}),
+            ];
+        });
+        let launcher = h.launcher.clone();
+        let sequence = tokio::task::spawn_local(async move { launcher.catapult_server(0).await });
+        settle().await;
+        assert!(h.launcher.server_statuses()[0].sequence_running);
+        h.launcher.catapult_server(0).await.unwrap();
+        assert!(h.os.spawned().is_empty() && h.launcher.process(0).is_none(), "the second start launches nothing");
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        settle().await;
+        sequence.await.unwrap().unwrap();
+        assert_eq!(h.os.spawned().len(), 1, "the main action of the sequence launched it");
+        assert!(h.launcher.process(0).is_some() && !h.launcher.server_statuses()[0].sequence_running);
+    })
+    .await;
+}
+
+/// A stop by hand while a restart takes the server down: the server stays down.
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_the_shutdown_of_a_restart_keeps_the_server_down() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |p| p.restart_when_down = true);
+        h.start(0).await;
+        h.launcher.restart_server_manual(0, None).await;
+        assert_eq!(h.state(0), Some(ProcessState::Stopping));
+        assert!(h.server(0).request_restart());
+        h.launcher.close_server(0, None).await;
+        assert!(!h.server(0).request_restart(), "the restart is called off");
+        h.exit(0);
+        assert!(
+            h.tick_until(10, |h| h.launcher.process(0).is_none()
+                && h.launcher.state.borrow().shutdown_tasks.is_empty())
+                .await
+        );
+        assert!(!h.tick_until(10, |h| h.os.spawned().len() > 1).await, "not started again");
+
+        // The same with a timed stop.
+        h.start(0).await;
+        h.launcher.restart_server_manual(0, None).await;
+        h.launcher.close_server_in(0, TimeDelta::zero(), None).await;
+        assert!(!h.server(0).request_restart());
+    })
+    .await;
+}
+
+/// The clock on the day summer time begins in Central Europe: 2026-03-29 02:00 local becomes 03:00 (01:00 UTC).
+struct SpringForwardClock(DateTime<Utc>);
+
+fn utc(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text).expect("valid time").with_timezone(&Utc)
+}
+
+impl Clock for SpringForwardClock {
+    fn now_utc(&self) -> DateTime<Utc> {
+        self.0
+    }
+
+    fn utc_to_local(&self, time: DateTime<Utc>) -> chrono::NaiveDateTime {
+        let hours = if time < utc("2026-03-29T01:00:00Z") { 1 } else { 2 };
+        (time + TimeDelta::hours(hours)).naive_utc()
+    }
+
+    fn local_to_utc(&self, local: chrono::NaiveDateTime) -> DateTime<Utc> {
+        let summer = (local - TimeDelta::hours(2)).and_utc();
+        if summer >= utc("2026-03-29T01:00:00Z") { summer } else { (local - TimeDelta::hours(1)).and_utc() }
+    }
+}
+
+/// On the day the clocks change, today starts at local midnight (23:00 UTC), not 14 h before 14:00 local.
+#[tokio::test]
+async fn the_starts_of_today_begin_at_local_midnight_when_the_clocks_change() {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let (mut deps, _settings, _fakes) = fake_deps(dir.path(), 1, auto_update_status::NEVER);
+    deps.clock = Arc::new(SpringForwardClock(utc("2026-03-29T12:00:00Z")));
+    let (events, _) = broadcast::channel(16);
+    let (snapshot, _) = watch::channel(Arc::new(LauncherSnapshot::default()));
+    let (launcher, _state_events) = Launcher::new(deps, events, snapshot);
+    launcher.state.borrow_mut().start_dates = vec![
+        // 23:30 local the evening before, and 01:30 local today (still winter time).
+        StartDate { instance: 0, date: utc("2026-03-28T22:30:00Z") },
+        StartDate { instance: 0, date: utc("2026-03-29T00:30:00Z") },
+    ];
+    assert_eq!(launcher.start_count_today(0), 1);
+}
+
+/// A crashed server whose process still runs is killed when first seen and then every 30 s, not with every tick.
+#[tokio::test(start_paused = true)]
+async fn a_crashed_server_that_still_runs_is_killed_every_thirty_seconds() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |_| {});
+        h.start(0).await;
+        let pid = h.server(0).pid();
+        h.os.set_kill_ignored(true);
+        h.server(0).set_zombie_settings(true, 30);
+        h.os.set_responding(pid, false);
+        tokio::time::advance(Duration::from_secs(31)).await;
+        h.refresh().await;
+        assert_eq!(h.state(0), Some(ProcessState::Crashed));
+        assert_eq!(h.os.kills().len(), 1, "the zombie check killed it");
+        for _ in 0..5 {
+            h.launcher.clean_stopped_processes();
+            settle().await;
+        }
+        assert_eq!(h.os.kills().len(), 2, "killed once more when first seen");
+        assert!(h.launcher.process(0).is_some(), "listed until it is gone");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        h.launcher.clean_stopped_processes();
+        settle().await;
+        assert_eq!(h.os.kills().len(), 3, "and again after 30 s");
+    })
+    .await;
+}
+
+/// The watcher of a started server counts from the start of its process: a `RequiresRestart.txt` written while the
+/// launcher still looked for the process is not stale.
+#[tokio::test(start_paused = true)]
+async fn the_watcher_of_a_started_server_counts_from_its_process_start() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |_| {});
+        h.os.set_no_shipping(true);
+        let launched = h.launcher.now();
+        let launcher = h.launcher.clone();
+        let start = tokio::task::spawn_local(async move { launcher.catapult_server(0).await });
+        settle().await;
+        assert_eq!(h.os.spawned().len(), 1);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        // The shipping process started a second after the proxy and is found late.
+        let shipping = h.launcher.files().paths.instance_internal_binary(0);
+        let process_start = launched + TimeDelta::seconds(1);
+        h.os.add_process_started(FILE_SERVER_BIN, Some(shipping), SystemTime::from(process_start));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        settle().await;
+        start.await.unwrap().unwrap();
+        assert_eq!(h.server(0).start_utc(), process_start);
+        let file = h.launcher.instance_path(0).join("RequiresRestart.txt");
+        std::fs::write(&file, "early").unwrap();
+        let written = SystemTime::from(launched + TimeDelta::seconds(3));
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(written).unwrap();
+        h.launcher.perform_requires_restart_check();
+        settle().await;
+        assert_eq!(h.state(0), Some(ProcessState::Stopping), "written after the process started: not stale");
     })
     .await;
 }

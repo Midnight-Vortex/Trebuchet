@@ -10,6 +10,7 @@
 use super::{CANCEL_HOLD, Launcher, PostponedRestart, SequenceEntry};
 use crate::backup::{backup_directory, perform_zip_backup};
 use crate::clock::{span, total_minutes};
+use crate::process::ServerProcess;
 use crate::schedule::{Warning, plan_restart_postponement, restart_warning_lead, timed_countdown_warnings};
 use crate::sequence::{
     MainAction, RestartCountdown, RunAction, SequenceArgs, SequenceError, SequenceHost, ServerView, execute_sequence,
@@ -80,6 +81,7 @@ impl Launcher {
         let now = self.now();
         self.state.borrow_mut().manual_stops_utc.insert(instance, now);
         let Some(watcher) = self.process(instance) else { return };
+        self.cancel_pending_restart(instance, &watcher);
         // Stopping during a restart countdown: the countdown is abandoned, the stop happens now.
         if self.is_countdown_running(instance) {
             self.cancel_server_sequence(instance);
@@ -107,6 +109,14 @@ impl Launcher {
                 }
                 watcher.stop();
             }
+        }
+    }
+
+    /// A stop by hand while a restart takes the server down: it stays down (the C# version ignored the stop, the
+    /// server came back).
+    fn cancel_pending_restart(&self, instance: i32, watcher: &ServerProcess) {
+        if watcher.cancel_restart() {
+            info!("Restart of server {} cancelled: it was stopped by hand", self.instance_label(instance));
         }
     }
 
@@ -215,9 +225,8 @@ impl Launcher {
     /// `CloseServerIn`: a stop with a delay, the players warned at the start and at the warning times of the save that
     /// fit into the delay. Zero stops now.
     pub async fn close_server_in(self: &Rc<Self>, instance: i32, delay: TimeDelta, reason: Option<String>) {
-        if self.process(instance).is_none() {
-            return;
-        }
+        let Some(watcher) = self.process(instance) else { return };
+        self.cancel_pending_restart(instance, &watcher);
         let now = self.now();
         self.state.borrow_mut().manual_stops_utc.insert(instance, now);
         let reason = reason.filter(|r| !r.trim().is_empty());
@@ -677,7 +686,7 @@ impl Launcher {
         let launcher = self.clone();
         Box::pin(async move {
             match action {
-                MainAction::Start => launcher.catapult_server(instance).await.map_err(|e| e.to_string()),
+                MainAction::Start => launcher.catapult_server_from_sequence(instance).await.map_err(|e| e.to_string()),
                 MainAction::Close => {
                     launcher.close_server(instance, None).await;
                     Ok(())

@@ -184,6 +184,8 @@ pub(crate) struct State {
     pub servers: HashMap<i32, Rc<ServerProcess>>,
     pub sequences: HashMap<i32, SequenceEntry>,
     pub client: Option<Rc<ClientProcess>>,
+    /// The game is being started (`catapult_client`): a second start and the process scan leave it alone.
+    pub client_launching: bool,
     pub has_catapulted: bool,
     pub tick_counter: u64,
     pub mod_lists_need_update: Vec<ProfileRef>,
@@ -218,7 +220,8 @@ pub(crate) struct State {
     pub held_starts: HashSet<i32>,
     pub held_since_utc: DateTime<Utc>,
     pub update_round_wait_logged: bool,
-    pub crashed_still_running: HashSet<i32>,
+    /// Crashed servers whose process still runs, with the time of the last kill sent to them.
+    pub crashed_still_running: HashMap<i32, DateTime<Utc>>,
     pub notice_tails: HashMap<i32, watch::Receiver<bool>>,
     pub initial_scan_retries: u32,
     pub mod_list_files: HashMap<String, PathBuf>,
@@ -273,6 +276,7 @@ impl Launcher {
                 servers: HashMap::new(),
                 sequences: HashMap::new(),
                 client: None,
+                client_launching: false,
                 has_catapulted: false,
                 tick_counter: 0,
                 mod_lists_need_update: Vec::new(),
@@ -307,7 +311,7 @@ impl Launcher {
                 held_starts: HashSet::new(),
                 held_since_utc: DateTime::<Utc>::MIN_UTC,
                 update_round_wait_logged: false,
-                crashed_still_running: HashSet::new(),
+                crashed_still_running: HashMap::new(),
                 notice_tails: HashMap::new(),
                 initial_scan_retries: 0,
                 mod_list_files: HashMap::new(),
@@ -766,6 +770,7 @@ impl Launcher {
         let state = self.state.borrow();
         !state.servers.is_empty()
             || state.client.is_some()
+            || state.client_launching
             || !state.launching.is_empty()
             || !state.background_starts.is_empty()
             || !state.held_starts.is_empty()

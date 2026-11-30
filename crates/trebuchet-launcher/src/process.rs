@@ -428,6 +428,12 @@ impl ServerProcess {
         self.send_shutdown();
     }
 
+    /// The stop under way is no restart any more: the server stays down once it exited. True when a restart was
+    /// asked for.
+    pub fn cancel_restart(&self) -> bool {
+        std::mem::take(&mut self.inner.borrow_mut().request_restart)
+    }
+
     /// Puts priority and affinity back when the server changed them (`EnsureProcessSettings`).
     pub fn ensure_process_settings(&self, priority: ProcessPriority, affinity: u64) -> bool {
         if self.is_disposed() || self.has_exited() {
