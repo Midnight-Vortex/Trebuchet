@@ -1,0 +1,413 @@
+//! One Steam operation at a time, its cancellation, and the progress shown in the GUI.
+//!
+//! Port of `TrebuchetLib/SteamStatus.cs`, `Steam.EnterStatus`/`CancelOperation`/`StatusChanged`,
+//! `DepotDownloader/Progress.cs` and `TrebuchetLib/Services/Progress.cs` (with `SetTemporaryProgress`/`RestoreProgress`).
+
+use crate::backend::{ProgressEvent, ProgressSink};
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+/// What Steam is busy with (`SteamStatus` of the C# version, same numbers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum SteamStatus {
+    /// Nothing runs; a new operation may start.
+    #[default]
+    StandBy = 0,
+    /// Declared like in the C# version, where no operation enters it either.
+    QueryingModDetails = 1,
+    UpdatingServers = 2,
+    UpdatingMods = 3,
+}
+
+/// A second operation while one runs (`OperationCanceledException("Operation is already on going")` in C#).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StatusError {
+    #[error("Operation is already on going")]
+    AlreadyOnGoing,
+    /// `StandBy` is no operation (`ArgumentException` in C#).
+    #[error("StandBy is not an operation")]
+    NotAnOperation,
+}
+
+#[derive(Debug, Default)]
+struct GateState {
+    status: SteamStatus,
+    cancel: Option<CancellationToken>,
+}
+
+/// Lets one Steam operation run at a time (`Steam.EnterStatus`, `Steam.CancelOperation`, `Steam.StatusChanged`).
+#[derive(Debug)]
+pub struct OperationGate {
+    state: Mutex<GateState>,
+    status_tx: watch::Sender<SteamStatus>,
+}
+
+impl Default for OperationGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OperationGate {
+    pub fn new() -> Self {
+        Self { state: Mutex::new(GateState::default()), status_tx: watch::channel(SteamStatus::StandBy).0 }
+    }
+
+    /// Current status (`Steam.Status`).
+    pub fn status(&self) -> SteamStatus {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).status
+    }
+
+    /// Status changes for the GUI (`Steam.StatusChanged`).
+    pub fn subscribe(&self) -> watch::Receiver<SteamStatus> {
+        self.status_tx.subscribe()
+    }
+
+    /// Starts an operation (`Steam.EnterStatus`). Fails while another one runs. The status goes back to
+    /// `StandBy` when the returned guard is dropped.
+    pub fn enter(&self, status: SteamStatus) -> Result<OperationGuard<'_>, StatusError> {
+        if status == SteamStatus::StandBy {
+            return Err(StatusError::NotAnOperation);
+        }
+        let token = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.status != SteamStatus::StandBy {
+                return Err(StatusError::AlreadyOnGoing);
+            }
+            let token = CancellationToken::new();
+            state.status = status;
+            state.cancel = Some(token.clone());
+            token
+        };
+        self.status_tx.send_replace(status);
+        Ok(OperationGuard { gate: self, token })
+    }
+
+    /// Cancels the running operation, if any (`Steam.CancelOperation`, the Cancel button of the Steam widget).
+    pub fn cancel_operation(&self) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.status == SteamStatus::StandBy {
+            return;
+        }
+        if let Some(token) = &state.cancel {
+            token.cancel();
+        }
+    }
+
+    fn leave(&self) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.status = SteamStatus::StandBy;
+            state.cancel = None;
+        }
+        self.status_tx.send_replace(SteamStatus::StandBy);
+    }
+}
+
+/// The running operation; dropping it ends the operation (the `DisposableAction` of `Steam.EnterStatus`).
+#[derive(Debug)]
+pub struct OperationGuard<'a> {
+    gate: &'a OperationGate,
+    token: CancellationToken,
+}
+
+impl OperationGuard<'_> {
+    /// Cancelled by [`OperationGate::cancel_operation`].
+    pub fn token(&self) -> &CancellationToken {
+        &self.token
+    }
+}
+
+impl Drop for OperationGuard<'_> {
+    fn drop(&mut self) {
+        self.gate.leave();
+    }
+}
+
+/// Download progress (`DepotDownloader.Progress`): bytes of one workshop item when `published_id` is set,
+/// otherwise of the whole download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct SteamProgress {
+    pub current: u64,
+    pub total: u64,
+    pub published_id: u64,
+}
+
+impl SteamProgress {
+    /// `Progress.Empty`.
+    pub const EMPTY: Self = Self { current: 0, total: 0, published_id: 0 };
+
+    /// `Progress.IsFile`: progress of one workshop item.
+    pub fn is_file(&self) -> bool {
+        self.published_id != 0
+    }
+
+    /// Done part between 0 and 1, `None` while the total is unknown.
+    pub fn fraction(&self) -> Option<f64> {
+        (self.total > 0).then(|| (self.current as f64 / self.total as f64).clamp(0.0, 1.0))
+    }
+}
+
+/// Receives [`SteamProgress`] reports.
+pub type SteamProgressSink = Arc<dyn Fn(SteamProgress) + Send + Sync>;
+
+#[derive(Default)]
+struct HubState {
+    main: Option<SteamProgressSink>,
+    temporary: Option<SteamProgressSink>,
+    last: SteamProgress,
+}
+
+/// Where download progress goes (`TrebuchetLib/Services/Progress.cs` and `Steam.SetTemporaryProgress`).
+///
+/// The GUI sets the main sink once (Steam widget, mod list rows); a dialog can take the progress for a while
+/// with [`ProgressHub::set_temporary`] (onboarding dialogs in the C# version).
+#[derive(Default)]
+pub struct ProgressHub {
+    state: Mutex<HubState>,
+}
+
+impl std::fmt::Debug for ProgressHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgressHub").field("last", &self.last()).finish_non_exhaustive()
+    }
+}
+
+impl ProgressHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The sink that gets the progress unless a temporary one is set.
+    pub fn set_sink(&self, sink: Option<SteamProgressSink>) {
+        self.lock().main = sink;
+    }
+
+    /// Sends the progress to `sink` until [`ProgressHub::restore`] or until the guard is dropped
+    /// (`Steam.SetTemporaryProgress`, `Operations.SetDownloaderProgress`).
+    pub fn set_temporary(&self, sink: SteamProgressSink) -> TemporaryProgress<'_> {
+        self.lock().temporary = Some(sink);
+        TemporaryProgress { hub: self }
+    }
+
+    /// Back to the main sink (`Steam.RestoreProgress`).
+    pub fn restore(&self) {
+        self.lock().temporary = None;
+    }
+
+    /// Reports one value. The sink is called outside the lock, so it may report again.
+    pub fn report(&self, progress: SteamProgress) {
+        let sink = {
+            let mut state = self.lock();
+            state.last = progress;
+            state.temporary.clone().or_else(|| state.main.clone())
+        };
+        if let Some(sink) = sink {
+            sink(progress);
+        }
+    }
+
+    /// The last reported value (`Progress.GetProgressAsync`).
+    pub fn last(&self) -> SteamProgress {
+        self.lock().last
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Restores the main progress sink when dropped.
+pub struct TemporaryProgress<'a> {
+    hub: &'a ProgressHub,
+}
+
+impl Drop for TemporaryProgress<'_> {
+    fn drop(&mut self) {
+        self.hub.restore();
+    }
+}
+
+/// Scale of [`ProgressEvent::Percent`] when it becomes a [`SteamProgress`] (current out of 10000).
+const PERCENT_SCALE: u64 = 10_000;
+
+fn percent_progress(pct: f32, published_id: u64) -> SteamProgress {
+    let current = ((pct.clamp(0.0, 100.0) as f64) * (PERCENT_SCALE as f64 / 100.0)).round() as u64;
+    SteamProgress { current, total: PERCENT_SCALE, published_id }
+}
+
+/// Turns the backend events of a server (app) download into global progress.
+pub fn app_progress_sink(hub: Arc<ProgressHub>) -> ProgressSink {
+    let total = Arc::new(Mutex::new(0u64));
+    Arc::new(move |event| {
+        let progress = match event {
+            ProgressEvent::Started { total_bytes, .. } => {
+                *total.lock().unwrap_or_else(PoisonError::into_inner) = total_bytes;
+                SteamProgress { current: 0, total: total_bytes, published_id: 0 }
+            }
+            ProgressEvent::Bytes { done, total } => SteamProgress { current: done, total, published_id: 0 },
+            ProgressEvent::Percent(pct) => percent_progress(pct, 0),
+            ProgressEvent::Finished { .. } => {
+                let total = *total.lock().unwrap_or_else(PoisonError::into_inner);
+                SteamProgress { current: total, total, published_id: 0 }
+            }
+            ProgressEvent::Message(_) => return,
+        };
+        hub.report(progress);
+    })
+}
+
+#[derive(Debug, Default)]
+struct ModTotals {
+    /// Bytes of the items that finished.
+    finished: u64,
+    /// Sum of the totals of every item that started so far.
+    known_total: u64,
+    current_total: u64,
+    current_done: u64,
+}
+
+/// Turns the backend events of a mod update into progress per mod (`published_id` set) and for the whole update
+/// (like `ContentDownloader` reports both), so mod list rows and the Steam widget can show them.
+#[derive(Clone)]
+pub struct ModProgress {
+    hub: Arc<ProgressHub>,
+    totals: Arc<Mutex<ModTotals>>,
+}
+
+impl ModProgress {
+    pub fn new(hub: Arc<ProgressHub>) -> Self {
+        hub.report(SteamProgress::EMPTY);
+        Self { hub, totals: Arc::default() }
+    }
+
+    /// Sink for the download of one item.
+    pub fn item_sink(&self, published_id: u64) -> ProgressSink {
+        let this = self.clone();
+        Arc::new(move |event| this.on_event(published_id, event))
+    }
+
+    fn on_event(&self, published_id: u64, event: ProgressEvent) {
+        let (item, global) = {
+            let mut t = self.totals.lock().unwrap_or_else(PoisonError::into_inner);
+            match event {
+                ProgressEvent::Started { total_bytes, .. } => {
+                    t.known_total += total_bytes;
+                    t.current_total = total_bytes;
+                    t.current_done = 0;
+                    (SteamProgress { current: 0, total: total_bytes, published_id }, None)
+                }
+                ProgressEvent::Bytes { done, total } => {
+                    if total != t.current_total {
+                        t.known_total = t.known_total - t.current_total + total;
+                        t.current_total = total;
+                    }
+                    t.current_done = done.min(total);
+                    let global = SteamProgress {
+                        current: t.finished + t.current_done,
+                        total: t.known_total,
+                        published_id: 0,
+                    };
+                    (SteamProgress { current: done, total, published_id }, Some(global))
+                }
+                ProgressEvent::Percent(pct) => (percent_progress(pct, published_id), None),
+                ProgressEvent::Finished { .. } => {
+                    t.finished += t.current_total;
+                    let item = SteamProgress { current: t.current_total, total: t.current_total, published_id };
+                    t.current_total = 0;
+                    t.current_done = 0;
+                    let global = SteamProgress { current: t.finished, total: t.known_total, published_id: 0 };
+                    (item, Some(global))
+                }
+                ProgressEvent::Message(_) => return,
+            }
+        };
+        self.hub.report(item);
+        if let Some(global) = global {
+            self.hub.report(global);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_operation_at_a_time() {
+        let gate = OperationGate::new();
+        let mut rx = gate.subscribe();
+        assert_eq!(gate.status(), SteamStatus::StandBy);
+        assert_eq!(gate.enter(SteamStatus::StandBy).unwrap_err(), StatusError::NotAnOperation);
+        {
+            let guard = gate.enter(SteamStatus::UpdatingMods).unwrap();
+            assert_eq!(gate.status(), SteamStatus::UpdatingMods);
+            assert!(rx.has_changed().unwrap());
+            assert_eq!(*rx.borrow_and_update(), SteamStatus::UpdatingMods);
+            let second = gate.enter(SteamStatus::UpdatingServers).unwrap_err();
+            assert_eq!(second.to_string(), "Operation is already on going");
+            assert!(!guard.token().is_cancelled());
+            gate.cancel_operation();
+            assert!(guard.token().is_cancelled());
+        }
+        assert_eq!(gate.status(), SteamStatus::StandBy);
+        assert_eq!(*rx.borrow_and_update(), SteamStatus::StandBy);
+        // Cancel while idle does nothing, and the next operation gets a fresh token.
+        gate.cancel_operation();
+        let guard = gate.enter(SteamStatus::UpdatingServers).unwrap();
+        assert!(!guard.token().is_cancelled());
+    }
+
+    #[test]
+    fn temporary_progress_is_restored() {
+        let hub = ProgressHub::new();
+        let main = Arc::new(Mutex::new(Vec::new()));
+        let temp = Arc::new(Mutex::new(Vec::new()));
+        let (m, t) = (main.clone(), temp.clone());
+        hub.set_sink(Some(Arc::new(move |p| m.lock().unwrap().push(p))));
+        hub.report(SteamProgress { current: 1, total: 2, published_id: 0 });
+        {
+            let _guard = hub.set_temporary(Arc::new(move |p| t.lock().unwrap().push(p)));
+            hub.report(SteamProgress { current: 2, total: 2, published_id: 0 });
+        }
+        hub.report(SteamProgress::EMPTY);
+        assert_eq!(main.lock().unwrap().len(), 2);
+        assert_eq!(temp.lock().unwrap().len(), 1);
+        assert_eq!(hub.last(), SteamProgress::EMPTY);
+        assert!(!hub.last().is_file());
+        assert_eq!(SteamProgress { current: 1, total: 4, published_id: 9 }.fraction(), Some(0.25));
+    }
+
+    #[test]
+    fn mod_progress_per_item_and_global() {
+        let hub = Arc::new(ProgressHub::new());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        hub.set_sink(Some(Arc::new(move |p| s.lock().unwrap().push(p))));
+        let progress = ModProgress::new(hub.clone());
+        let a = progress.item_sink(11);
+        a(ProgressEvent::Started { label: "A".into(), total_bytes: 100 });
+        a(ProgressEvent::Bytes { done: 50, total: 100 });
+        a(ProgressEvent::Finished { label: "A".into() });
+        let b = progress.item_sink(22);
+        b(ProgressEvent::Started { label: "B".into(), total_bytes: 300 });
+        b(ProgressEvent::Bytes { done: 30, total: 300 });
+        b(ProgressEvent::Message("ignored".into()));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0], SteamProgress::EMPTY);
+        assert!(seen.contains(&SteamProgress { current: 50, total: 100, published_id: 11 }));
+        assert!(seen.contains(&SteamProgress { current: 50, total: 100, published_id: 0 }));
+        assert!(seen.contains(&SteamProgress { current: 100, total: 100, published_id: 0 }));
+        assert_eq!(*seen.last().unwrap(), SteamProgress { current: 130, total: 400, published_id: 0 });
+        drop(seen);
+
+        let app = app_progress_sink(hub.clone());
+        app(ProgressEvent::Started { label: "app".into(), total_bytes: 10 });
+        app(ProgressEvent::Percent(50.0));
+        assert_eq!(hub.last(), SteamProgress { current: 5000, total: 10_000, published_id: 0 });
+        app(ProgressEvent::Finished { label: "app".into() });
+        assert_eq!(hub.last(), SteamProgress { current: 10, total: 10, published_id: 0 });
+    }
+}

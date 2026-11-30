@@ -1,0 +1,127 @@
+"appinfo"
+{
+	"appid"		"443030"
+	"common"
+	{
+		"name"		"Conan Exiles Dedicated Server"
+		"type"		"Tool"
+		"oslist"		"windows"
+		"gameid"		"443030"
+	}
+	"config"
+	{
+		"installdir"		"Conan Exiles Dedicated Server"
+	}
+	"depots"
+	{
+		"228989"
+		{
+			"config"
+			{
+				"oslist"		"windows"
+			}
+			"depotfromapp"		"228980"
+			"sharedinstall"		"1"
+		}
+		"443031"
+		{
+			"config"
+			{
+				"oslist"		"windows"
+			}
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"4096371402424113497"
+					"size"		"12884901888"
+					"download"		"5368709120"
+				}
+			}
+		}
+		"443032"
+		{
+			"config"
+			{
+				"oslist"		"linux"
+			}
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"2"
+				}
+			}
+		}
+		"443033"
+		{
+			"config"
+			{
+				"lowviolence"		"1"
+			}
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"3"
+				}
+			}
+		}
+		"443034"
+		{
+			"config"
+			{
+				"language"		"german"
+			}
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"4"
+				}
+			}
+		}
+		"443035"
+		{
+			"config"
+			{
+				"oslist"		"windows"
+				"osarch"		"32"
+			}
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"5"
+				}
+			}
+		}
+		"443036"		""
+		"443037"
+		{
+			"manifests"
+			{
+				"public"		"1111"
+			}
+		}
+		"branches"
+		{
+			"public"
+			{
+				"buildid"		"20512345"
+				"timeupdated"		"1764000000"
+			}
+			"testlive"
+			{
+				"buildid"		"20600000"
+				"description"		"Test branch"
+				"pwdrequired"		"1"
+				"timeupdated"		"1764100000"
+			}
+			"broken"
+			{
+				"buildid"		"n/a"
+			}
+		}
+	}
+}

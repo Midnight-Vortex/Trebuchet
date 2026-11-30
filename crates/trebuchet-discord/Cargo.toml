@@ -7,7 +7,44 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# The real Discord transport (twilight gateway and HTTP). Everything else is tested against fakes.
+default = ["twilight"]
+twilight = [
+    "dep:twilight-gateway",
+    "dep:twilight-http",
+    "dep:twilight-model",
+    "dep:twilight-cache-inmemory",
+]
+
 [dependencies]
+trebuchet-core.workspace = true
+async-trait.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+getrandom = "0.3"
+html-escape = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
+sha2 = "0.10"
+unicode-general-category = "1.1"
+unicode-segmentation = "1.13"
+url = "2.5"
+
+twilight-gateway = { version = "0.18", optional = true, default-features = false, features = ["rustls-platform-verifier", "twilight-http", "zlib"] }
+twilight-http = { version = "0.18", optional = true, default-features = false, features = ["rustls-platform-verifier"] }
+twilight-model = { version = "0.18", optional = true }
+twilight-cache-inmemory = { version = "0.18", optional = true, features = ["permission-calculator"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

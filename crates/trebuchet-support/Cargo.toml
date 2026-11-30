@@ -8,6 +8,25 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+trebuchet-core.workspace = true
+# Local time with its offset (the `zzz` of the log lines) and the dates of the JSON files.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+regex.workspace = true
+# GitHub releases API and installer download: the same reqwest (rustls) as steamroom.
+reqwest = { version = "0.13.5" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Turns on the ANSI colours of the Boulder console on Windows 10+ (safe wrapper around SetConsoleMode).
+nu-ansi-term = "0.50.3"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

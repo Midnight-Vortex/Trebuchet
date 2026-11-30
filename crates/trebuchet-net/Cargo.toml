@@ -8,6 +8,20 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Local network adapters (name, IPv4, MAC) for the network settings block; no default features (no gateway/Apple extras).
+netdev = { version = "0.48", default-features = false }
+regex.workspace = true
+# Same major version and TLS stack (rustls, default features) as steamroom: one HTTP stack in the workspace.
+reqwest = "0.13"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,51 @@
+{
+  "response": {
+    "result": 1,
+    "resultcount": 3,
+    "publishedfiledetails": [
+      {
+        "publishedfileid": "880454836",
+        "result": 1,
+        "creator": "76561197960287930",
+        "creator_app_id": 440900,
+        "consumer_app_id": 440900,
+        "filename": "",
+        "file_size": "12345678",
+        "file_url": "",
+        "hcontent_file": "4428164934190553021",
+        "preview_url": "https://images.steamusercontent.com/ugc/pippi.png",
+        "hcontent_preview": "1234567890123456789",
+        "title": "Pippi - User & Server Management",
+        "description": "[b]Pippi[/b] adds admin tools.",
+        "time_created": 1490000000,
+        "time_updated": 1763000000,
+        "visibility": 0,
+        "banned": 0,
+        "ban_reason": "",
+        "subscriptions": 123456,
+        "favorited": 7890,
+        "lifetime_subscriptions": 401234,
+        "lifetime_favorited": 9876,
+        "views": 555555,
+        "tags": [ { "tag": "legacy" } ]
+      },
+      {
+        "publishedfileid": "2886779102",
+        "result": 1,
+        "creator": "76561197960287931",
+        "creator_app_id": "440900",
+        "consumer_app_id": "440900",
+        "file_size": 2048,
+        "hcontent_file": "7019387367226640880",
+        "preview_url": "",
+        "title": "Better Thralls (Enhanced)",
+        "time_updated": "1764000000",
+        "tags": [ { "tag": "Enhanced" }, { "tag": " " } ]
+      },
+      {
+        "publishedfileid": "1",
+        "result": 9
+      }
+    ]
+  }
+}

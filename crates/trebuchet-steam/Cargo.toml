@@ -14,7 +14,10 @@ steamroom-client.workspace = true
 async-trait.workspace = true
 flate2.workspace = true
 prost.workspace = true
+# Steam Web API (api.steampowered.com): the same reqwest (rustls) as steamroom.
+reqwest = { version = "0.13.5", features = ["form", "query"] }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -23,7 +26,6 @@ zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

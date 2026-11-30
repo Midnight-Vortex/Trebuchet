@@ -1,0 +1,16 @@
+{
+  "response": {
+    "result": 1,
+    "resultcount": 1,
+    "collectiondetails": [
+      {
+        "publishedfileid": "3000000001",
+        "result": 1,
+        "children": [
+          { "publishedfileid": "880454836", "sortorder": 1, "filetype": 0 },
+          { "publishedfileid": "2886779102", "sortorder": 2, "filetype": 0 }
+        ]
+      }
+    ]
+  }
+}

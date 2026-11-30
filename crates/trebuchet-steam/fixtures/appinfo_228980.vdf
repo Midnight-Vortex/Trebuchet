@@ -1,0 +1,36 @@
+"appinfo"
+{
+	"appid"		"228980"
+	"common"
+	{
+		"name"		"Steamworks Common Redistributables"
+		"type"		"Config"
+		"freetodownload"		"1"
+	}
+	"depots"
+	{
+		"228989"
+		{
+			"name"		"VC 2022 Redist"
+			"config"
+			{
+				"oslist"		"windows"
+			}
+			"manifests"
+			{
+				"public"
+				{
+					"gid"		"3514306556860204959"
+					"size"		"39542183"
+				}
+			}
+		}
+		"branches"
+		{
+			"public"
+			{
+				"buildid"		"18000000"
+			}
+		}
+	}
+}
