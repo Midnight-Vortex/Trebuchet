@@ -196,7 +196,7 @@ pub fn log_starting() {
     tracing::info!(target: APP_LOG_TARGET, "Starting Trebuchet");
 }
 
-/// "Selecting <edition>" and, when elevated, "Process is elevated" (after "Starting Trebuchet").
+/// "Selecting `<edition>`" and, when elevated, "Process is elevated" (after "Starting Trebuchet").
 pub fn log_selected_edition(edition: GameEdition, elevated: bool) {
     tracing::info!(target: APP_LOG_TARGET, "Selecting {edition:?}");
     if elevated {
@@ -333,7 +333,9 @@ mod tests {
         assert!(app.contains("[INF] App            : Debug mode ON — debug log: "), "{app}");
         assert!(app.contains("[INF] App            : Edition: EnhancedPtc \n"));
         assert!(app.contains("[INF] App            : ManageClient: True \n"));
-        assert!(app.contains("Starting Trebuchet") && app.contains("Trebuchet off") && app.contains("Trebuchet closes"));
+        assert!(
+            app.contains("Starting Trebuchet") && app.contains("Trebuchet off") && app.contains("Trebuchet closes")
+        );
         assert!(app.contains("[DBG] Launcher       : tick \n"));
         assert!(!app.contains("noise"), "dependencies log from Information on");
         assert!(!app.contains("LogServer"), "server lines stay out of the file");
@@ -358,7 +360,9 @@ mod tests {
         let app = read_logs(dir.path(), "app");
         assert!(!app.contains("hidden"));
         assert!(app.contains("[WRN] App            : The last Trebuchet session ended without a clean exit"));
-        assert!(fs::read_dir(dir.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("debug")));
+        assert!(
+            fs::read_dir(dir.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("debug"))
+        );
     }
 
     #[test]

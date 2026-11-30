@@ -41,4 +41,6 @@ mod unix;
 mod win;
 
 pub use error::os_error_code;
-pub(crate) use error::{context, unsupported};
+#[cfg(windows)]
+pub(crate) use error::context;
+pub(crate) use error::unsupported;

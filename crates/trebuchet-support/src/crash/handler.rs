@@ -63,14 +63,18 @@ pub struct CrashHandlerConfig {
 impl CrashHandlerConfig {
     /// A config for the running process: executable and arguments from `std::env`, the OS from
     /// [`crate::logging::os_description`], not elevated (set [`CrashHandlerConfig::run_as`] from the OS crate).
-    pub fn for_current_process(log_dir: impl Into<PathBuf>, history_path: impl Into<PathBuf>, version: AppVersion) -> Self {
+    pub fn for_current_process(
+        log_dir: impl Into<PathBuf>,
+        history_path: impl Into<PathBuf>,
+        version: AppVersion,
+    ) -> Self {
         Self {
             log_dir: log_dir.into(),
             history_path: history_path.into(),
             version_header: version.to_header(),
             trebuchet_version: version.to_string(),
             process_path: std::env::current_exe().ok(),
-            arguments: std::env::args().skip(1).collect(),
+            arguments: crate::restart::current_arguments(),
             operating_system: crate::logging::os_description(),
             run_as: false,
         }
@@ -146,7 +150,10 @@ impl CrashHandler {
     }
 
     /// Another way to start the new Trebuchet (tests, or the OS crate).
-    pub fn with_spawner(mut self, spawner: impl Fn(&Path, &[String]) -> io::Result<()> + Send + Sync + 'static) -> Self {
+    pub fn with_spawner(
+        mut self,
+        spawner: impl Fn(&Path, &[String]) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
         self.spawner = Box::new(spawner);
         self
     }
@@ -278,7 +285,8 @@ impl CrashHandler {
 
         let report_path = self.config.log_dir.join(format!("crash-{}.json", file_stamp(&local_now)));
         let report = CrashReport::new(crash, &self.config.version_header, logs.to_vec());
-        let written = std::fs::create_dir_all(&self.config.log_dir).and_then(|()| std::fs::write(&report_path, report.to_json()));
+        let written =
+            std::fs::create_dir_all(&self.config.log_dir).and_then(|()| std::fs::write(&report_path, report.to_json()));
         if let Err(error) = written {
             // The report is a convenience (the error is in the log): it must not prevent the restart.
             tracing::error!(exception = error.to_string(), "Could not write the crash report");
@@ -373,10 +381,13 @@ mod tests {
     use chrono::TimeZone;
     use serde_json::Value;
 
+    /// Program and arguments of every start.
+    type Starts = Arc<Mutex<Vec<(PathBuf, Vec<String>)>>>;
+
     struct Rig {
         _dir: tempfile::TempDir,
         handler: CrashHandler,
-        spawned: Arc<Mutex<Vec<(PathBuf, Vec<String>)>>>,
+        spawned: Starts,
         history: PathBuf,
         logs: PathBuf,
     }
@@ -479,8 +490,8 @@ mod tests {
     #[test]
     fn a_failing_start_falls_back_to_the_window() {
         let rig = rig(&[]);
-        let handler = CrashHandler::new(rig.handler.config().clone())
-            .with_spawner(|_, _| Err(io::Error::other("cannot start")));
+        let handler =
+            CrashHandler::new(rig.handler.config().clone()).with_spawner(|_, _| Err(io::Error::other("cannot start")));
         handler.set_edition(GameEdition::Enhanced);
         let shown = Arc::new(Mutex::new(None));
         let seen = shown.clone();

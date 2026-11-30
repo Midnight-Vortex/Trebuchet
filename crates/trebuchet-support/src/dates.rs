@@ -241,7 +241,10 @@ mod tests {
         let utc = JsonDateTime::parse("2026-10-23T18:00:00.5Z").unwrap();
         assert_eq!(utc.kind, JsonDateKind::Utc);
         assert_eq!(utc.to_json_string(), "2026-10-23T18:00:00.5Z");
-        assert_eq!(utc.to_utc(), Utc.with_ymd_and_hms(2026, 10, 23, 18, 0, 0).unwrap() + chrono::Duration::milliseconds(500));
+        assert_eq!(
+            utc.to_utc(),
+            Utc.with_ymd_and_hms(2026, 10, 23, 18, 0, 0).unwrap() + chrono::Duration::milliseconds(500)
+        );
 
         let unspecified = JsonDateTime::parse("2026-10-23T18:00:00").unwrap();
         assert_eq!(unspecified.kind, JsonDateKind::Unspecified);
@@ -258,7 +261,9 @@ mod tests {
         let long = JsonDateTime::parse("2026-10-23T18:00:00.123456789Z").unwrap();
         assert_eq!(long.to_json_string(), "2026-10-23T18:00:00.1234567Z");
 
-        for bad in ["", "x", "2026-13-01T00:00:00Z", "2026-02-30", "2026-10-23 18:00:00", "18:00", "2026-10-23T25:00:00"] {
+        for bad in
+            ["", "x", "2026-13-01T00:00:00Z", "2026-02-30", "2026-10-23 18:00:00", "18:00", "2026-10-23T25:00:00"]
+        {
             assert!(JsonDateTime::parse(bad).is_none(), "{bad} is no date");
         }
         assert_eq!(JsonDateTime::min_value().to_json_string(), "0001-01-01T00:00:00");
@@ -283,7 +288,9 @@ mod tests {
         assert_eq!(parse_timespan("1:2"), Some(3600 * TICKS_PER_SECOND + 2 * minute));
         assert_eq!(parse_timespan("-00:00:01"), Some(-TICKS_PER_SECOND));
         assert_eq!(format_timespan(-TICKS_PER_SECOND), "-00:00:01");
-        for bad in ["", "x", "24:00:00", "00:60:00", "00:00:60", "00:00:00.12345678", "00:05:00 ", " 00:05:00", "1:2:3:4"] {
+        for bad in
+            ["", "x", "24:00:00", "00:60:00", "00:00:60", "00:00:00.12345678", "00:05:00 ", " 00:05:00", "1:2:3:4"]
+        {
             assert_eq!(parse_timespan(bad), None, "{bad:?} is no time span");
         }
     }

@@ -441,10 +441,11 @@ mod tests {
             ..RollingFileSpec::app_log("/unused")
         };
         let matcher = spec.matcher();
-        let names: Vec<String> = ["app20261130.log", "app20261130_001.log", "app20261129.log", "app20261128.log", "x.log"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let names: Vec<String> =
+            ["app20261130.log", "app20261130_001.log", "app20261129.log", "app20261128.log", "x.log"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
         // Newest first: _001 (current), app20261130, 29th, 28th. Two beside the current one stay.
         let obsolete = obsolete_files(&spec, &matcher, &names, "app20261130_001.log", at(30, 12));
         assert_eq!(obsolete, ["app20261128.log"]);

@@ -62,7 +62,12 @@ impl Default for AppVersion {
 impl Ord for AppVersion {
     /// `CompareTo`: part by part, `-1` (missing) before 0.
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.major, self.minor, self.build, self.revision).cmp(&(other.major, other.minor, other.build, other.revision))
+        (self.major, self.minor, self.build, self.revision).cmp(&(
+            other.major,
+            other.minor,
+            other.build,
+            other.revision,
+        ))
     }
 }
 

@@ -13,8 +13,8 @@ pub mod version;
 
 pub use github::{
     CHECK_TIMEOUT, DEFAULT_UPDATE_OWNER, DEFAULT_UPDATE_REPO, DOWNLOAD_TIMEOUT, GithubAsset, GithubRelease,
-    GithubUpdater, UPSTREAM_UPDATE_OWNER, UpdateInfo, WINDOWS_MIME_TYPE, aggregate_release_notes,
-    default_content_type, find_update, installer_file_name, parse_releases, releases_url, user_agent,
+    GithubUpdater, UPSTREAM_UPDATE_OWNER, UpdateInfo, WINDOWS_MIME_TYPE, aggregate_release_notes, default_content_type,
+    find_update, installer_file_name, parse_releases, releases_url, user_agent,
 };
 pub use transport::{ReqwestTransport, UpdateError, UpdateTransport};
 pub use version::AppVersion;
@@ -205,7 +205,10 @@ mod tests {
         );
         assert!(installer_file_name("https://github.com/").is_err());
         assert!(installer_file_name("not a url").is_err());
-        assert_eq!(releases_url("Midnight-Vortex", "Trebuchet"), "https://api.github.com/repos/Midnight-Vortex/Trebuchet/releases");
+        assert_eq!(
+            releases_url("Midnight-Vortex", "Trebuchet"),
+            "https://api.github.com/repos/Midnight-Vortex/Trebuchet/releases"
+        );
         assert_eq!(user_agent(AppVersion::new(0, 9, 39, 0)), "TotTrebuchet/0.9.39.0");
     }
 

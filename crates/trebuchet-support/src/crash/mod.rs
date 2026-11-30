@@ -157,9 +157,25 @@ fn deserialize_date<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
     JsonDateTime::parse(&text).map(|date| date.to_utc()).ok_or_else(|| serde::de::Error::custom("invalid date"))
 }
 
-fn deserialize_properties<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<(String, String)>, D::Error> {
-    let map = serde_json::Map::deserialize(deserializer)?;
-    Ok(map.into_iter().map(|(key, value)| (key, value.as_str().map(str::to_owned).unwrap_or_default())).collect())
+/// Reads the `Properties` object keeping the order of the file.
+fn deserialize_properties<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(String, String)>, D::Error> {
+    struct Ordered;
+    impl<'de> serde::de::Visitor<'de> for Ordered {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object of strings")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut properties = Vec::new();
+            while let Some((key, value)) = map.next_entry::<String, Option<String>>()? {
+                properties.push((key, value.unwrap_or_default()));
+            }
+            Ok(properties)
+        }
+    }
+    deserializer.deserialize_map(Ordered)
 }
 
 impl Serialize for CrashLogEntry {
@@ -286,7 +302,10 @@ mod tests {
             backtrace: Some("   0: main\n   1: start\n".into()),
             causes: vec!["inner".into()],
         };
-        assert_eq!(crash.exception_text(), "Panic: index out of bounds\n ---> inner\n   at src/main.rs:3:5\n   0: main\n   1: start");
+        assert_eq!(
+            crash.exception_text(),
+            "Panic: index out of bounds\n ---> inner\n   at src/main.rs:3:5\n   0: main\n   1: start"
+        );
         assert_eq!(
             crash.call_stack(),
             [

@@ -126,7 +126,10 @@ mod tests {
     #[test]
     fn file_lines_follow_the_serilog_template() {
         let event = event_at(LogLevel::Information, Some("Trebuchet.App"), "Starting Trebuchet");
-        assert_eq!(format_file_line(&event), format!("{} [INF] App            : Starting Trebuchet \n", local_prefix(&event)));
+        assert_eq!(
+            format_file_line(&event),
+            format!("{} [INF] App            : Starting Trebuchet \n", local_prefix(&event))
+        );
 
         let with_props = event_at(LogLevel::Warning, Some("JsonFile"), "Damaged")
             .with_property("Path", FieldValue::Str("C:\\x.json".into()))

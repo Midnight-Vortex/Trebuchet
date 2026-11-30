@@ -186,8 +186,11 @@ pub fn is_reparse_point(path: &Path) -> bool {
 /// `Tools.ResolveReparsePointChain`: follows junctions at `path` itself (not inside it) to the final physical folder,
 /// at most `max_hops` times. Errors end the chain. Outside Windows the full path is returned unchanged.
 pub fn resolve_reparse_point_chain(path: &Path, max_hops: usize) -> io::Result<PathBuf> {
-    let mut current = full_path(path)?;
-    #[cfg(windows)]
+    Ok(follow_junctions(full_path(path)?, max_hops))
+}
+
+#[cfg(windows)]
+fn follow_junctions(mut current: PathBuf, max_hops: usize) -> PathBuf {
     for _ in 0..max_hops {
         match junction::exists(&current) {
             Ok(true) => {}
@@ -198,9 +201,12 @@ pub fn resolve_reparse_point_chain(path: &Path, max_hops: usize) -> io::Result<P
             Err(_) => break,
         }
     }
-    #[cfg(not(windows))]
-    let _ = max_hops;
-    Ok(current)
+    current
+}
+
+#[cfg(not(windows))]
+fn follow_junctions(current: PathBuf, _max_hops: usize) -> PathBuf {
+    current
 }
 
 /// `Tools.ResolveReparsePointsInPath`: resolves every junction along `path` (e.g. `Saved` → profile and then a nested

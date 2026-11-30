@@ -181,6 +181,7 @@ pub fn send_ctrl_c_with(program: &Path, pid: u32, timeout: Duration) -> CtrlCOut
 /// The decision of `IsOnlyServerOfConsole` without the system calls: none of the console processes `ids` other than
 /// the server `pid` and the helper `own` is a dedicated server (`ConanSandboxServer-Win64-Shipping`, compared without
 /// extension and case). Processes whose name is unknown (gone meanwhile) do not count.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn is_only_server(ids: &[u32], pid: u32, own: u32, name_of: impl Fn(u32) -> Option<String>) -> bool {
     let server = Path::new(trebuchet_core::constants::FILE_SERVER_BIN).file_stem().unwrap_or_default();
     !ids.iter().filter(|&&id| id != pid && id != own).any(|&id| {

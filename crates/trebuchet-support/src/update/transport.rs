@@ -98,9 +98,8 @@ impl UpdateTransport for ReqwestTransport {
     ) -> Result<(), UpdateError> {
         // HttpClient.Timeout (15 s) covered the request until the answer; each part of the data has the same time
         // here, so a download that stalls ends instead of waiting for ever.
-        let response = tokio::time::timeout(timeout, self.client.get(url).send())
-            .await
-            .map_err(|_| UpdateError::Timeout)??;
+        let response =
+            tokio::time::timeout(timeout, self.client.get(url).send()).await.map_err(|_| UpdateError::Timeout)??;
         let mut response = response.error_for_status()?;
         while let Some(chunk) =
             tokio::time::timeout(timeout, response.chunk()).await.map_err(|_| UpdateError::Timeout)??

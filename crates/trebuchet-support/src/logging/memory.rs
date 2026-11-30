@@ -274,7 +274,8 @@ mod tests {
 
     #[test]
     fn a_batch_goes_out_after_the_time_limit() {
-        let log = InMemoryLog::with_options(BatchOptions { time_limit: Duration::from_millis(50), ..Default::default() });
+        let log =
+            InMemoryLog::with_options(BatchOptions { time_limit: Duration::from_millis(50), ..Default::default() });
         let (sender, receiver) = mpsc::channel();
         let _subscription = log.subscribe(move |batch| {
             let _ = sender.send(batch.len());

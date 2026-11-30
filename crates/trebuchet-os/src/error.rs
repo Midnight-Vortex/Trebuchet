@@ -24,6 +24,7 @@ impl std::error::Error for Context {
 }
 
 /// Puts `message` in front of `source` and keeps its kind (`new IOException(message, inner)`).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn context(message: impl Into<String>, source: io::Error) -> io::Error {
     io::Error::new(source.kind(), Context { message: message.into(), source })
 }

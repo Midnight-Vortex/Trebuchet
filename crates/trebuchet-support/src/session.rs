@@ -369,8 +369,8 @@ mod tests {
 
     #[test]
     fn markers_are_read_like_system_text_json() {
-        let parsed = MarkerContent::parse(r#"{"Pid":12,"StartedUtc":"2026-10-23T18:00:00.5Z","Version":"0.9.21"}"#)
-            .unwrap();
+        let parsed =
+            MarkerContent::parse(r#"{"Pid":12,"StartedUtc":"2026-10-23T18:00:00.5Z","Version":"0.9.21"}"#).unwrap();
         assert_eq!(parsed.pid, 12);
         assert_eq!(parsed.started_utc.to_json_string(), "2026-10-23T18:00:00.5Z");
         // Missing properties take the defaults; pid 0 never runs, so such a marker is reported.
@@ -379,7 +379,9 @@ mod tests {
         assert_eq!(empty.started_utc.to_json_string(), "0001-01-01T00:00:00");
         // Names are case sensitive: `pid` is unknown and ignored.
         assert_eq!(MarkerContent::parse(r#"{"pid":12}"#).unwrap().pid, 0);
-        for bad in [r#"{"Pid":1.5}"#, r#"{"Pid":3000000000}"#, r#"{"StartedUtc":"yesterday"}"#, r#"{"Version":1}"#, "[]"] {
+        for bad in
+            [r#"{"Pid":1.5}"#, r#"{"Pid":3000000000}"#, r#"{"StartedUtc":"yesterday"}"#, r#"{"Version":1}"#, "[]"]
+        {
             assert!(MarkerContent::parse(bad).is_none(), "{bad}");
         }
         let written = MarkerContent::now(7, "0.9.39.0").to_json();

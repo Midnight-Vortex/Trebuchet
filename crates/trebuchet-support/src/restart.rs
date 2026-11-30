@@ -41,6 +41,12 @@ where
     arguments
 }
 
+/// The arguments of the running process without the program (`Environment.GetCommandLineArgs().Skip(1)`); an
+/// argument that is no valid Unicode is converted lossily instead of failing.
+pub fn current_arguments() -> Vec<String> {
+    std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect()
+}
+
 /// What to start for a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestartCommand {
@@ -62,9 +68,9 @@ impl RestartCommand {
         Self { program: program.into(), arguments: restart_arguments(current_args, edition), run_as_admin }
     }
 
-    /// The restart of the running process: [`std::env::current_exe`] and [`std::env::args`] without the program.
+    /// The restart of the running process: [`std::env::current_exe`] and [`current_arguments`].
     pub fn for_current_process(edition: GameEdition, run_as_admin: bool) -> std::io::Result<Self> {
-        Ok(Self::new(std::env::current_exe()?, std::env::args().skip(1), edition, run_as_admin))
+        Ok(Self::new(std::env::current_exe()?, current_arguments(), edition, run_as_admin))
     }
 
     /// The arguments as one Windows command line (for `ShellExecute` with `runas`), quoted where needed.
@@ -135,7 +141,8 @@ mod tests {
 
     #[test]
     fn restart_commands_keep_the_program_and_quote_for_windows() {
-        let command = RestartCommand::new(r"C:\Program Files\Trebuchet\Trebuchet.exe", ["--live"], GameEdition::Legacy, true);
+        let command =
+            RestartCommand::new(r"C:\Program Files\Trebuchet\Trebuchet.exe", ["--live"], GameEdition::Legacy, true);
         assert_eq!(command.arguments, ["--live", "--restart"]);
         assert!(command.run_as_admin);
         assert_eq!(command.command_line(), "--live --restart");

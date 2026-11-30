@@ -76,7 +76,8 @@ pub enum RestartDecision {
 
 /// Keeps the restarts less than 30 minutes before `now` and allows one more while there are fewer than 3.
 pub fn decide_restart(history: Vec<DateTime<Utc>>, now: DateTime<Utc>) -> RestartDecision {
-    let mut recent: Vec<DateTime<Utc>> = history.into_iter().filter(|time| now - *time < CRASH_RESTART_WINDOW).collect();
+    let mut recent: Vec<DateTime<Utc>> =
+        history.into_iter().filter(|time| now - *time < CRASH_RESTART_WINDOW).collect();
     if recent.len() >= MAX_CRASH_RESTARTS {
         return RestartDecision::TooMany(recent.len());
     }
