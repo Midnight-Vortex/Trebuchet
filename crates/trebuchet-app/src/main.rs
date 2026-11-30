@@ -10,6 +10,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod crash_window;
 mod demo;
 mod dialogs;
 mod fields;
@@ -29,6 +30,12 @@ use trebuchet_core::GameEdition;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The crash window of a Trebuchet that crashed (started by its crash handler).
+    if let Some(i) = args.iter().position(|a| a == "--crash-window")
+        && let Some(file) = args.get(i + 1)
+    {
+        return crash_window::run(std::path::Path::new(file));
+    }
     let mut options = Options {
         edition: GameEdition::parse_args(&args).unwrap_or(GameEdition::Enhanced),
         scale: 1.0,
@@ -136,6 +143,7 @@ fn start_session(edition: trebuchet_core::GameEdition) -> Option<Session> {
     handler.set_auto_restart(ui.auto_restart_after_crash);
     handler.set_edition(edition);
     handler.set_session_marker(marker.clone());
+    crash_window::register(&handler, log_dir.clone());
     crash::handler::install_panic_hook(std::sync::Arc::new(handler));
 
     logging::log_starting();

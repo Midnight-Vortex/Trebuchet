@@ -24,6 +24,7 @@ egui.workspace = true
 egui-phosphor.workspace = true
 image.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
