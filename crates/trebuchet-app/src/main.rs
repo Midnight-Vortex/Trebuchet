@@ -4,7 +4,8 @@
 //! trebuchet [--live | --enhanced [--ptc]] [--theme schatten|licht|system] [--lang de|en] [--panel <name>] [--folded]
 //!           [--native-frame]   (title bar of the system instead of the own one)
 //!           [--demo]           (sample data; nothing of this PC is read or written)
-//! trebuchet --screenshot <file.png> [--size 1440x900] [--scale 2]   (renders a few frames, saves, exits)
+//! trebuchet --screenshot <file.png> [--size 1440x900] [--scale 2] [--real]   (renders a few frames, saves, exits;
+//!           sample data unless --real)
 //! ```
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -17,6 +18,7 @@ mod i18n;
 mod logo;
 mod operations;
 mod panels;
+mod profile_menu;
 mod store;
 mod theme;
 mod widgets;
@@ -39,6 +41,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let mut size = [1440.0f32, 900.0];
+    let mut real = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| anyhow!("{name} needs a value"));
@@ -54,10 +57,8 @@ fn main() -> Result<()> {
             "--demo-client-running" => options.demo_client_running = true,
             "--native-frame" => options.native_frame = true,
             "--demo-dialog" => options.demo_dialog = Some(value("--demo-dialog")?),
-            "--screenshot" => {
-                options.screenshot = Some(value("--screenshot")?.into());
-                options.demo = true;
-            }
+            "--screenshot" => options.screenshot = Some(value("--screenshot")?.into()),
+            "--real" => real = true,
             "--scale" => options.scale = value("--scale")?.parse().context("--scale: a number")?,
             "--size" => {
                 let v = value("--size")?;
@@ -68,6 +69,10 @@ fn main() -> Result<()> {
         }
     }
 
+    // Screenshots show sample data, unless `--real` asks for the data of this PC.
+    if options.screenshot.is_some() && !real {
+        options.demo = true;
+    }
     let title = format!("Tot!Trebuchet — {}", options.edition.display_name());
     let scale = options.scale.max(0.5);
     let mut viewport = egui::ViewportBuilder::default()

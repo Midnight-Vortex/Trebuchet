@@ -39,7 +39,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |---|---|---|---|
 | Modlisten-Profil (`Modlists/<name>.json`, `trebuchet://mods/…`) | 🟡 | `trebuchet-data` (`ModListProfile`, `files`) | Modell, Verweise, Laden/Speichern wie im Original; Tests. Fehlt: GUI |
 | Sync-Profil (Steam-Sammlung, JSON-URL, Grenzen, Löschen, Fallback-Auswahl) | 🟡 | `trebuchet-data` (`sync`, `files`) | Modell, URL-Art, 10-MB- und Typ-Prüfung, Import, Fallback-Auswahl. Fehlt: Download (net/steam), GUI |
-| Import/Export (JSON, Text, Auto-Erkennung, „als Text bearbeiten“, Datei-Menü aller Profile) | 🟡 | `trebuchet-data` (`import`, `ProfileStore`) | Importer, Auto-Erkennung, Export, Text-Bearbeitung, Datei-Menü-Logik (Namen, Umbenennen mit Verweisen, Löschen); Tests. Fehlt: GUI |
+| Import/Export (JSON, Text, Auto-Erkennung, „als Text bearbeiten“, Datei-Menü aller Profile) | 🟡 | `trebuchet-data` (`import`, `ProfileStore`) | Importer, Auto-Erkennung, Export, Text-Bearbeitung, Datei-Menü-Logik (Namen, Umbenennen mit Verweisen, Löschen); Tests. Datei-Menü in der GUI (`profile_menu.rs`: Neu, Import, Export bei Listen, Duplizieren, Umbenennen mit Verweisen in den Einstellungen, Löschen mit Sperre für benutzte Profile, Ordner). Fehlt: Text-Import/„als Text bearbeiten“ in der GUI |
 | Modlisten-Editor (Zeilentypen, Aktionen, Drag & Drop, Sortierung/Suche nur Anzeige, Regex-Zeitlimit, Nur-Lesen) | ⬜ | | |
 | Modliste aus Mod-Mismatch im Spiel-Log | 🟡 | `trebuchet-data` (`mismatch`) | Alle Zeilenformen, neueste 10 Logs; ModMismatchLogChecks portiert. Fehlt: Knopf in der GUI |
 | `ModListUtil.TryParseModId` | ✅ | `trebuchet-data` (`modlist`) | Mit Tests |
@@ -48,7 +48,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | 🟡 | `trebuchet-data` (`ClientProfile`) | Modell mit Namen, Reihenfolge und Standardwerten. Fehlt: Panel an das echte Profil binden |
+| Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | ✅ | `trebuchet-data` (`ClientProfile`), `panels/game_saves.rs` | Alle Felder mit Standardwerten und Bedingungen (Enhanced, Experimente), Verbindungen bearbeiten, Speichern nach jeder Änderung, Größe, Panel nur mit gültigem Spiel und Verwaltung |
 | Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | ⬜ | | |
 | Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | 🟡 | `trebuchet-ini` (`client`, `console_hotkey`) | Alle Einträge und Eigenheiten portiert, Yuu.Ini-Verhalten aus dessen Quelle, 64 Tests im Crate. Fehlt: Aufruf beim Spielstart (Launcher) |
 | Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | 🟡 | `operations.rs` | Alle vier `Saved`-Zustände wie `OnBoardingApplyConanManagement`, Import über Staging-Ordner, Rücknahme über `replace_with_link`, Neustart als Administrator, Reparatur. Fehlt: `RepairBrokenJunctions` beim Start (mit dem Launcher), Test unter Windows |
@@ -131,7 +131,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |---|---|---|---|
 | Hauptfenster (Menü, Steam-Widget, Verfügbarkeit der Panels) | 🟡 | `trebuchet-app::app` | Navigation mit Dashboard oben und Gruppen (bewusst anders geordnet als im Original, siehe [DESIGN.md](DESIGN.md#navigation)), einklappbar, Strg+1…9/Strg+B, Verfügbarkeit der Panels wie `CanBeOpened` (mit Tests), Steam-Widget mit Backend und Download. Fehlt: echte Daten statt Beispielen |
 | Panel Mods | 🟡 | `panels/mods.rs` | Design mit Beispieldaten: Status, Größe, Fortschritt, Suche, Sortierung nur Ansicht. Fehlt: echte Listen, Drag & Drop, Datei-Menü, Workshop-Suche |
-| Panel Game Saves | ⬜ | | |
+| Panel Game Saves | ✅ | `panels/game_saves.rs`, `profile_menu.rs` | An `ClientProfiles` gebunden, Auswahl in `CurrentClientProfile` |
 | Panel Synchronize | ⬜ | | |
 | Panel Server Saves | ⬜ | | |
 | Panel Server Consoles | 🟡 | `panels/console.rs` | Design: Server-Auswahl, Tabs, Quellen-Filter, Senden mit Methode. Fehlt: echte Logs, RCon, Verlauf, Pop-out, INI-Editor |

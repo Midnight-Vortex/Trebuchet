@@ -77,9 +77,9 @@ impl PanelId {
     /// Whether the panel can be opened, and if not, why (`CanBeOpened` of the original panels).
     pub fn availability(self, s: &AppState) -> Result<(), &'static str> {
         let l = s.lang;
-        let instances = s.demo.servers.len();
+        let instances = s.instance_count();
         match self {
-            Self::GameSaves if !s.client_ready => Err(l.t(
+            Self::GameSaves if !s.client_ready() => Err(l.t(
                 "Zuerst in den Einstellungen den Spielordner wählen und die Spieldateien verwalten lassen.",
                 "Choose the game folder and let Trebuchet manage the game files in the settings first.",
             )),
@@ -87,7 +87,7 @@ impl PanelId {
                 "Zuerst in den Einstellungen Server-Instanzen einrichten.",
                 "Set up server instances in the settings first.",
             )),
-            Self::Dashboard if !s.client_ready && instances == 0 => Err(l.t(
+            Self::Dashboard if !s.client_ready() && instances == 0 => Err(l.t(
                 "Zuerst in den Einstellungen das Spiel oder Server einrichten.",
                 "Set up the game or servers in the settings first.",
             )),
@@ -207,10 +207,11 @@ pub struct AppState {
     pub console: ConsoleView,
     pub settings: SettingsView,
     pub client: ClientView,
-    /// The client installation is valid and its files are managed (`ManageClient`).
+    /// Sample data: the game counts as set up (see [`AppState::client_ready`]).
     pub client_ready: bool,
-    /// The client profile the Game Saves panel edits (sample values until the data layer is connected).
-    pub client_profile: crate::panels::game_saves::ClientProfileView,
+    /// The game saves (`ClientProfiles`) and the one the Game Saves panel edits.
+    pub client_saves: crate::profile_menu::ProfileMenu<trebuchet_data::ClientProfile>,
+    pub game_saves: crate::panels::game_saves::GameSavesView,
     /// Settings › Move & back up: found once in the background.
     pub migration: Option<crate::panels::migration::MigrationStatus>,
     pub migration_loading: bool,
@@ -234,6 +235,8 @@ pub enum AppEvent {
     Quit,
     /// The language chosen at the first start.
     Language(Lang),
+    /// A profile to select (after create, import, duplicate, rename or delete; `None`: nothing selected).
+    ProfileSelect { kind: trebuchet_data::files::ProfileKind, name: Option<String> },
     /// The folder of the saves and profiles changes: saved at once; the reply tells whether that worked.
     SwitchProfileDirectory {
         directory: String,
@@ -286,6 +289,7 @@ impl AppState {
                 }
                 AppEvent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 AppEvent::Language(lang) => self.lang = lang,
+                AppEvent::ProfileSelect { kind, name } => self.select_profile(kind, name),
                 AppEvent::SwitchProfileDirectory { directory, cleanup, reply } => {
                     let config = &mut self.store.config;
                     let old = (config.profile_directory.clone(), config.profile_directory_cleanup.clone());
@@ -335,6 +339,36 @@ impl AppState {
 }
 
 impl AppState {
+    /// The game is found and its files are managed (`Tools.IsClientInstallValid && ManageClient`); sample data:
+    /// as `client_ready` says.
+    pub fn client_ready(&self) -> bool {
+        if self.sample {
+            return self.client_ready;
+        }
+        self.store.config.manage_client
+            && crate::operations::is_client_install_valid(&self.store.config.client_path, self.edition)
+    }
+
+    /// Server instances of this Trebuchet (`ServerInstanceCount`; sample data: the sample servers).
+    pub fn instance_count(&self) -> usize {
+        if self.sample { self.demo.servers.len() } else { self.store.config.server_instance_count.max(0) as usize }
+    }
+
+    /// Selects a profile in its menu and remembers it in the UI settings (`CurrentClientProfile` …).
+    fn select_profile(&mut self, kind: trebuchet_data::files::ProfileKind, name: Option<String>) {
+        use trebuchet_data::files::ProfileKind;
+        match kind {
+            ProfileKind::Client => {
+                self.client_saves.select(name);
+                if let Some(uri) = self.client_saves.selected_uri() {
+                    self.store.ui.current_client_profile = uri;
+                    self.store.changed(File::Ui);
+                }
+            }
+            other => tracing::warn!("no menu for {other:?} yet"),
+        }
+    }
+
     /// Carries what the window changes directly (theme, language, folded menu) into the UI settings.
     fn sync_settings(&mut self) {
         let theme = self.theme.plateform_theme();
@@ -392,6 +426,13 @@ impl AppState {
         let theme = options.theme.unwrap_or(ThemeMode::from_plateform_theme(store.ui.plateform_theme));
         let lang = options.lang.unwrap_or_else(|| Lang::from_code(&store.ui.ui_culture));
         let startup = store.startup(lang);
+        let demo = Demo::new();
+        let client_saves = if options.demo || startup.is_err() {
+            crate::profile_menu::ProfileMenu::sample(&demo.saves)
+        } else {
+            let files = trebuchet_data::files::AppFiles::new(&store.paths());
+            crate::profile_menu::ProfileMenu::new(files.client, &store.ui.current_client_profile, false)
+        };
         let folded = options.folded || store.ui.folded_menu;
         let settings = SettingsView {
             depot_path: store
@@ -410,7 +451,7 @@ impl AppState {
             panel: options.panel.unwrap_or(PanelId::Dashboard),
             sample: options.demo,
             store,
-            demo: Demo::new(),
+            demo,
             mods: ModsView::default(),
             console: ConsoleView {
                 server: 0,
@@ -423,7 +464,8 @@ impl AppState {
             settings,
             client: ClientView { save: 0, modlist: 0, battleye: false, running: options.demo_client_running },
             client_ready: true,
-            client_profile: Default::default(),
+            client_saves,
+            game_saves: Default::default(),
             migration: None,
             migration_loading: false,
             dialogs: crate::dialogs::Dialogs::new(ctx),
@@ -1005,7 +1047,8 @@ mod tests {
 
     fn state() -> AppState {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let state = AppState::new(&Options::default(), egui::Context::default(), rt.handle().clone());
+        let state =
+            AppState::new(&Options { demo: true, ..Default::default() }, egui::Context::default(), rt.handle().clone());
         std::mem::forget(rt);
         state
     }
