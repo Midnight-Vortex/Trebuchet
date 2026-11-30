@@ -184,7 +184,8 @@ impl<T: Profile> ProfileStore<T> {
         Ok(profile)
     }
 
-    /// Port of `Delete`: a save loses its whole folder; a list loses its file with `.bak` and `.tmp`.
+    /// Port of `Delete`: a save loses its whole folder; a list loses its file with `.bak` and `.tmp`. Unlike C#, which
+    /// loaded the profile first, a profile that does not load (written by a newer version) can be deleted too.
     pub fn delete(&self, name: &str) -> Result<(), ProfileError> {
         if T::KIND.uses_sub_folders() {
             let folder = self.directory(name);
@@ -218,6 +219,8 @@ impl<T: Profile> ProfileStore<T> {
     /// updated by the caller (`Config::replace_reference`).
     pub fn rename(&self, from: &str, to: &str) -> Result<T, ProfileError> {
         self.check_source_and_destination(from, to)?;
+        // C# loads the profile first (`Get`): one that does not load (a newer version) is not moved.
+        self.load(from)?;
         let target = self.path(to);
         if T::KIND.uses_sub_folders() {
             let source_folder = self.directory(from);
@@ -241,6 +244,7 @@ impl<T: Profile> ProfileStore<T> {
     /// followed) or the list file (`CopyFileTo`), then loads the copy.
     pub fn duplicate(&self, from: &str, to: &str) -> Result<T, ProfileError> {
         self.check_source_and_destination(from, to)?;
+        self.load(from)?;
         let target = self.path(to);
         if T::KIND.uses_sub_folders() {
             let target_folder = self.directory(to);
@@ -296,7 +300,7 @@ impl<T: Profile> ProfileStore<T> {
             return Ok(name);
         }
         let name = "Default".to_string();
-        if !self.path(&name).exists() {
+        if !self.path(&name).is_file() {
             self.create(&name)?;
         }
         Ok(name)
@@ -448,6 +452,41 @@ mod tests {
         assert_eq!(servers.resolve_reference("trebuchet://mods/Exiles%203.0").unwrap(), "Default");
         assert_eq!(servers.try_resolve("trebuchet://servers/Exiles%203.0").as_deref(), Some("Exiles 3.0"));
         assert_eq!(servers.try_resolve("Exiles 3.0"), None);
+    }
+
+    #[test]
+    fn profile_menu_rules() {
+        // ProfileMenuChecks: deleting the last sync list leaves the list empty and listing does not recreate
+        // "Default"; menus that need a profile get a new "Default" from `default_name`.
+        let dir = tempfile::tempdir().unwrap();
+        let sync = ProfileStore::<SyncProfile>::new(dir.path());
+        sync.save(
+            "Default",
+            &SyncProfile { sync_url: "https://example.invalid/mods.json".into(), ..Default::default() },
+        )
+        .unwrap();
+        sync.delete("Default").unwrap();
+        assert!(sync.list().is_empty() && !sync.exists("Default"));
+        assert!(sync.list().is_empty(), "listing an empty folder creates nothing");
+        assert_eq!(sync.default_name().unwrap(), "Default");
+        assert_eq!(sync.load("Default").unwrap(), SyncProfile::default(), "the required default is a new profile");
+
+        // The profile made with content (mod list from a mod mismatch) gets a free name and is saved with it.
+        sync.create("Server a-b").unwrap();
+        let name = crate::files::free_profile_name("Server a/b", &sync.list());
+        assert_eq!(name, "Server a-b (2)");
+        let mut made = sync.create(&name).unwrap();
+        made.modlist = vec!["2".into(), "1".into()];
+        sync.save(&name, &made).unwrap();
+        let text = fs::read_to_string(sync.path(&name)).unwrap().replace([' ', '\r', '\n'], "");
+        assert!(text.contains(r#"["2","1"]"#));
+
+        // A list from a newer version (well formed, does not fit) is neither renamed nor duplicated.
+        fs::write(sync.path("Newer"), r#"{"Modlist": 5}"#).unwrap();
+        assert!(matches!(sync.rename("Newer", "Renamed"), Err(ProfileError::Json(JsonFileError::Mismatch { .. }))));
+        assert!(sync.path("Newer").is_file() && !sync.path("Renamed").exists());
+        assert!(sync.duplicate("Newer", "Copy").is_err() && !sync.path("Copy").exists());
+        sync.delete("Newer").unwrap();
     }
 
     #[test]

@@ -14,11 +14,15 @@ pub struct TimeSpan {
 }
 
 impl TimeSpan {
-    /// Ticks (100 ns) per millisecond, second, minute, hour and day, as in .NET.
+    /// `TimeSpan.TicksPerMillisecond` (a tick is 100 ns).
     pub const TICKS_PER_MILLISECOND: i64 = 10_000;
+    /// `TimeSpan.TicksPerSecond`.
     pub const TICKS_PER_SECOND: i64 = 10_000_000;
+    /// `TimeSpan.TicksPerMinute`.
     pub const TICKS_PER_MINUTE: i64 = 60 * Self::TICKS_PER_SECOND;
+    /// `TimeSpan.TicksPerHour`.
     pub const TICKS_PER_HOUR: i64 = 60 * Self::TICKS_PER_MINUTE;
+    /// `TimeSpan.TicksPerDay`.
     pub const TICKS_PER_DAY: i64 = 24 * Self::TICKS_PER_HOUR;
     /// `TimeSpan.Zero`.
     pub const ZERO: TimeSpan = TimeSpan { ticks: 0 };

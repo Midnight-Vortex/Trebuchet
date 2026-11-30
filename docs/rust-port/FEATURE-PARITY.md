@@ -37,18 +37,18 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Modlisten-Profil (`Modlists/<name>.json`, `trebuchet://mods/…`) | ⬜ | | |
-| Sync-Profil (Steam-Sammlung, JSON-URL, Grenzen, Löschen, Fallback-Auswahl) | ⬜ | | |
-| Import/Export (JSON, Text, Auto-Erkennung, „als Text bearbeiten“, Datei-Menü aller Profile) | ⬜ | | |
+| Modlisten-Profil (`Modlists/<name>.json`, `trebuchet://mods/…`) | 🟡 | `trebuchet-data` (`ModListProfile`, `files`) | Modell, Verweise, Laden/Speichern wie im Original; Tests. Fehlt: GUI |
+| Sync-Profil (Steam-Sammlung, JSON-URL, Grenzen, Löschen, Fallback-Auswahl) | 🟡 | `trebuchet-data` (`sync`, `files`) | Modell, URL-Art, 10-MB- und Typ-Prüfung, Import, Fallback-Auswahl. Fehlt: Download (net/steam), GUI |
+| Import/Export (JSON, Text, Auto-Erkennung, „als Text bearbeiten“, Datei-Menü aller Profile) | 🟡 | `trebuchet-data` (`import`, `ProfileStore`) | Importer, Auto-Erkennung, Export, Text-Bearbeitung, Datei-Menü-Logik (Namen, Umbenennen mit Verweisen, Löschen); Tests. Fehlt: GUI |
 | Modlisten-Editor (Zeilentypen, Aktionen, Drag & Drop, Sortierung/Suche nur Anzeige, Regex-Zeitlimit, Nur-Lesen) | ⬜ | | |
-| Modliste aus Mod-Mismatch im Spiel-Log | ⬜ | | |
-| `ModListUtil.TryParseModId` | ⬜ | | |
+| Modliste aus Mod-Mismatch im Spiel-Log | 🟡 | `trebuchet-data` (`mismatch`) | Alle Zeilenformen, neueste 10 Logs; ModMismatchLogChecks portiert. Fehlt: Knopf in der GUI |
+| `ModListUtil.TryParseModId` | ✅ | `trebuchet-data` (`modlist`) | Mit Tests |
 
 ## 4. Client-Profile, Spielstart, INI, Spieldateien
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | ⬜ | | |
+| Client-Profil (Felder und Standardwerte, Panel-Bedingungen, Verbindungen) | 🟡 | `trebuchet-data` (`ClientProfile`) | Modell mit Namen, Reihenfolge und Standardwerten. Fehlt: Panel an das echte Profil binden |
 | Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | ⬜ | | |
 | Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | 🟡 | `trebuchet-ini` (`client`, `console_hotkey`) | Alle Einträge und Eigenheiten portiert, Yuu.Ini-Verhalten aus dessen Quelle, 64 Tests im Crate. Fehlt: Aufruf beim Spielstart (Launcher) |
 | Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | ⬜ | | |
@@ -60,7 +60,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Server-Profil (Felder und Standardwerte, Pflicht-Logfilter, lokalisierte Standardtexte, Beispiel-Save, Standardprofil-Regel) | ⬜ | | |
+| Server-Profil (Felder und Standardwerte, Pflicht-Logfilter, lokalisierte Standardtexte, Beispiel-Save, Standardprofil-Regel) | 🟡 | `trebuchet-data` (`ServerProfile`, `log_filters`, `localized`, `example_profile`) | Modell, Pflichtfilter, lokalisierte Standardtexte, Beispiel-Save, GetDefault; Tests. Fehlt: Panel |
 | Server-Start (Ablauf 1–10, Prozess-Watcher, Wiederholung, Anhängen an laufende Server, erster Tick) | ⬜ | | |
 | Prozesszustände, Hänger-Erkennung, Stopp-Kette (Strg+C → RCon → Fenster → Kill), Statistiken | ⬜ | | |
 | Launcher-Tick (Reihenfolge, Watchdogs, Wachhalten) | ⬜ | | |
@@ -70,7 +70,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Updates im laufenden Betrieb (Intervall, Update-Runden, Mods in Benutzung, Skripte vor/nach Update) | ⬜ | | |
 | `RequiresRestart.txt` | ⬜ | | |
 | Externe IP (Dienste, Cache, Benachrichtigung) | 🟡 | `trebuchet-net::external_ip` | Dienste, 6 s, Cache 10 min; Tests. Fehlt: Prüfung alle 10 min und Benachrichtigung (Launcher) |
-| Makros (`{servername}` usw.) | ⬜ | | |
+| Makros (`{servername}` usw.) | ✅ | `trebuchet-data` (`macros`) | Alle Token, Groß-/Kleinschreibung egal, Unbekanntes bleibt; Tests |
 | Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | 🟡 | `trebuchet-ini` (`server`, `server_infos`, `editor`) | Alle Einträge, Lesen der Server-Infos laufender Instanzen, Speichern aus dem Konsolen-Editor (.bak). Fehlt: Aufruf beim Serverstart. Wie im Original werden Zeilenumbrüche in Werten nicht gefiltert (prüfen) |
 | Backups (Shutdown-Backup im DSL-Stil, Sequenz-Backup als Zip) | ⬜ | | |
 | Netzwerk-Helfer (Adapter, Port-Test, Verbindungsinfo kopieren) | 🟡 | `trebuchet-net::network_tools` | Adapter, Port-Test, Text der Verbindungsinfo; Tests. Fehlt: Feld in der GUI |
@@ -80,7 +80,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Modell und Ablauf (`ActionType`-Diskriminator, Abbruch, eine Sequenz je Instanz) | ⬜ | | |
+| Modell und Ablauf (`ActionType`-Diskriminator, Abbruch, eine Sequenz je Instanz) | 🟡 | `trebuchet-data` (`Sequence`) | Modell mit allen 10 Aktionen, `ActionType` zuerst. Fehlt: Ablauf (Launcher) |
 | Aktionstypen: MainAction, Wait, WaitOnline, WaitOffline, Broadcast, RConCommand, DiscordWebhook, ExecuteProcess, RestRequest, BackupServer | ⬜ | | |
 | Sequenz-Editor | ⬜ | | GUI-Phase |
 
@@ -157,8 +157,8 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| JSON-Regeln (PascalCase, TimeSpan-Format, atomares Speichern mit `.bak`, Umgang mit kaputten Dateien) | ⬜ | | |
-| `Config`, `UIConfig`, `ClientProfile`, `ClientConnection`, `ServerProfile`, `RestartWarning`, `Sequence`, `ModListProfile`, `SyncProfile`, `DiscordBotConfig` | ⬜ | | Round-Trip-Tests mit echten Dateien aus 0.9.39 |
+| JSON-Regeln (PascalCase, TimeSpan-Format, atomares Speichern mit `.bak`, Umgang mit kaputten Dateien) | ✅ | `trebuchet-data` (`json`, `dotnet`) | Schreibweise wie System.Text.Json, TimeSpan, atomar mit `.bak`, kaputt → `.corrupt-…`; JsonFileChecks portiert |
+| `Config`, `UIConfig`, `ClientProfile`, `ClientConnection`, `ServerProfile`, `RestartWarning`, `Sequence`, `ModListProfile`, `SyncProfile`, `DiscordBotConfig` | 🟡 | `trebuchet-data`, `trebuchet-discord` (Bot-Config) | Alle Modelle, Feldreihenfolge geprüft, Rundlauf byte-genau mit Dateien im C#-Format. Fehlt: Test mit echten Dateien eines Nutzers |
 | `depot.config` (Deflate + Protobuf, `INVALID_MANIFEST_ID`, atomar, kaputt → leer) | 🟡 | `trebuchet-steam::depot_config` | Lesen/Schreiben mit nachgebauten Bytes getestet; Test mit einer echten Datei aus 0.9.39 fehlt |
 | Übrige Dateien (`start-dates.json`, `crash-restarts.json`, `running.session`, `crash-*.json`, `buildid`, `maps.json`, Geheimnisse, INI) | ⬜ | | |
 

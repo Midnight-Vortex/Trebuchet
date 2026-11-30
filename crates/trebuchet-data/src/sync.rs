@@ -121,7 +121,8 @@ pub fn check_sync_response(content_length: Option<u64>, media_type: Option<&str>
 /// file rules (case sensitive names). Null lists are empty, `SyncURL` is the remote value (empty when it has none).
 /// Write it with `ProfileStore::import_json`, which also replaces the file.
 pub fn import_sync_profile(body: &str) -> Result<SyncProfile, DeserializeError> {
-    from_json_str(body)
+    // `ReadAsStringAsync` drops a byte order mark of the body.
+    from_json_str(body.strip_prefix('\u{FEFF}').unwrap_or(body))
 }
 
 #[cfg(test)]
@@ -184,6 +185,7 @@ mod tests {
         assert_eq!(profile.modlist, ["1", "2"]);
         assert_eq!(profile.connection("A").map(|c| c.port), Some(7777));
         assert!(import_sync_profile("null").is_err());
+        assert_eq!(import_sync_profile("\u{FEFF}{\"Modlist\":[\"3\"]}").unwrap().modlist, ["3"]);
         assert!(import_sync_profile("<html>").is_err());
         assert_eq!(import_sync_profile(r#"{"modlist":["1"]}"#).unwrap().modlist, Vec::<String>::new());
     }

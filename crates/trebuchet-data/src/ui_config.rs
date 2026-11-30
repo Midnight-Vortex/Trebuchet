@@ -340,6 +340,19 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_settings_are_not_overwritten() {
+        // App.LoadUiConfig: after five attempts the defaults are used and saved next to the file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = ui_config_path(dir.path(), GameEdition::Legacy);
+        std::fs::write(&path, r#"{"UICulture": 5}"#).unwrap();
+        let loaded = load_ui_config(&path);
+        assert!(loaded.error.is_some());
+        assert_eq!(loaded.config, UiConfig::default());
+        assert_eq!(loaded.path, dir.path().join("settings.ui.json.unreadable"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"UICulture": 5}"#);
+    }
+
+    #[test]
     fn file_names() {
         assert_eq!(ui_config_file_name(GameEdition::Legacy), "settings.ui.json");
         assert_eq!(ui_config_file_name(GameEdition::EnhancedPtc), "settings.ui.enhanced.ptc.json");

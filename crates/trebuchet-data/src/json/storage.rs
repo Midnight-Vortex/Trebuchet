@@ -295,7 +295,8 @@ fn save_file_with_backup<T: Serialize + ?Sized>(
 ///   the last good version (`.bak`) or the defaults are used and written back at once. When the damaged file could
 ///   not be renamed it does not become the new `.bak`.
 pub fn load_file<T: JsonDocument>(path: &Path) -> Result<T, JsonFileError> {
-    if !path.exists() {
+    // `File.Exists`: a folder of that name counts as missing too.
+    if !path.is_file() {
         return Ok(T::default());
     }
     let json = read_text(path).map_err(|e| JsonFileError::io(path, e))?;
@@ -340,7 +341,7 @@ pub fn load_file<T: JsonDocument>(path: &Path) -> Result<T, JsonFileError> {
 /// Load for settings that must not be repaired from an old backup (the rule of `DiscordBotConfig.LoadStrict`): a file
 /// that is no well formed JSON is an error and stays as it is; otherwise as [`load_file`].
 pub fn load_file_strict<T: JsonDocument>(path: &Path) -> Result<T, JsonFileError> {
-    if path.exists() {
+    if path.is_file() {
         let json = read_text(path).map_err(|e| JsonFileError::io(path, e))?;
         if !is_well_formed_json(&json) {
             let source = match from_json_str::<serde_json::Value>(&json) {
@@ -356,6 +357,8 @@ pub fn load_file_strict<T: JsonDocument>(path: &Path) -> Result<T, JsonFileError
 /// Port of `JsonFile.ImportFile`: reads the JSON (an error when it is invalid or `null`), writes it as a normal file
 /// at `path` (keeping the replaced version as `.bak`) and returns the value.
 pub fn import_file<T: JsonDocument>(json: &str, path: &Path) -> Result<T, JsonFileError> {
+    // The text comes from `File.ReadAllText` or `ReadAsStringAsync`, which both drop a byte order mark.
+    let json = json.strip_prefix('\u{FEFF}').unwrap_or(json);
     let value = from_json_str::<T>(json).map_err(|source| match source {
         DeserializeError::Shape(_) => JsonFileError::Mismatch { path: path.to_path_buf(), source },
         _ => JsonFileError::Damaged { path: path.to_path_buf(), source },
