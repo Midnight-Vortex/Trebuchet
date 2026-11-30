@@ -90,6 +90,35 @@ pub struct Demo {
     pub modlists: Vec<&'static str>,
     /// Download running in the Steam widget: title, progress, done, total, MB/s.
     pub download: Option<(&'static str, f32, u32, u32, f32)>,
+    /// Load of the game client while it runs (`ProcessStatsLight`).
+    pub client_stats: ClientStats,
+}
+
+/// What the process of the game client uses (`ProcessStatsLight`: CPU, memory, peak, uptime, PID).
+#[derive(Debug, Clone)]
+pub struct ClientStats {
+    pub pid: u32,
+    pub uptime_min: u32,
+    pub peak_gb: f32,
+}
+
+impl ClientStats {
+    /// The last 32 samples of CPU % at time `t` (seconds): sample data that moves, as the live values will.
+    pub fn cpu(&self, t: f64) -> Vec<f32> {
+        let shift = (t / 1.0).floor() as f32;
+        (0..32)
+            .map(|i| {
+                let x = i as f32 + shift;
+                (44.0 + 14.0 * (x * 0.45).sin() + 7.0 * (x * 1.3).cos()).clamp(2.0, 100.0)
+            })
+            .collect()
+    }
+
+    /// The last 32 samples of memory in GB at time `t`.
+    pub fn ram_gb(&self, t: f64) -> Vec<f32> {
+        let shift = (t / 1.0).floor() as f32;
+        (0..32).map(|i| 10.6 + 0.5 * ((i as f32 + shift) * 0.2).sin()).collect()
+    }
 }
 
 impl Demo {
@@ -372,6 +401,7 @@ impl Demo {
             server_saves: vec!["PvE-Hauptwelt", "Siptah-PvP", "Testwelt", "Arena"],
             modlists: vec!["PvE-Hauptliste", "Siptah-PvP", "Testliste"],
             download: Some(("Siptah Isles Overhaul", 0.64, 3, 5, 18.4)),
+            client_stats: ClientStats { pid: 18_244, uptime_min: 47, peak_gb: 11.9 },
         }
     }
 

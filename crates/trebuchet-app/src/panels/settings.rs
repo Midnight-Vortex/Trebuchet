@@ -90,6 +90,15 @@ fn appearance(ui: &mut Ui, s: &mut AppState) {
         });
         toggle_row(
             ui,
+            l.t("Auslastung anzeigen", "Show the load"),
+            Some(l.t(
+                "CPU, Speicher und Laufzeit von Spiel und Servern im Dashboard",
+                "CPU, memory and uptime of the game and the servers on the dashboard",
+            )),
+            &mut s.display_process_performance,
+        );
+        toggle_row(
+            ui,
             l.t("Menü eingeklappt", "Collapsed menu"),
             Some(l.t("Nur Icons in der Navigation", "Icons only in the navigation")),
             &mut s.folded,

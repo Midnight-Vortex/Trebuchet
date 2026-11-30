@@ -211,6 +211,8 @@ pub struct AppState {
     pub client_profile: crate::panels::game_saves::ClientProfileView,
     /// Experimental options are shown (`--experiment`, `UIConfig.Experiments`).
     pub experiments: bool,
+    /// CPU, memory and uptime of the game and the servers are shown (`UIConfig.DisplayProcessPerformance`).
+    pub display_process_performance: bool,
     /// Modal dialogs; flows ask and await the answer.
     pub dialogs: crate::dialogs::Dialogs,
     /// Runs the flows (dialogs, launcher calls) off the UI thread.
@@ -284,6 +286,8 @@ pub struct Options {
     pub native_frame: bool,
     /// `--demo-dialog <kind>`: opens a sample dialog (for screenshots of the design).
     pub demo_dialog: Option<String>,
+    /// `--demo-client-running`: the sample game client runs (for screenshots of its load).
+    pub demo_client_running: bool,
 }
 
 pub struct TrebuchetApp {
@@ -324,10 +328,11 @@ impl AppState {
                 warn_on_kill: true,
                 restart_after_crash: true,
             },
-            client: ClientView { save: 0, modlist: 0, battleye: false, running: false },
+            client: ClientView { save: 0, modlist: 0, battleye: false, running: options.demo_client_running },
             client_ready: true,
             client_profile: Default::default(),
             experiments: false,
+            display_process_performance: true,
             dialogs: crate::dialogs::Dialogs::new(ctx),
             rt,
             events: std::sync::mpsc::channel(),

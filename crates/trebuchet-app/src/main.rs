@@ -47,6 +47,7 @@ fn main() -> Result<()> {
             "--lang" => options.lang = i18n::parse(&value("--lang")?).context("--lang: de, en or fr")?,
             "--panel" => options.panel = Some(PanelId::parse(&value("--panel")?).context("--panel: unknown panel")?),
             "--folded" => options.folded = true,
+            "--demo-client-running" => options.demo_client_running = true,
             "--native-frame" => options.native_frame = true,
             "--demo-dialog" => options.demo_dialog = Some(value("--demo-dialog")?),
             "--screenshot" => options.screenshot = Some(value("--screenshot")?.into()),

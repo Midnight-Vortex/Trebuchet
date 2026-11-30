@@ -143,6 +143,10 @@ fn client_card(ui: &mut Ui, s: &mut AppState) {
                 );
             });
         });
+        if s.display_process_performance {
+            ui.add_space(8.0);
+            client_load(ui, s);
+        }
         ui.add_space(10.0);
         // In a narrow window the buttons get a row of their own.
         let narrow = ui.available_width() < 1000.0;
@@ -170,6 +174,62 @@ fn client_card(ui: &mut Ui, s: &mut AppState) {
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| client_actions(ui, s));
         }
+    });
+}
+
+/// CPU, memory, peak and uptime of the game client (`ProcessStatsLight`), like the server cards show them.
+fn client_load(ui: &mut Ui, s: &AppState) {
+    let l = s.lang;
+    let p = Palette::current(ui.ctx());
+    let running = s.client.running;
+    let stats = &s.demo.client_stats;
+    let t = ui.input(|i| i.time);
+    let (cpu, ram) = if running { (stats.cpu(t), stats.ram_gb(t)) } else { (Vec::new(), Vec::new()) };
+    if running {
+        // The values refresh every second, as the launcher tick does.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000));
+    }
+    if !running {
+        ui.label(
+            RichText::new(format!(
+                "{}  {}",
+                icon::PULSE,
+                l.t("Die Auslastung erscheint, sobald das Spiel läuft.", "The load shows as soon as the game runs.")
+            ))
+            .font(theme::regular(12.0))
+            .color(p.text_faint),
+        );
+        return;
+    }
+    let dash = || "–".to_owned();
+    let w = (ui.available_width() - 30.0) / 4.0;
+    ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let value = cpu.last().map(|c| format!("{c:.0} %")).unwrap_or_else(dash);
+        metric(ui, w, icon::CPU, l.tr("CPU_CentralProcessorUnit"), &value, |ui| {
+            widgets::sparkline(ui, &cpu, p.accent, vec2(w - 8.0, 22.0));
+        });
+        let value = ram.last().map(|g| l.size((*g * 1e9) as u64)).unwrap_or_else(dash);
+        metric(ui, w, icon::MEMORY, l.tr("Memory"), &value, |ui| {
+            widgets::sparkline_tight(ui, &ram, p.info, vec2(w - 8.0, 22.0));
+        });
+        let value = if running { l.size((stats.peak_gb * 1e9) as u64) } else { dash() };
+        metric(ui, w, icon::ARROW_LINE_DOWN, l.tr("Peak"), &value, |ui| {
+            if running {
+                let used = ram.last().copied().unwrap_or_default() / stats.peak_gb.max(0.1);
+                widgets::progress(ui, used, p.warning, w - 8.0);
+            }
+        });
+        let value = if running { demo::duration(l, stats.uptime_min) } else { dash() };
+        metric(ui, w, icon::CLOCK, l.tr("Uptime"), &value, |ui| {
+            if running {
+                ui.label(
+                    RichText::new(format!("{} {}", l.tr("PID_ProcessID"), stats.pid))
+                        .font(theme::regular(11.5))
+                        .color(p.text_faint),
+                );
+            }
+        });
     });
 }
 
@@ -212,6 +272,7 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
     let p = Palette::current(ui.ctx());
     let saves = s.demo.server_saves.clone();
     let lists = s.demo.modlists.clone();
+    let show_load = s.display_process_performance;
     let server: &mut Server = &mut s.demo.servers[index];
     let (tone, pulse) = state_tone(server.state);
     let running = matches!(server.state, ServerState::Online | ServerState::Starting);
@@ -265,12 +326,14 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
             );
             let uptime = if running { demo::duration(l, server.uptime_min) } else { "–".into() };
             metric(ui, w, icon::CLOCK, l.t("Betriebszeit", "Uptime"), &uptime, |_| {});
-            let cpu = server.cpu.last().map(|c| format!("{c:.0} %")).unwrap_or_else(|| "–".into());
-            metric(ui, w, icon::CPU, "CPU", &cpu, |ui| {
-                widgets::sparkline(ui, &server.cpu, p.accent, vec2(w - 8.0, 22.0));
-            });
-            let ram = if server.ram_gb > 0.0 { l.size((server.ram_gb * 1e9) as u64) } else { "–".into() };
-            metric(ui, w, icon::MEMORY, "RAM", &ram, |_| {});
+            if show_load {
+                let cpu = server.cpu.last().map(|c| format!("{c:.0} %")).unwrap_or_else(|| "–".into());
+                metric(ui, w, icon::CPU, "CPU", &cpu, |ui| {
+                    widgets::sparkline(ui, &server.cpu, p.accent, vec2(w - 8.0, 22.0));
+                });
+                let ram = if server.ram_gb > 0.0 { l.size((server.ram_gb * 1e9) as u64) } else { "–".into() };
+                metric(ui, w, icon::MEMORY, "RAM", &ram, |_| {});
+            }
         });
 
         // What is going on right now.

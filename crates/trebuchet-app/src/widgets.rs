@@ -458,19 +458,31 @@ pub fn icon_tile(ui: &mut Ui, glyph: &str, color: Color32, size: f32) -> Respons
     response
 }
 
-/// A small line chart with a soft area below it.
+/// A small line chart with a soft area below it, from 0 to the highest value (CPU %).
 pub fn sparkline(ui: &mut Ui, values: &[f32], color: Color32, size: Vec2) -> Response {
+    let max = values.iter().copied().fold(1.0f32, f32::max);
+    sparkline_in(ui, values, color, size, 0.0, max)
+}
+
+/// A sparkline over the range of its values, so small changes of a large value show (memory).
+pub fn sparkline_tight(ui: &mut Ui, values: &[f32], color: Color32, size: Vec2) -> Response {
+    let lo = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let pad = ((hi - lo) * 0.25).max(hi.abs() * 0.01).max(0.001);
+    sparkline_in(ui, values, color, size, lo - pad, hi + pad)
+}
+
+fn sparkline_in(ui: &mut Ui, values: &[f32], color: Color32, size: Vec2, lo: f32, hi: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    if values.len() < 2 {
+    if values.len() < 2 || !(hi > lo) {
         return response;
     }
-    let max = values.iter().copied().fold(1.0f32, f32::max);
     let points: Vec<Pos2> = values
         .iter()
         .enumerate()
         .map(|(i, v)| {
             let x = rect.left() + rect.width() * i as f32 / (values.len() - 1) as f32;
-            let y = rect.bottom() - rect.height() * (v / max).clamp(0.0, 1.0) * 0.9;
+            let y = rect.bottom() - rect.height() * ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * 0.9;
             pos2(x, y)
         })
         .collect();

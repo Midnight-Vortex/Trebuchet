@@ -135,7 +135,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Panel Synchronize | ⬜ | | |
 | Panel Server Saves | ⬜ | | |
 | Panel Server Consoles | 🟡 | `panels/console.rs` | Design: Server-Auswahl, Tabs, Quellen-Filter, Senden mit Methode. Fehlt: echte Logs, RCon, Verlauf, Pop-out, INI-Editor |
-| Panel Dashboard | 🟡 | `panels/dashboard.rs` | Design: Kennzahlen, Spiel-Karte, Server-Karten mit Zuständen, Banner, Aktionen. Fehlt: Launcher, Dialoge (Verzögerung, Pause) |
+| Panel Dashboard | 🟡 | `panels/dashboard.rs` | Design: Kennzahlen, Spiel-Karte mit Auslastung (CPU, Speicher, Lastspitze, Betriebszeit, PID; Schalter `DisplayProcessPerformance`), Server-Karten mit Zuständen und Auslastung, Banner, Aktionen, Dialoge für Verzögerung und Pause. Fehlt: echte Werte vom Launcher |
 | Panel Discord Bot | ⬜ | | |
 | Panel Toolbox | ⬜ | | |
 | Panel Settings | 🟡 | `panels/settings.rs` | Design inkl. Auswahl steamroom/DepotDownloader, Fallback, Pfad, parallele Downloads (an `BackendSettings` gebunden). Fehlt: Speichern, Installationen, Instanzanzahl, Autostart |
