@@ -5,7 +5,6 @@
 //! and answers it through a oneshot channel. `Dialogs` is cheap to clone and `Send`.
 
 // Every dialogue of the original is here; the panels start using the rest as they are connected (phase 5).
-#![allow(dead_code)]
 
 use crate::i18n::Lang;
 use crate::theme::{self, Palette, tint};

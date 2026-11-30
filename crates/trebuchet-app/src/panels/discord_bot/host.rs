@@ -36,7 +36,6 @@ pub struct BotLauncher {
 
 impl BotLauncher {
     /// One adapter for both, like `trebuchet_launcher::LauncherBotActions`.
-    #[allow(dead_code)] // Called by the app once the launcher exists.
     pub fn of<T: BotActions + BotModUpdates + 'static>(bridge: Arc<T>) -> Self {
         Self { actions: bridge.clone(), mod_updates: bridge }
     }

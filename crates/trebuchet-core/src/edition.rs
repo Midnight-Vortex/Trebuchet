@@ -71,14 +71,6 @@ impl GameEdition {
         }
     }
 
-    /// Steam app ID of the client.
-    pub fn client_app_id(self) -> u32 {
-        match self {
-            Self::EnhancedPtc => APP_ID_PTC_CLIENT,
-            _ => APP_ID_LIVE_CLIENT,
-        }
-    }
-
     /// Name shown to the user (`Constants.GetEditionDisplayName`).
     pub fn display_name(self) -> &'static str {
         match self {

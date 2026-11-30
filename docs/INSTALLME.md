@@ -2,7 +2,7 @@
 
 > **Stand:** Der Bot ist fertig gebaut: Sicherheitskern, Befehle, Status-Meldung mit Buttons, Verbindung zu Discord
 > und der Menüpunkt „Discord Bot“ im Launcher. Die Verbindung zu einem echten Discord-Server ist noch **nicht** an
-> einem Live-Server getestet (siehe `docs/plan-discord-bot.md`, Abschnitt 8). Bitte zuerst mit einem Test-Server und
+> einem Live-Server getestet (siehe `docs/plan-discord-bot.md` im Branch `master`, Abschnitt 8). Bitte zuerst mit einem Test-Server und
 > einem Test-Server-Save ausprobieren.
 
 Der Bot läuft **in Trebuchet**. Er öffnet keinen Port, er verbindet sich nur ausgehend mit Discord. Zugriff hat nur,

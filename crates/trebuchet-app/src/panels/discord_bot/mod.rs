@@ -56,14 +56,12 @@ impl DiscordBotView {
     }
 
     /// The bot of the window, once the launcher is connected.
-    #[allow(dead_code)] // For the app: the launcher and the exit of the window use it.
     pub fn host(&self) -> Option<&Arc<DiscordBotHost>> {
         self.panel.as_ref()?.host.as_ref()
     }
 
     /// Trebuchet exits: the bot logs out first, waiting a few seconds at most; the servers keep running. Safe to call
     /// twice. Call it from the window thread (`on_exit`), before the launcher is dropped.
-    #[allow(dead_code)] // Called by the app when the window closes.
     pub fn shutdown(&self) {
         if let Some(host) = self.host() {
             host.shutdown(SHUTDOWN_TIMEOUT);
@@ -74,7 +72,6 @@ impl DiscordBotView {
 /// Gives the bot its launcher and starts it with Trebuchet when that is switched on (`StartPanel`, never awaited:
 /// Discord being slow or down must not hold up the start of Trebuchet). Call it once, when the launcher exists. Sample
 /// data never runs a bot.
-#[allow(dead_code)] // Called by the app once the launcher exists.
 pub fn connect_launcher(s: &mut AppState, launcher: BotLauncher) {
     if s.sample {
         return;
@@ -100,7 +97,6 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
 
 /// The windows of the panel that stay open while other panels are shown (the setup help). Call it once per frame;
 /// it draws at most once per frame, so the panel may call it too.
-#[allow(dead_code)] // Called by the app every frame, after the panels.
 pub fn show_windows(ctx: &egui::Context, s: &mut AppState) {
     let l = s.lang;
     if let Some(panel) = s.discord.panel.as_mut() {

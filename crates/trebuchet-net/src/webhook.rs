@@ -56,11 +56,6 @@ static CLIENT_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^.*(discord|discordapp)\.com/api/webhooks/([\d]+)/([a-z0-9_-]+)$").expect("valid webhook pattern")
 });
 
-/// The webhook URL pattern (C# `DiscordWebHooks.DiscordWebHooksRegex`, not anchored, like `IsMatch`).
-pub fn webhook_regex() -> &'static Regex {
-    &WEBHOOK_REGEX
-}
-
 /// Whether the text contains a Discord webhook URL (C# `DiscordWebHooksRegex().IsMatch`).
 pub fn is_webhook_url(text: &str) -> bool {
     WEBHOOK_REGEX.is_match(text)

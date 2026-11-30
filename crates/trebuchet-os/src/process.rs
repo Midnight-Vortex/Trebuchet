@@ -42,11 +42,6 @@ pub fn child_processes(parent_pid: u32) -> io::Result<Vec<ProcessInfo>> {
     imp::list(|_, _, parent| parent == parent_pid)
 }
 
-/// The first child of `parent_pid` (`GetFirstChildProcesses`), `None` without one.
-pub fn first_child_process(parent_pid: u32) -> io::Result<Option<ProcessInfo>> {
-    Ok(child_processes(parent_pid)?.into_iter().next())
-}
-
 /// The process with this id (`GetProcess`), `None` when it does not exist.
 pub fn process_by_pid(pid: u32) -> io::Result<Option<ProcessInfo>> {
     if pid == 0 {
@@ -287,15 +282,6 @@ pub fn cpu_percent(cpu_before: Duration, cpu_after: Duration, elapsed: Duration,
 
 /// Window over which the dashboard measures the CPU percentage (250 ms).
 pub const CPU_SAMPLE_WINDOW: Duration = Duration::from_millis(250);
-
-/// Measures the CPU percentage of a process over `window` (`GetCpuUsageForProcess` with 250 ms).
-pub async fn measure_cpu_percent(pid: u32, window: Duration) -> Option<f64> {
-    let before = process_usage(pid)?.cpu_time;
-    let started = tokio::time::Instant::now();
-    tokio::time::sleep(window).await;
-    let after = process_usage(pid)?.cpu_time;
-    Some(cpu_percent(before, after, started.elapsed(), processor_count()))
-}
 
 /// Brings the main window of another running instance of this program to the front (the second start in
 /// `Program.Main`: same process name, not this process). False when none was found.

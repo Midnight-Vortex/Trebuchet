@@ -4,7 +4,6 @@
 //! panel saves the profile right away, as the original does.
 
 // The panels bind these fields as they are connected to the profiles (phase 5).
-#![allow(dead_code)]
 
 use crate::i18n::{Lang, LangExt};
 use crate::theme::{self, Palette, tint};
@@ -20,14 +19,12 @@ pub struct Field<'a> {
     pub description: &'a str,
     /// Shown with an "experimental" mark (`SetExperiment`).
     pub experiment: bool,
-    /// Opens a page with more help (`Hyperlink`).
-    pub hyperlink: Option<&'a str>,
     pub enabled: bool,
 }
 
 impl<'a> Field<'a> {
     pub fn new(title: &'a str) -> Self {
-        Self { title, description: "", experiment: false, hyperlink: None, enabled: true }
+        Self { title, description: "", experiment: false, enabled: true }
     }
 
     pub fn text(mut self, description: &'a str) -> Self {
@@ -37,11 +34,6 @@ impl<'a> Field<'a> {
 
     pub fn experiment(mut self, experiment: bool) -> Self {
         self.experiment = experiment;
-        self
-    }
-
-    pub fn link(mut self, url: &'a str) -> Self {
-        self.hyperlink = Some(url);
         self
     }
 
@@ -86,14 +78,6 @@ fn row(ui: &mut Ui, lang: Lang, f: Field<'_>, is_default: bool, content: impl Fn
                 ui.label(RichText::new(f.title).font(theme::semibold(13.5)).color(color));
                 if f.experiment {
                     widgets::chip(ui, Tone::Purple, lang.t("Experimentell", "Experimental"));
-                }
-                if let Some(url) = f.hyperlink
-                    && ui
-                        .add(egui::Button::new(RichText::new(icon::ARROW_SQUARE_OUT).color(p.accent)).frame(false))
-                        .on_hover_text(url)
-                        .clicked()
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             });
         });
@@ -249,14 +233,6 @@ pub fn int_slider(
     finish(value, &default, r)
 }
 
-/// `FloatField`.
-pub fn float(ui: &mut Ui, lang: Lang, f: Field<'_>, value: &mut f64, min: f64, max: f64, default: f64) -> bool {
-    let is_default = (*value - default).abs() < f64::EPSILON;
-    let r =
-        row(ui, lang, f, is_default, |ui| ui.add(egui::DragValue::new(value).range(min..=max).speed(0.1)).changed());
-    finish(value, &default, r)
-}
-
 /// `ComboBoxField`: one of the options (stored as its index, like the enums of the profiles).
 pub fn combo(ui: &mut Ui, lang: Lang, f: Field<'_>, value: &mut usize, options: &[&str], default: usize) -> bool {
     let is_default = *value == default;
@@ -298,13 +274,6 @@ pub fn duration_editor(ui: &mut Ui, value: &mut Duration) -> bool {
         *value = Duration::from_secs(h * 3600 + m * 60 + s);
     }
     changed
-}
-
-/// `DayTimeField`: a time of the day (HH:MM).
-pub fn day_time(ui: &mut Ui, lang: Lang, f: Field<'_>, value: &mut Duration, default: Duration) -> bool {
-    let is_default = *value == default;
-    let r = row(ui, lang, f, is_default, |ui| time_editor(ui, value));
-    finish(value, &default, r)
 }
 
 fn time_editor(ui: &mut Ui, value: &mut Duration) -> bool {
@@ -532,19 +501,6 @@ pub fn restart_warnings(
         changed
     });
     finish(warnings, &default.to_vec(), r)
-}
-
-/// `ActionButtonField`: a button with the state of its last run; stays usable after a failure.
-pub fn action(ui: &mut Ui, lang: Lang, f: Field<'_>, label: &str, status: Option<(Tone, &str)>) -> bool {
-    let mut clicked = false;
-    row(ui, lang, f, true, |ui| {
-        clicked = widgets::button(ui, Kind::Secondary, Some(icon::LIGHTNING), label).clicked();
-        if let Some((tone, text)) = status {
-            widgets::pill(ui, tone, text, false);
-        }
-        false
-    });
-    clicked
 }
 
 /// A title inside a section (`TitleField`).

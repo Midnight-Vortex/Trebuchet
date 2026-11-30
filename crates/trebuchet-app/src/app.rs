@@ -1315,9 +1315,25 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
             } else {
                 (l.t("bereit", "ready"), p.text_faint)
             };
-            ui.label(RichText::new(text).font(theme::regular(11.5)).color(color));
+            // `ConnectCommand`: log on now instead of with the next download (only while not connected).
+            let can_connect = !info.connected && !s.sample && s.steam.is_some() && info.download.is_none();
+            let label = ui.label(RichText::new(text).font(theme::regular(11.5)).color(color));
             let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 3.5, color);
+            if can_connect
+                && label
+                    .on_hover_text(l.tr("Connect"))
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                && let Some(steam) = s.steam.clone()
+            {
+                s.spawn(move |_, _| async move {
+                    if !steam.wait_steam_connection().await {
+                        tracing::warn!("Steam could not be connected");
+                    }
+                });
+            }
         });
     });
     if compact {

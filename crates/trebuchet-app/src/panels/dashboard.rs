@@ -114,6 +114,10 @@ struct Model {
     outdated_mods: usize,
     server_update: bool,
     steam_busy: bool,
+    /// `TaskBlocker.CanDownloadMods`: Steam idle, no server and not the game running.
+    can_download_mods: bool,
+    /// `TaskBlocker.CanDownloadServer`: Steam idle and no server running.
+    can_download_server: bool,
 }
 
 /// What a button asks for.
@@ -164,17 +168,16 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             Lang::De => format!("{} Instanzen", model.servers.len()),
             Lang::En | Lang::Fr => format!("{} instances", model.servers.len()),
         };
-        let can_download = !model.steam_busy && !model.servers.iter().any(|x| x.state.running());
+        let (can_mods, can_server) = (model.can_download_mods, model.can_download_server);
         widgets::section_header(ui, l.t("Server-Instanzen", "Server instances"), Some(&subtitle), |ui| {
-            if icon_button(ui, icon::CHECK_CIRCLE, l.tr("VerifyFiles")).clicked() && can_download {
-                acts.push(Act::Verify);
-            }
-            if icon_button(ui, icon::PUZZLE_PIECE, l.tr("UpdateMods")).clicked() && can_download {
-                acts.push(Act::UpdateMods);
-            }
-            if icon_button(ui, icon::CLOUD_ARROW_DOWN, l.tr("UpdateServers")).clicked() && can_download {
-                acts.push(Act::UpdateServers);
-            }
+            let mut enabled_icon = |ui: &mut Ui, enabled: bool, glyph: &str, tip: &str, act: Act| {
+                if ui.add_enabled_ui(enabled, |ui| icon_button(ui, glyph, tip)).inner.clicked() {
+                    acts.push(act);
+                }
+            };
+            enabled_icon(ui, can_mods, icon::CHECK_CIRCLE, l.tr("VerifyFiles"), Act::Verify);
+            enabled_icon(ui, can_mods, icon::PUZZLE_PIECE, l.tr("UpdateMods"), Act::UpdateMods);
+            enabled_icon(ui, can_server, icon::CLOUD_ARROW_DOWN, l.tr("UpdateServers"), Act::UpdateServers);
             ui.add_space(6.0);
             if button(ui, Kind::Danger, Some(icon::SKULL), l.tr("KillAll")).clicked() {
                 acts.push(Act::KillAll);
@@ -182,7 +185,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             if button(ui, Kind::Secondary, Some(icon::STOP), l.t("Alle schließen", "Close all")).clicked() {
                 acts.push(Act::CloseAll);
             }
-            if button(ui, Kind::Secondary, Some(icon::PLAY), l.tr("LaunchAll")).clicked() {
+            if button_enabled(ui, Kind::Secondary, Some(icon::PLAY), l.tr("LaunchAll"), can_server).clicked() {
                 acts.push(Act::LaunchAll);
             }
         });
@@ -713,7 +716,7 @@ fn choice_combo(
 fn sample_model(s: &AppState) -> Model {
     let d = &s.demo;
     let choices = |names: &[&str]| names.iter().map(|n| Choice { label: n.to_string(), uri: n.to_string() }).collect();
-    let servers = d
+    let servers: Vec<ServerRow> = d
         .servers
         .iter()
         .map(|x| ServerRow {
@@ -750,6 +753,8 @@ fn sample_model(s: &AppState) -> Model {
     let stats = &d.client_stats;
     let now = egui::Context::default();
     let _ = now;
+    let can_download_server = !servers.iter().any(|x| x.state.running());
+    let can_download_mods = can_download_server && !s.client.running;
     Model {
         servers,
         client: ClientRow {
@@ -769,6 +774,8 @@ fn sample_model(s: &AppState) -> Model {
         outdated_mods: d.count(|m| matches!(m.status, demo::ModStatus::Update | demo::ModStatus::Missing)),
         server_update: false,
         steam_busy: false,
+        can_download_mods,
+        can_download_server,
     }
 }
 
@@ -885,6 +892,8 @@ fn real_model(s: &mut AppState) -> Model {
         outdated_mods: snapshot.outdated_mods.len(),
         server_update: snapshot.server_update,
         steam_busy: !snapshot.can_launch(),
+        can_download_mods: snapshot.can_download_mods(),
+        can_download_server: snapshot.can_download_server(),
     }
 }
 

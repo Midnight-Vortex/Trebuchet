@@ -16,6 +16,7 @@
 mod bot;
 mod lamb;
 mod modapi;
+mod signals;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -236,12 +237,7 @@ async fn run(cli: Cli) -> Result<i32> {
     let layout = WorkshopLayout::in_data_dir(&data_dir);
 
     let cancel = CancellationToken::new();
-    let ctrl_c = cancel.clone();
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            ctrl_c.cancel();
-        }
-    });
+    signals::watch(cancel.clone());
 
     match cli.command {
         Command::Mods(ModsCommand::Status { ids }) => {

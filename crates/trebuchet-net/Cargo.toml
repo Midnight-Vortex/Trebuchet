@@ -13,7 +13,6 @@ netdev = { version = "0.48", default-features = false }
 regex.workspace = true
 # Same major version and TLS stack (rustls, default features) as steamroom: one HTTP stack in the workspace.
 reqwest = "0.13"
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

@@ -109,12 +109,6 @@ impl TrebuchetLayer {
     pub fn new(sinks: Vec<Arc<dyn LogSink>>) -> Self {
         Self { sinks }
     }
-
-    /// Adds a sink (builder style).
-    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
-        self.sinks.push(sink);
-        self
-    }
 }
 
 impl<S> Layer<S> for TrebuchetLayer

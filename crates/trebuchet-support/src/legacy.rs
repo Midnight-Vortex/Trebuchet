@@ -66,11 +66,6 @@ pub fn find_legacy_config(app_dir: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Where the converted settings go: `settings.live.json` in the app config folder.
-pub fn legacy_settings_path() -> Option<PathBuf> {
-    trebuchet_core::paths::app_config_dir().map(|dir| dir.join(GameEdition::Legacy.config_file_name()))
-}
-
 #[derive(Clone, Copy)]
 enum Kind {
     Int,

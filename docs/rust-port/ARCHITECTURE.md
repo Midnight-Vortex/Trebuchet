@@ -26,11 +26,13 @@ trebuchet-core (Editionen, Konstanten, Pfade)   trebuchet-i18n (Texte en/de/fr)
 | `trebuchet-os` | Junctions, Prozesse, Strg+C-Helfer, DPAPI, Wachhalten, Autostart, Einzelinstanz, Kopier-Engine | `tot-lib/OsSpecific`, `TrebuchetLib/OsSpecific`, `DirectoryCopy.cs` … |
 | `trebuchet-steam` | Downloads (steamroom/DepotDownloader), Web API, Mod-Details, Updates, Suche, Server-Instanzen | `Steam.cs`, `SteamWorksWebAPI`, DepotDownloader-Fork |
 | `trebuchet-support` | Logging, Absturzberichte, Sitzungsmarker, Selbst-Update, Umstieg von alten Installationen | `App.axaml.cs`, `GithubUpdater.cs`, `SessionMarker.cs` … |
-| `trebuchet-i18n` | Texte (913 en/de, 723 fr) | `Resources*.resx` |
+| `trebuchet-i18n` | Texte (951 en/de, 723 fr) | `Resources*.resx` (dazu die Mod-API-Texte des Branches `ModAPI`) |
 | `trebuchet-launcher` | Starten, Stoppen, Neustarts, Countdowns, Pausen, Update-Runden, Sequenzen, Backups, Skripte, Benachrichtigungen, Tick | `Launcher.cs`, `Processes/*`, `Sequences/SequenceRunner.cs`, `BackupManager.cs` … |
 | `trebuchet-discord` | Discord-Bot | `TrebuchetLib/DiscordBot/*` |
+| `trebuchet-migrate` | Umzug & Sicherung, Verschieben des Profilordners | `Operations.cs`, Profilordner-Umzug |
+| `trebuchet-modapi` | Mod-API: Modliste, Versionen und Serverzustand an die PHP-API für die Launcher der Spieler | `TrebuchetLib/ModApi/*` (Branch `ModAPI`) |
 | `trebuchet-app` | Fenster, Panels, Dialoge | `Trebuchet/`, `tot-gui-lib/` |
-| `boulder` | Kommandozeile (`lamb`, `kill`, `bot`, dazu `mods`, `server`) | `Boulder/` |
+| `boulder` | Kommandozeile (`lamb`, `kill`, `bot`, `modapi`, dazu `mods`, `server`) | `Boulder/` |
 
 ## Der Launcher-Thread
 

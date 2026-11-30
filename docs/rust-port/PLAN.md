@@ -11,8 +11,9 @@ von Hand in den Einstellungen und auf Wunsch automatisch (Fallback).
 
 ## Grundregeln
 
-1. **`master` ist die Referenz.** Der C#-Code bleibt auf diesem Branch liegen, bis jede Funktion portiert ist.
-   Erst danach wird er entfernt und `masterinrust` nach `master` gebracht.
+1. **`master` ist die Referenz.** Der C#-Code ist in diesem Branch entfernt (alle Funktionen portiert, siehe
+   Checkliste); nachgesehen wird mit `git show master:<Pfad>`. Die Mod-API steht im Branch `ModAPI`. Nach den Tests
+   unter Windows und live (Steam, Discord, Mod-API) wird `masterinrust` nach `master` gebracht.
 2. **Parität prüfen, regelmäßig.** Die Checkliste [`FEATURE-PARITY.md`](FEATURE-PARITY.md) listet jede Funktion des
    Originals. Nach jeder Phase und vor jedem Merge wird sie durchgegangen (Ablauf unten).
 3. **Gleiche Dateien.** Einstellungen, Profile, Modlisten, Ordnerlayout, `depot.config` und INI-Einträge bleiben
@@ -28,18 +29,23 @@ von Hand in den Einstellungen und auf Wunsch automatisch (Fallback).
 
 Cargo-Workspace im Wurzelverzeichnis (`Cargo.toml`), Crates unter `crates/`:
 
-| C# (master)                                              | Rust-Crate                         | Stand        |
-|----------------------------------------------------------|------------------------------------|--------------|
-| `TrebuchetLib/Constants.cs`, `GameEdition.cs`            | `trebuchet-core`                   | begonnen     |
-| `DepotDownloader/` (Fork, SteamKit2), `Services/Steam.cs`| `trebuchet-steam`                  | begonnen     |
-| `SteamWorksWebAPI/` (Workshop-Suche, Details)            | `trebuchet-steam` (Modul `webapi`) | offen        |
-| `TrebuchetLib/` (Profile, Launcher, Sequenzen, RCON …)   | `trebuchet-core`, später aufteilen | offen        |
-| `TrebuchetLib/DiscordBot/`                               | `trebuchet-discord`                | offen        |
-| `tot-lib/` (Updater, Kommandozeile, Prozesse)            | `trebuchet-core` / eigenes Crate   | offen        |
-| `Boulder/`                                               | `boulder`                          | begonnen     |
-| `Trebuchet/` + `tot-gui-lib/` (Avalonia-GUI)             | `trebuchet-app` (egui/eframe)      | Design-Entwurf |
-| `Tests/*` (Regressions-Harnesses)                        | `cargo test` + Integrationstests   | laufend      |
-| `build_setup.iss` (Inno Setup)                           | Inno Setup mit Rust-Binaries       | offen        |
+| C# (`master`, Branch `ModAPI`)                           | Rust-Crate                                         |
+|----------------------------------------------------------|----------------------------------------------------|
+| `TrebuchetLib/Constants.cs`, `GameEdition.cs`            | `trebuchet-core`                                   |
+| `DepotDownloader/` (Fork, SteamKit2), `Services/Steam.cs`| `trebuchet-steam` (steamroom, DepotDownloader extern) |
+| `SteamWorksWebAPI/` (Workshop-Suche, Details)            | `trebuchet-steam` (Modul `webapi`)                 |
+| `TrebuchetLib/` Profile, Dateien, Makros, Sequenzen      | `trebuchet-data`                                   |
+| `TrebuchetLib/` Launcher, Prozesse, Zeitpläne            | `trebuchet-launcher`                               |
+| RCon, Source Query, Logs, Webhooks, REST, Netzwerk       | `trebuchet-net`                                    |
+| INI-Einträge (Yuu.Ini)                                   | `trebuchet-ini`                                    |
+| `TrebuchetLib/DiscordBot/`                               | `trebuchet-discord`                                |
+| `TrebuchetLib/ModApi/` (Branch `ModAPI`)                 | `trebuchet-modapi`                                 |
+| `tot-lib/` Updater, Logging, Absturz, Umstieg            | `trebuchet-support`, `trebuchet-migrate`           |
+| `tot-lib/OsSpecific`, Junctions, DPAPI, Kopien           | `trebuchet-os`                                     |
+| `Boulder/`                                               | `boulder`                                          |
+| `Trebuchet/` + `tot-gui-lib/` (Avalonia-GUI)             | `trebuchet-app` (egui/eframe)                      |
+| `Tests/*` (Regressions-Harnesses)                        | `cargo test` in den Crates                         |
+| `build_setup.iss` (Inno Setup)                           | `installer/trebuchet.iss`                          |
 
 ### Steam-Backends (`crates/trebuchet-steam`)
 
@@ -88,7 +94,7 @@ Jede Phase endet mit grüner CI und einem Durchgang durch die betroffenen Abschn
 | **3 Boulder** | `lamb client/server`, `kill`, `bot`, Editionsschalter, Strg+C-Helfer | gleiche Kommandozeile wie das C#-Boulder |
 | **4 Discord-Bot** | Befehle, Buttons, Rechte, Statusnachrichten, Audit-, Community- und Mod-Update-Log, Geheimnisse (DPAPI) | Test gegen einen Test-Discord-Server |
 | **5 GUI** | Design „Schatten & Licht“ ✅ ([`DESIGN.md`](DESIGN.md)); alle Panels mit echten Daten, Onboarding, Dialoge, Sprachen (en, de, fr) | jede Funktion der Checkliste ist in der GUI erreichbar |
-| **6 Auslieferung** | Selbst-Update, Absturzbericht, Installer, Umstieg von 0.9.x, Release | Installer ersetzt eine 0.9.x-Installation ohne Datenverlust; C#-Code wird entfernt |
+| **6 Auslieferung** | Selbst-Update, Absturzbericht, Installer, Umstieg von 0.9.x, Release | Installer ersetzt eine 0.9.x-Installation ohne Datenverlust; C#-Code wird entfernt (in `masterinrust` erledigt, die Vorlage bleibt in `master`) |
 
 ---
 

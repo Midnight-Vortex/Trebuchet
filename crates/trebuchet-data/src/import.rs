@@ -144,19 +144,6 @@ pub fn export_text(profile: &ModListProfile, resolve: impl Fn(&str) -> Option<St
     Ok(out)
 }
 
-/// Port of `ModlistImporter.Export(profile, format)`.
-pub fn export_as(
-    profile: &ModListProfile,
-    format: ImportFormat,
-    resolve: impl Fn(&str) -> Option<String>,
-) -> Result<String, ImportError> {
-    match format {
-        ImportFormat::Json => Ok(export_json(profile)),
-        ImportFormat::Txt => export_text(profile, resolve),
-        ImportFormat::Invalid => Err(ImportError::NoImporter),
-    }
-}
-
 /// "Edit as text" of the mod list panel: the text the dialog shows (the resolved file of every mod, or the entry
 /// itself when it cannot be resolved) and the parse of the edited text (`parse_text_import`, repeated by the GUI until
 /// it parses or the user cancels).

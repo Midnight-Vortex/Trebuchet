@@ -323,23 +323,6 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A row with a label, an optional explanation and a switch on the right.
-#[allow(dead_code)] // A building block of DESIGN.md; the settings use the field rows now.
-pub fn toggle_row(ui: &mut Ui, label: &str, hint: Option<&str>, on: &mut bool) -> Response {
-    let p = Palette::current(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(label).font(theme::semibold(13.5)).color(p.text));
-            if let Some(h) = hint {
-                ui.label(RichText::new(h).font(theme::regular(12.0)).color(p.text_muted));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| toggle(ui, on)).inner
-    })
-    .inner
-}
-
 /// Segments to choose one of several options (theme, backend, sort order).
 pub fn segmented(
     ui: &mut Ui,

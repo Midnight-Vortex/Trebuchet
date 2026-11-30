@@ -2,8 +2,9 @@
 
 - Plan und Phasen: `docs/rust-port/PLAN.md`. Prüfliste: `docs/rust-port/FEATURE-PARITY.md`, Einzelheiten in
   `docs/rust-port/FEATURE-INVENTORY.md`.
-- Referenz ist der C#-Code von `master` (bleibt hier liegen, bis alles portiert ist). Verhalten, Standardwerte und
-  Dateiformate von dort übernehmen; nachsehen mit `git show master:<Pfad>`.
+- Referenz ist der C#-Code von `master`; in diesem Branch liegt er nicht mehr (aufgeräumt, nur noch Rust). Verhalten,
+  Standardwerte und Dateiformate von dort übernehmen; nachsehen mit `git show master:<Pfad>`. Die Mod-API (C#-Teil
+  und PHP) steht im Branch `ModAPI` (`git show ModAPI:<Pfad>`), portiert in `crates/trebuchet-modapi`.
 - Steam: steamroom ist das primäre Backend, DepotDownloader das sekundäre; beide hinter `ContentBackend`
   (`crates/trebuchet-steam`), umschaltbar und mit Fallback.
 - **Parität regelmäßig prüfen:** Nach jeder portierten Funktion die Zeile in `FEATURE-PARITY.md` aktualisieren.

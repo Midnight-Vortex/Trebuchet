@@ -54,12 +54,7 @@ pub async fn run(edition: GameEdition, experiment: bool) -> i32 {
         audit: Arc::new(trebuchet_discord::audit::BotAuditLog::new(log_dir, 200)),
     });
     let stop = CancellationToken::new();
-    let ctrl_c = stop.clone();
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            ctrl_c.cancel();
-        }
-    });
+    crate::signals::watch(stop.clone());
     let host = BotHost::new(parts, Arc::new(trebuchet_discord::host::TracingHostLog), BotHostTimings::default());
     let code = host.run(stop).await;
     if let Some(publisher) = modapi {

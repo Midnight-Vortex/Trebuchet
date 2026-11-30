@@ -70,11 +70,6 @@ impl ReqwestTransport {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// A transport using an existing client.
-    pub fn with_client(client: reqwest::Client) -> Self {
-        Self { client }
-    }
 }
 
 impl UpdateTransport for ReqwestTransport {

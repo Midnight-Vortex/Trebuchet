@@ -11,13 +11,11 @@ use crate::depot_config::UgcStatus;
 use crate::downloader::{ContentDownloader, ItemOutcome};
 use crate::instances::{InstanceError, InstanceFs, InstancePaths, ServerInstances};
 use crate::layout::WorkshopLayout;
-use crate::mod_details::{
-    self, IncompatibleMods, ModDetails, PublishedMod, UgcFileStatus, WorkshopChange, ugc_statuses,
-};
+use crate::mod_details::{self, IncompatibleMods, ModDetails, PublishedMod, UgcFileStatus, WorkshopChange};
 use crate::session::SteamroomSession;
 use crate::status::{ModProgress, OperationGate, ProgressHub, StatusError, SteamStatus, app_progress_sink};
 use crate::storage::{self, RemovedMods};
-use crate::webapi::{PublishedFile, SteamWebApi};
+use crate::webapi::SteamWebApi;
 use crate::workshop_search::{self, WorkshopSearchPage, WorkshopSearchRequest};
 use std::collections::HashSet;
 use std::io;
@@ -225,11 +223,6 @@ impl Steam {
         self.cm.disconnect().await;
     }
 
-    /// `Steam.Connected`/`Steam.Disconnected` as a value (only with steamroom).
-    pub fn subscribe_connection(&self) -> Option<watch::Receiver<bool>> {
-        self.session.as_ref().map(|s| s.subscribe())
-    }
-
     // Mods.
 
     /// `Steam.RequestModDetails` (see [`ModDetails::request`]).
@@ -252,16 +245,6 @@ impl Steam {
         self.mods.latest_change(mod_id).await
     }
 
-    /// `Steam.GetPublishedModFiles`.
-    pub fn published_mod_files(&self, files: &[PublishedFile]) -> Vec<PublishedMod> {
-        mod_details::published_mods(&self.layout.load_store(), files)
-    }
-
-    /// `Steam.GetUpdatedUGCFileIDs`.
-    pub fn updated_ugc_file_ids(&self, pairs: &[(u64, u64)]) -> Vec<UgcFileStatus> {
-        ugc_statuses(&self.layout.load_store(), pairs.iter().copied())
-    }
-
     /// `Steam.CheckModsForUpdate` (see [`mod_details::check_mods_for_update`]).
     pub fn check_mods_for_update(&self, mods: &[(u64, u64)]) -> Vec<UgcFileStatus> {
         mod_details::check_mods_for_update(&self.layout, mods)
@@ -270,11 +253,6 @@ impl Steam {
     /// `Steam.GetUGCFileIdsFromStorage`.
     pub fn ugc_file_ids_from_storage(&self) -> Vec<u64> {
         storage::installed_ugc_ids(&self.layout)
-    }
-
-    /// `Steam.ClearUGCFileIdsFromStorage`.
-    pub fn clear_ugc_file_ids_from_storage(&self, ids: &[u64]) -> io::Result<()> {
-        storage::clear_ugc_ids(&self.layout, ids)
     }
 
     /// Installed mods in no mod list and no sync profile (`Operations.CountUnusedMods`).
@@ -485,6 +463,7 @@ mod tests {
     use crate::cm::fake::FakeCm;
     use crate::instances::tests::{FakeFs, install};
     use crate::status::SteamProgress;
+    use crate::webapi::PublishedFile;
     use crate::webapi::{HttpResponse, HttpTransport};
     use async_trait::async_trait;
     use std::path::Path;

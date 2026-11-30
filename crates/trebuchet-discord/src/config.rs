@@ -307,14 +307,6 @@ impl DiscordBotConfig {
         folder.join(Self::file_name(edition))
     }
 
-    /// The settings file in the configuration folder of Trebuchet (`%APPDATA%\totchinuko\trebuchet`), which is created
-    /// when missing (`GetPath`).
-    pub fn default_path(edition: GameEdition) -> Option<PathBuf> {
-        let folder = trebuchet_core::paths::app_config_dir()?;
-        std::fs::create_dir_all(&folder).ok()?;
-        Some(Self::path_in(&folder, edition))
-    }
-
     /// The token file next to the settings: `discord-bot.<edition>.token` (`GetTokenPath`).
     pub fn token_path(settings_path: &Path) -> PathBuf {
         settings_path.with_extension("token")
@@ -328,11 +320,6 @@ impl DiscordBotConfig {
     /// Where the settings are saved.
     pub fn file_path(&self) -> &Path {
         &self.file_path
-    }
-
-    /// Sets where the settings are saved.
-    pub fn set_file_path(&mut self, path: impl Into<PathBuf>) {
-        self.file_path = path.into();
     }
 
     /// Loads the settings the way the bot needs them (`LoadStrict`): a damaged file is an error and stays as it is (it is

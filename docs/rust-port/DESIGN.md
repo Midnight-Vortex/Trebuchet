@@ -103,7 +103,7 @@ blau verschoben, rot gestoppt/abgestürzt).
 | `button` (`Primary`, `Secondary`, `Ghost`, `Danger`), `icon_button` | Hauptaktion in Elixier-Rot mit leichtem Schein; Icon-Buttons mit Tooltip |
 | `pill`, `chip` | Status mit Punkt (pulsiert, solange etwas läuft); kleine Marken für Tags und Zahlen |
 | `segmented` | Auswahl aus wenigen Optionen mit gleitender Markierung (Theme, Downloader, Sortierung) |
-| `toggle`, `toggle_row` | Schalter mit Animation, Zeile mit Erklärung |
+| `toggle` | Schalter mit Animation (Zeilen mit Erklärung: `fields::toggle`) |
 | `progress`, `sparkline`, `stat_tile`, `icon_tile` | Fortschritt mit Verlauf, CPU-Verlauf, Kennzahl-Kacheln |
 | `search_field`, `field`, `caps`, `section_header` | Suche, beschriftete Felder, Abschnittsköpfe |
 | `mod_thumb` | Platzhalterbild aus der Workshop-ID (gleiche ID, gleiche Farbe), bis die Vorschaubilder geladen werden |

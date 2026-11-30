@@ -68,11 +68,6 @@ impl IniParameter {
     pub fn value(&self) -> &str {
         &self.value
     }
-
-    /// Replaces the value (`IniParameter.Value` setter).
-    pub fn set_value(&mut self, value: impl Into<String>) {
-        self.value = value.into();
-    }
 }
 
 impl fmt::Display for IniParameter {
@@ -180,12 +175,6 @@ impl IniSection {
         let comment = valid_comment(comment.into())?;
         self.nodes.push(IniNode::Comment(comment));
         Ok(())
-    }
-
-    /// Inserts a comment or a blank line before the line at `index` (`IniSection.InsertComment`).
-    pub fn insert_comment(&mut self, index: usize, comment: impl Into<String>) -> Result<(), IniError> {
-        let comment = valid_comment(comment.into())?;
-        self.insert_node(index, IniNode::Comment(comment))
     }
 
     fn insert_node(&mut self, index: usize, node: IniNode) -> Result<(), IniError> {
@@ -309,11 +298,6 @@ impl IniDocument {
     /// Every section in file order (`IniDocument.GetSections()`).
     pub fn sections(&self) -> &[IniSection] {
         &self.sections
-    }
-
-    /// The sections with exactly this name, case-sensitive (`IniDocument.GetSections(name)`).
-    pub fn sections_named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a IniSection> {
-        self.sections.iter().filter(move |section| section.name == name)
     }
 
     /// True if a section has this name (`IniDocumentExtensions.HasSection`).

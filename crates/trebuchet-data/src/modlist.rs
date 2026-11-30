@@ -42,11 +42,6 @@ impl ModlistExport {
     pub fn from_profile(profile: &ModListProfile) -> Self {
         ModlistExport { modlist: profile.modlist.clone() }
     }
-
-    /// Port of `SetValues`.
-    pub fn apply_to(&self, profile: &mut ModListProfile) {
-        profile.modlist = self.modlist.clone();
-    }
 }
 
 /// Port of `ModListUtil.TryParseDirectory2ModId`: the name of the folder, or of its parent, is the workshop ID.

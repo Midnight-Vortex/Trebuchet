@@ -158,10 +158,7 @@ pub struct LogSubscription {
     id: u64,
 }
 
-impl LogSubscription {
-    /// Ends the subscription (same as dropping it).
-    pub fn unsubscribe(self) {}
-}
+impl LogSubscription {}
 
 impl Drop for LogSubscription {
     fn drop(&mut self) {
