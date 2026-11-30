@@ -37,7 +37,7 @@ Cargo-Workspace im Wurzelverzeichnis (`Cargo.toml`), Crates unter `crates/`:
 | `TrebuchetLib/DiscordBot/`                               | `trebuchet-discord`                | offen        |
 | `tot-lib/` (Updater, Kommandozeile, Prozesse)            | `trebuchet-core` / eigenes Crate   | offen        |
 | `Boulder/`                                               | `boulder`                          | begonnen     |
-| `Trebuchet/` + `tot-gui-lib/` (Avalonia-GUI)             | `trebuchet-app`                    | offen        |
+| `Trebuchet/` + `tot-gui-lib/` (Avalonia-GUI)             | `trebuchet-app` (egui/eframe)      | Design-Entwurf |
 | `Tests/*` (Regressions-Harnesses)                        | `cargo test` + Integrationstests   | laufend      |
 | `build_setup.iss` (Inno Setup)                           | Inno Setup mit Rust-Binaries       | offen        |
 
@@ -87,16 +87,22 @@ Jede Phase endet mit grüner CI und einem Durchgang durch die betroffenen Abschn
 | **2 Launcher-Kern** | Client/Server starten und stoppen, Argumente, INI-Einträge, Junctions/Saved-Verwaltung, Instanzen, Zeitpläne, Warnungen, Absturz-Neustart, RCON, Source Query, Logs/Konsole, Sequenzen, Backups, Webhooks, REST | Server läuft unter Rust-Trebuchet einen Tag mit Zeitplan-Neustart und Mod-Update |
 | **3 Boulder** | `lamb client/server`, `kill`, `bot`, Editionsschalter, Strg+C-Helfer | gleiche Kommandozeile wie das C#-Boulder |
 | **4 Discord-Bot** | Befehle, Buttons, Rechte, Statusnachrichten, Audit-, Community- und Mod-Update-Log, Geheimnisse (DPAPI) | Test gegen einen Test-Discord-Server |
-| **5 GUI** | alle Panels, Onboarding, Dialoge, Sprachen, helles/dunkles Design | jede Funktion der Checkliste ist in der GUI erreichbar |
+| **5 GUI** | Design „Schatten & Licht“ ✅ ([`DESIGN.md`](DESIGN.md)); alle Panels mit echten Daten, Onboarding, Dialoge, Sprachen (en, de, fr) | jede Funktion der Checkliste ist in der GUI erreichbar |
 | **6 Auslieferung** | Selbst-Update, Absturzbericht, Installer, Umstieg von 0.9.x, Release | Installer ersetzt eine 0.9.x-Installation ohne Datenverlust; C#-Code wird entfernt |
 
 ---
 
+## Entscheidungen
+
+- **GUI-Framework: egui/eframe** (MIT/Apache, ein Binary, schnell für viele Live-Anzeigen wie Dashboard, Konsolen,
+  Countdowns). iced wäre aufwendiger, Slint passt mit seiner Lizenz nicht ohne Weiteres zu GPL-2.0.
+  Das Design steht in [`DESIGN.md`](DESIGN.md).
+
 ## Offene Entscheidungen
 
-1. **GUI-Framework.** Empfehlung: **egui/eframe** (MIT/Apache, ein Binary, schnell für viele Live-Anzeigen wie
-   Dashboard, Konsolen, Countdowns). Alternativen: **iced** (MIT, Elm-Architektur, aufwendiger) oder **Slint**
-   (deklarativ wie XAML, aber GPLv3 bzw. eigene Lizenz, das passt nicht ohne Weiteres zu GPL-2.0).
+1. **Fenstertitelleiste:** Das Original zeichnet eine eigene Titelleiste mit Steam-Widget. Der Entwurf nutzt die
+   Titelleiste von Windows und zeigt Steam in der Navigation; eine eigene Leiste ist mit egui möglich (ohne Rahmen,
+   Ziehen und Größenänderung selbst gebaut).
 2. **Auslieferung von DepotDownloader:** im Installer mitliefern (GPL-2.0, Quelle verlinken) oder nur einen Pfad
    in den Einstellungen anbieten.
 3. **Lizenz der Rust-Crates:** vorerst `GPL-2.0-only` wie `LICENSE.txt`.

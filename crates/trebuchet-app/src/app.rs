@@ -1,0 +1,516 @@
+//! The window: navigation on the left (as in the original: content panels on top, operation panels below),
+//! the Steam widget at the bottom of the navigation, the active panel on the right.
+
+use crate::demo::Demo;
+use crate::i18n::Lang;
+use crate::panels;
+use crate::theme::{self, Palette, ThemeMode, tint};
+use crate::widgets::{self, Tone, radial_glow, sid, vertical_gradient};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui_phosphor::regular as icon;
+use std::path::PathBuf;
+use trebuchet_core::GameEdition;
+use trebuchet_steam::BackendSettings;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelId {
+    Mods,
+    GameSaves,
+    Sync,
+    ServerSaves,
+    Consoles,
+    Dashboard,
+    DiscordBot,
+    Toolbox,
+    Settings,
+}
+
+impl PanelId {
+    pub const TOP: [PanelId; 5] = [Self::Mods, Self::GameSaves, Self::Sync, Self::ServerSaves, Self::Consoles];
+    pub const BOTTOM: [PanelId; 4] = [Self::Dashboard, Self::DiscordBot, Self::Toolbox, Self::Settings];
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Mods => icon::PUZZLE_PIECE,
+            Self::GameSaves => icon::GAME_CONTROLLER,
+            Self::Sync => icon::ARROWS_CLOCKWISE,
+            Self::ServerSaves => icon::HARD_DRIVES,
+            Self::Consoles => icon::TERMINAL_WINDOW,
+            Self::Dashboard => icon::SQUARES_FOUR,
+            Self::DiscordBot => icon::DISCORD_LOGO,
+            Self::Toolbox => icon::TOOLBOX,
+            Self::Settings => icon::GEAR_SIX,
+        }
+    }
+
+    /// Labels of the original (`Resources.PanelMods` …).
+    pub fn label(self, l: Lang) -> &'static str {
+        match self {
+            Self::Mods => "Mods",
+            Self::GameSaves => l.t("Spiel-Speicherstände", "Game Saves"),
+            Self::Sync => l.t("Synchronisieren", "Synchronize"),
+            Self::ServerSaves => l.t("Server-Speicherstände", "Server Saves"),
+            Self::Consoles => l.t("Serverkonsole", "Server Consoles"),
+            Self::Dashboard => "Dashboard",
+            Self::DiscordBot => "Discord-Bot",
+            Self::Toolbox => l.t("Werkzeugkiste", "Toolbox"),
+            Self::Settings => l.t("Einstellungen", "Settings"),
+        }
+    }
+
+    pub fn subtitle(self, l: Lang) -> &'static str {
+        match self {
+            Self::Mods => l.t("Mod-Listen, Workshop und Ladereihenfolge", "Mod lists, workshop and load order"),
+            Self::GameSaves => {
+                l.t("Profile des Spiels, Grafik und Verbindungen", "Game profiles, graphics and connections")
+            }
+            Self::Sync => l.t("Listen von einer Steam-Sammlung oder Adresse", "Lists from a Steam collection or URL"),
+            Self::ServerSaves => {
+                l.t("Welten, Neustarts, Warnungen und Backups", "Worlds, restarts, warnings and backups")
+            }
+            Self::Consoles => l.t("Logs, RCon und Spieler deiner Server", "Logs, RCon and players of your servers"),
+            Self::Dashboard => l.t("Alles auf einen Blick", "Everything at a glance"),
+            Self::DiscordBot => l.t("Server aus Discord steuern, sicher", "Control servers from Discord, safely"),
+            Self::Toolbox => l.t("Aufräumen und Wartung", "Cleaning up and maintenance"),
+            Self::Settings => {
+                l.t("Darstellung, Downloads, Updates und Verzeichnisse", "Appearance, downloads, updates and folders")
+            }
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "mods" => Self::Mods,
+            "gamesaves" | "saves" => Self::GameSaves,
+            "sync" => Self::Sync,
+            "serversaves" => Self::ServerSaves,
+            "consoles" | "console" => Self::Consoles,
+            "dashboard" => Self::Dashboard,
+            "discord" | "bot" => Self::DiscordBot,
+            "toolbox" => Self::Toolbox,
+            "settings" => Self::Settings,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct ModsView {
+    pub list: usize,
+    pub search: String,
+    pub sort: usize,
+}
+
+pub struct ConsoleView {
+    pub server: usize,
+    pub tab: usize,
+    pub input: String,
+    pub method: usize,
+    pub filters: [bool; 3],
+    pub autoscroll: bool,
+}
+
+pub struct SettingsView {
+    pub auto_update: usize,
+    pub data_dir: String,
+    pub depot_path: String,
+    pub keep_awake: bool,
+    pub warn_on_kill: bool,
+    pub restart_after_crash: bool,
+}
+
+pub struct ClientView {
+    pub save: usize,
+    pub modlist: usize,
+    pub battleye: bool,
+    pub running: bool,
+}
+
+/// Everything the panels show and change.
+pub struct AppState {
+    pub lang: Lang,
+    pub theme: ThemeMode,
+    pub edition: GameEdition,
+    pub folded: bool,
+    pub panel: PanelId,
+    pub backend: BackendSettings,
+    pub demo: Demo,
+    pub mods: ModsView,
+    pub console: ConsoleView,
+    pub settings: SettingsView,
+    pub client: ClientView,
+}
+
+/// Start options (`--theme`, `--panel`, `--screenshot` …), see `main.rs`.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub theme: ThemeMode,
+    pub lang: Lang,
+    pub panel: Option<PanelId>,
+    pub edition: GameEdition,
+    pub folded: bool,
+    pub screenshot: Option<PathBuf>,
+    pub scale: f32,
+}
+
+pub struct TrebuchetApp {
+    state: AppState,
+    applied_theme: Option<ThemeMode>,
+    screenshot: Option<PathBuf>,
+    frame: u32,
+    requested: bool,
+}
+
+impl TrebuchetApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
+        theme::install_styles(&cc.egui_ctx);
+        if options.scale > 0.0 && (options.scale - 1.0).abs() > f32::EPSILON {
+            cc.egui_ctx.set_zoom_factor(options.scale);
+        }
+        let state = AppState {
+            lang: options.lang,
+            theme: options.theme,
+            edition: options.edition,
+            folded: options.folded,
+            panel: options.panel.unwrap_or(PanelId::Dashboard),
+            backend: BackendSettings::default(),
+            demo: Demo::new(),
+            mods: ModsView::default(),
+            console: ConsoleView {
+                server: 0,
+                tab: 0,
+                input: String::new(),
+                method: 1,
+                filters: [true, true, true],
+                autoscroll: true,
+            },
+            settings: SettingsView {
+                auto_update: 2,
+                data_dir: r"C:\ProgramData\totchinuko\trebuchet".into(),
+                depot_path: String::new(),
+                keep_awake: true,
+                warn_on_kill: true,
+                restart_after_crash: true,
+            },
+            client: ClientView { save: 0, modlist: 0, battleye: false, running: false },
+        };
+        Self { state, applied_theme: None, screenshot: options.screenshot, frame: 0, requested: false }
+    }
+
+    /// `--screenshot`: render a few frames, save the window as PNG and close.
+    fn handle_screenshot(&mut self, ui: &Ui) {
+        let Some(path) = self.screenshot.clone() else { return };
+        self.frame += 1;
+        ui.ctx().request_repaint();
+        if !self.requested && self.frame >= 12 {
+            self.requested = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        let image = ui.input(|i| {
+            i.raw.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = image {
+            let [w, h] = image.size;
+            let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|img| img.save(&path)) {
+                Some(Ok(())) => tracing::info!("screenshot saved to {}", path.display()),
+                Some(Err(e)) => tracing::error!("cannot save screenshot: {e}"),
+                None => tracing::error!("screenshot has an unexpected size"),
+            }
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl eframe::App for TrebuchetApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if self.applied_theme != Some(self.state.theme) {
+            ui.ctx().set_theme(self.state.theme.preference());
+            self.applied_theme = Some(self.state.theme);
+        }
+        let p = Palette::current(ui.ctx());
+        let state = &mut self.state;
+
+        let fold = ui.ctx().animate_bool_with_time(sid("fold"), state.folded, 0.18);
+        let width = egui::lerp(240.0..=76.0, fold);
+        egui::Panel::left("navigation")
+            .resizable(false)
+            .exact_size(width)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(12, 16)))
+            .show(ui, |ui| sidebar(ui, state, fold > 0.5));
+
+        egui::CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
+            let rect = ui.max_rect();
+            // The edge of the navigation, and the ambient light: ember in Schatten, morning light in Licht.
+            ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, p.border));
+            let glow = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 260.0));
+            vertical_gradient(ui.painter(), glow, tint(p.glow, if p.dark { 0.07 } else { 0.16 }), Color32::TRANSPARENT);
+            radial_glow(
+                ui.painter(),
+                pos2(rect.left() + 120.0, rect.top() + 20.0),
+                260.0,
+                tint(p.glow, if p.dark { 0.08 } else { 0.14 }),
+            );
+
+            Frame::new()
+                .inner_margin(Margin { left: 32, right: 32, top: 24, bottom: 8 })
+                .show(ui, |ui| topbar(ui, state));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: 32, right: 32, top: 8, bottom: 32 }).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    panels::show(ui, state);
+                });
+            });
+        });
+
+        self.handle_screenshot(ui);
+    }
+}
+
+fn sidebar(ui: &mut Ui, s: &mut AppState, folded: bool) {
+    let p = Palette::current(ui.ctx());
+    let l = s.lang;
+    let time = ui.input(|i| i.time) as f32;
+    let download = s.demo.download;
+
+    // Logo: the elixir fills while Steam downloads.
+    ui.horizontal(|ui| {
+        if folded {
+            ui.add_space((ui.available_width() - 40.0) / 2.0);
+        } else {
+            ui.add_space(4.0);
+        }
+        let level = download.map(|(_, prog, ..)| 0.3 + 0.55 * prog).unwrap_or(0.62);
+        crate::logo::flask(ui, 40.0, level, time);
+        if download.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        }
+        if !folded {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(2.0);
+                ui.label(RichText::new("Trebuchet").font(theme::bold(19.0)).color(p.text));
+                ui.label(
+                    RichText::new(format!("Tot! · {}", s.edition.display_name()))
+                        .font(theme::regular(11.5))
+                        .color(p.text_muted),
+                );
+            });
+        }
+    });
+    ui.add_space(22.0);
+
+    let mods_badge = s.demo.count(|m| m.status != crate::demo::ModStatus::UpToDate);
+    for panel in PanelId::TOP {
+        let badge = (panel == PanelId::Mods && mods_badge > 0).then(|| (mods_badge.to_string(), Tone::Warning));
+        if nav_item(ui, panel.icon(), panel.label(l), s.panel == panel, folded, badge).clicked() {
+            s.panel = panel;
+        }
+    }
+
+    // The lower group sits at the bottom: push it down by the height it had in the last frame.
+    let height_id = sid(("bottom-group", folded));
+    let last_height = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(330.0);
+    ui.add_space((ui.available_height() - last_height).max(12.0));
+    let start = ui.cursor().top();
+    for panel in PanelId::BOTTOM {
+        let badge = (panel == PanelId::Dashboard).then(|| ("2".to_string(), Tone::Success));
+        if nav_item(ui, panel.icon(), panel.label(l), s.panel == panel, folded, badge).clicked() {
+            s.panel = panel;
+        }
+    }
+    ui.add_space(14.0);
+    steam_widget(ui, s, folded);
+    ui.add_space(6.0);
+    let glyph = if folded { icon::CARET_DOUBLE_RIGHT } else { icon::CARET_DOUBLE_LEFT };
+    let label = if folded { l.t("Menü ausklappen", "Expand menu") } else { l.t("Menü einklappen", "Collapse menu") };
+    if nav_item(ui, glyph, label, false, folded, None).clicked() {
+        s.folded = !s.folded;
+    }
+    let height = ui.min_rect().bottom().max(ui.cursor().top()) - start;
+    if (height - last_height).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
+        ui.ctx().request_repaint();
+    }
+}
+
+fn nav_item(
+    ui: &mut Ui,
+    glyph: &str,
+    label: &str,
+    active: bool,
+    folded: bool,
+    badge: Option<(String, Tone)>,
+) -> egui::Response {
+    let p = Palette::current(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let t = ui.ctx().animate_bool_with_time(response.id, active, 0.15);
+    let painter = ui.painter();
+    let hovered = response.hovered();
+    if t > 0.0 {
+        painter.rect_filled(rect, CornerRadius::same(10), tint(p.accent, (if p.dark { 0.16 } else { 0.11 }) * t));
+        let bar =
+            Rect::from_min_max(pos2(rect.left(), rect.top() + 10.0), pos2(rect.left() + 3.0, rect.bottom() - 10.0));
+        painter.rect_filled(bar, CornerRadius::same(2), tint(p.accent, t));
+    } else if hovered {
+        painter.rect_filled(rect, CornerRadius::same(10), tint(p.raised, if p.dark { 0.8 } else { 0.9 }));
+    }
+    let fg = if active {
+        p.accent
+    } else if hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    let icon_x = if folded { rect.center().x } else { rect.left() + 22.0 };
+    // The active panel shows its icon filled.
+    let icon_font = if active { theme::icon_fill(19.0) } else { egui::FontId::proportional(19.0) };
+    painter.text(pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, glyph, icon_font, fg);
+    if !folded {
+        let font = if active { theme::semibold(13.5) } else { theme::regular(13.5) };
+        let color = if active || hovered { p.text } else { p.text_muted };
+        painter.text(pos2(rect.left() + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font, color);
+    }
+    if let Some((text, tone)) = badge {
+        let color = tone.color(p);
+        if folded {
+            painter.circle_filled(pos2(rect.center().x + 11.0, rect.top() + 11.0), 4.0, color);
+        } else {
+            let galley = painter.layout_no_wrap(text, theme::semibold(11.0), color);
+            let size = vec2((galley.size().x + 12.0).max(22.0), 20.0);
+            let r = Rect::from_center_size(pos2(rect.right() - 10.0 - size.x / 2.0, rect.center().y), size);
+            painter.rect_filled(r, CornerRadius::same(10), p.soft(color));
+            painter.galley(r.center() - galley.size() / 2.0, galley, color);
+        }
+    }
+    let response = if folded { response.on_hover_text(label) } else { response };
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Steam state, the active download backend and the running download.
+fn steam_widget(ui: &mut Ui, s: &mut AppState, folded: bool) {
+    let p = Palette::current(ui.ctx());
+    if folded {
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon::STEAM_LOGO,
+            egui::FontId::proportional(22.0),
+            p.text_muted,
+        );
+        ui.painter().circle_filled(pos2(rect.center().x + 10.0, rect.center().y - 10.0), 4.0, p.success);
+        if let Some((title, prog, ..)) = s.demo.download {
+            let r = 17.0;
+            let c = rect.center();
+            let arc: Vec<_> = (0..=40)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * prog * i as f32 / 40.0;
+                    c + vec2(a.cos(), a.sin()) * r
+                })
+                .collect();
+            ui.painter().add(egui::Shape::line(arc, Stroke::new(2.5, p.accent)));
+            response.on_hover_text(format!("{title} · {:.0} %", prog * 100.0));
+        }
+        return;
+    }
+    Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            steam_card(ui, s);
+        });
+}
+
+fn steam_card(ui: &mut Ui, s: &mut AppState) {
+    let p = Palette::current(ui.ctx());
+    let l = s.lang;
+    ui.set_width(ui.available_width());
+    ui.spacing_mut().item_spacing.y = 6.0;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(icon::STEAM_LOGO).size(18.0).color(p.text));
+        ui.label(RichText::new("Steam").font(theme::semibold(13.5)).color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(l.t("verbunden", "connected")).font(theme::regular(11.5)).color(p.success));
+            let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 3.5, p.success);
+        });
+    });
+    ui.horizontal(|ui| {
+        widgets::chip(ui, Tone::Accent, widgets::backend_name(s.backend.primary));
+        if s.backend.fallback {
+            ui.label(
+                RichText::new(format!(
+                    "{}  {}",
+                    icon::ARROW_BEND_DOWN_LEFT,
+                    widgets::backend_name(s.backend.primary.other())
+                ))
+                .font(theme::regular(11.0))
+                .color(p.text_faint),
+            )
+            .on_hover_text(
+                l.t("Ersatz, wenn der erste Downloader scheitert", "Fallback when the first downloader fails"),
+            );
+        }
+    });
+    if let Some((title, prog, done, total, speed)) = s.demo.download {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).font(theme::semibold(12.0)).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{:.0} %", prog * 100.0)).font(theme::semibold(12.0)).color(p.accent));
+            });
+        });
+        widgets::progress(ui, prog, p.accent, ui.available_width());
+        ui.horizontal(|ui| {
+            let text = match l {
+                Lang::De => format!("{done} von {total} Mods · {speed:.1} MB/s").replace('.', ","),
+                Lang::En => format!("{done} of {total} mods · {speed:.1} MB/s"),
+            };
+            ui.label(RichText::new(text).font(theme::regular(11.0)).color(p.text_faint));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let r = ui.add(egui::Button::new(RichText::new(icon::X).size(13.0).color(p.text_muted)).frame(false));
+                if r.on_hover_text(l.t("Abbrechen", "Cancel")).clicked() {
+                    s.demo.download = None;
+                }
+            });
+        });
+    }
+}
+
+fn topbar(ui: &mut Ui, s: &mut AppState) {
+    let p = Palette::current(ui.ctx());
+    let l = s.lang;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(RichText::new(s.panel.label(l)).font(theme::bold(27.0)).color(p.text));
+            ui.label(RichText::new(s.panel.subtitle(l)).font(theme::regular(13.5)).color(p.text_muted));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let mut selected = if ui.ctx().theme() == egui::Theme::Dark { 0 } else { 1 };
+            let options = [(icon::MOON_STARS, l.t("Schatten", "Shadow")), (icon::SUN, l.t("Licht", "Light"))];
+            if widgets::segmented(ui, "theme", &options, &mut selected).changed() {
+                s.theme = if selected == 0 { ThemeMode::Schatten } else { ThemeMode::Licht };
+            }
+            let lang = match l {
+                Lang::De => "DE",
+                Lang::En => "EN",
+            };
+            if widgets::button(ui, widgets::Kind::Ghost, Some(icon::TRANSLATE), lang)
+                .on_hover_text(l.t("Sprache wechseln", "Switch language"))
+                .clicked()
+            {
+                s.lang = if l == Lang::De { Lang::En } else { Lang::De };
+            }
+        });
+    });
+    ui.add_space(14.0);
+}

@@ -1,0 +1,26 @@
+[package]
+name = "trebuchet-app"
+description = "Trebuchet desktop app (port of the Avalonia GUI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "trebuchet"
+path = "src/main.rs"
+
+[dependencies]
+trebuchet-core.workspace = true
+trebuchet-steam.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-phosphor.workspace = true
+image.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

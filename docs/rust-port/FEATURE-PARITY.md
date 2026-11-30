@@ -12,6 +12,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Phase | ⬜ | 🟡 | ✅ |
 |-------|----|----|----|
 | Stand nach Phase 0 (87 Abschnitte) | 76 | 11 | 0 |
+| Stand nach dem Design-Entwurf | 70 | 17 | 0 |
 
 ---
 
@@ -128,20 +129,20 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| Hauptfenster (Menü, Steam-Widget, Verfügbarkeit der Panels) | ⬜ | | GUI-Framework noch zu entscheiden |
-| Panel Mods | ⬜ | | |
+| Hauptfenster (Menü, Steam-Widget, Verfügbarkeit der Panels) | 🟡 | `trebuchet-app::app` | Navigation oben/unten, einklappbar, Steam-Widget mit Backend und Download; Verfügbarkeit der Panels fehlt ([DESIGN.md](DESIGN.md)) |
+| Panel Mods | 🟡 | `panels/mods.rs` | Design mit Beispieldaten: Status, Größe, Fortschritt, Suche, Sortierung nur Ansicht. Fehlt: echte Listen, Drag & Drop, Datei-Menü, Workshop-Suche |
 | Panel Game Saves | ⬜ | | |
 | Panel Synchronize | ⬜ | | |
 | Panel Server Saves | ⬜ | | |
-| Panel Server Consoles | ⬜ | | |
-| Panel Dashboard | ⬜ | | |
+| Panel Server Consoles | 🟡 | `panels/console.rs` | Design: Server-Auswahl, Tabs, Quellen-Filter, Senden mit Methode. Fehlt: echte Logs, RCon, Verlauf, Pop-out, INI-Editor |
+| Panel Dashboard | 🟡 | `panels/dashboard.rs` | Design: Kennzahlen, Spiel-Karte, Server-Karten mit Zuständen, Banner, Aktionen. Fehlt: Launcher, Dialoge (Verzögerung, Pause) |
 | Panel Discord Bot | ⬜ | | |
 | Panel Toolbox | ⬜ | | |
-| Panel Settings | ⬜ | | Neu: Auswahl steamroom/DepotDownloader, Fallback, Pfad zu DepotDownloader |
+| Panel Settings | 🟡 | `panels/settings.rs` | Design inkl. Auswahl steamroom/DepotDownloader, Fallback, Pfad, parallele Downloads (an `BackendSettings` gebunden). Fehlt: Speichern, Installationen, Instanzanzahl, Autostart |
 | Einstellungsfelder (alle Arten, Standard + Zurücksetzen) | ⬜ | | |
 | Onboarding und Dialoge (Startablauf, Spieler/Server-Admin/Modder) | ⬜ | | |
 | Fenster (Editionsauswahl, Workshop-Suche, Sequenz-Editor, Konsolen-Pop-out, Bot-Hilfe, Absturz) | ⬜ | | |
-| Gemeinsame Steuerelemente (Titelleiste, Dauer, Tags, Drag & Drop, Designs hell/dunkel) | ⬜ | | |
+| Gemeinsame Steuerelemente (Titelleiste, Dauer, Tags, Drag & Drop, Designs hell/dunkel) | 🟡 | `widgets.rs`, `theme.rs` | Themes Schatten/Licht/System, Buttons, Pills, Chips, Schalter, Segmente, Fortschritt. Fehlt: eigene Titelleiste, Dauer-Feld, Tag-Suche, Drag & Drop |
 
 ## 11. Tests, CI, Installer
 

@@ -8,6 +8,7 @@ members = [
     "crates/trebuchet-core",
     "crates/trebuchet-steam",
     "crates/boulder",
+    "crates/trebuchet-app",
 ]
 
 [workspace.package]
@@ -24,6 +25,13 @@ trebuchet-steam = { path = "crates/trebuchet-steam" }
 # Steam: steamroom is the primary backend, an external DepotDownloader the secondary one.
 steamroom = "0.3"
 steamroom-client = "0.3"
+
+# GUI: egui/eframe (MIT/Apache), Phosphor icons (MIT; the crate gives the names, the fonts are in
+# crates/trebuchet-app/assets/fonts), Inter font (OFL, same folder).
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = "0.36"
+egui-phosphor = { version = "0.14", default-features = false, features = ["regular"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 anyhow = "1"
 async-trait = "0.1"
