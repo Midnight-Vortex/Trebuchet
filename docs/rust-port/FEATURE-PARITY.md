@@ -52,7 +52,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Client-Start (Sperre, `GameSaved`-Junction, INI, Auto-Connect, Modlisten-Datei in `%TEMP%`, Argumente, echten Prozess finden, Priorität/Affinität, Steam muss laufen) | ⬜ | | |
 | Client-INI-Einträge (Tabelle) und Konsolen-Hotkey in `Input.ini` (textuell, atomar, Encoding) | 🟡 | `trebuchet-ini` (`client`, `console_hotkey`) | Alle Einträge und Eigenheiten portiert, Yuu.Ini-Verhalten aus dessen Quelle, 64 Tests im Crate. Fehlt: Aufruf beim Spielstart (Launcher) |
 | Spieldatei-Verwaltung (`Saved`-Zustände, Import, Rollback, Elevation, Junction-Reparatur) | ⬜ | | |
-| Kopier-Engine (4–8 Worker, Lastregelung, 300 MB/s-Budget, Temp-Dateien, Abbruch) | ⬜ | | |
+| Kopier-Engine (4–8 Worker, Lastregelung, 300 MB/s-Budget, Temp-Dateien, Abbruch) | 🟡 | `trebuchet-os::copy`, `metrics` | Alle Regeln und DirectoryCopyChecks portiert (Linux-Tests grün). Fehlt: Lauf auf Windows (CI), Anbindung |
 | Verzeichnis für Saves und Profile verschieben (Prüfungen, Marker, Vergleich, Aufräumen, Startschutz) | ⬜ | | |
 | Datenverzeichnis (`Config.DataDirectory`, Standard `%ProgramData%\totchinuko\trebuchet`) | 🟡 | `trebuchet-core::paths`, `boulder --data-dir` | Standardpfad und Workshop-Layout; Einstellung und Prüfung fehlen |
 
@@ -123,7 +123,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Logging (App-Log, Rotation, Debug-Modus, Speicher-Ring) | 🟡 | `trebuchet-support::logging` | Serilog-Dateinamen, Rotation und Aufbewahrung, Zeilenformat, Server-Log-Zeilen ausgeschlossen, Debug-Log, Ring der letzten 100, Boulder-Log mit Konsole; Tests. Fehlt: Anbindung in App und Boulder |
 | Sprachen (en, de, fr; Auswahl beim ersten Start) | ⬜ | | fr ist im Original unvollständig |
 | Einstellungsdateien und Ordnerlayout, Upgrade von alter Installation | 🟡 | `trebuchet-core::paths`, `trebuchet-support::legacy`, `trebuchet-migrate` | Ordner- und Dateinamen, Umstieg von `Live.Config.json` (Umwandlung und Plan wie im Original, alte Logs werden gelöscht), Umzug & Sicherung. Fehlt: Lesen/Schreiben der Einstellungen (trebuchet-data), Dialog beim Start |
-| Windows-spezifisch (Junctions, Reparse-Ketten, WMI, Strg+C-Helfer, DPAPI, Wachhalten, Autostart, Elevation, Fokus, ACL, Systemlast, Hänger-Probe, Explorer) | ⬜ | | Eigenes Modul hinter einer Schnittstelle |
+| Windows-spezifisch (Junctions, Reparse-Ketten, WMI, Strg+C-Helfer, DPAPI, Wachhalten, Autostart, Elevation, Fokus, ACL, Systemlast, Hänger-Probe, Explorer) | 🟡 | `trebuchet-os` | Alles portiert (Prozesse über Toolhelp statt WMI), Linux-Ersatz wo sinnvoll, 60 SAFETY-Kommentare. Fehlt: echter Windows-Testlauf (CI), Anbindung |
 
 ## 10. GUI
 

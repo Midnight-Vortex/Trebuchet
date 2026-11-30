@@ -45,10 +45,12 @@ pub fn can_replace_files_in(folder: &Path) -> bool {
     };
     for entry in entries {
         let Ok(entry) = entry else { return false };
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+        let path = entry.path();
+        // `Directory.EnumerateFiles`: folders, junctions included, are not files.
+        if crate::links::dir_exists(&path) {
             continue;
         }
-        if open_exclusive(&entry.path()).is_err() {
+        if open_exclusive(&path).is_err() {
             return false;
         }
     }
@@ -155,8 +157,9 @@ mod tests {
         fs::create_dir_all(mods.join("sub")).unwrap();
         let pak = mods.join("Mod.pak");
         fs::write(&pak, "data").unwrap();
+        crate::links::make_directory_link(&mods.join("linked"), &mods.join("sub")).unwrap();
         assert!(!is_file_in_use(&pak));
-        assert!(can_replace_files_in(&mods));
+        assert!(can_replace_files_in(&mods), "folders and linked folders are not files");
         {
             let _held = open_exclusive(&pak).unwrap();
             assert!(is_file_in_use(&pak));

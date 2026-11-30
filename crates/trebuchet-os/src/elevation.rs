@@ -53,7 +53,7 @@ pub fn restart_process(executable: &Path, arguments: &[String], as_admin: bool) 
 /// [`restart_process`] for this program with its own arguments and the edition switches ([`restart_arguments`]).
 pub fn restart_current(edition: GameEdition, as_admin: bool) -> io::Result<()> {
     let executable = std::env::current_exe()?;
-    let current: Vec<String> = std::env::args().skip(1).collect();
+    let current: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     restart_process(&executable, &restart_arguments(&current, edition), as_admin)
 }
 

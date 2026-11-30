@@ -104,7 +104,8 @@ impl CopyError {
 }
 
 /// `DirectoryCopy.CopyAsync` (and `Tools.DeepCopyAsync`): copies the contents of `source` into `destination` on the
-/// blocking thread pool. A token cancelled before the start creates nothing; dropping the future cancels the job.
+/// blocking thread pool of the current Tokio runtime. A token cancelled before the start creates nothing; dropping
+/// the future cancels the job.
 pub async fn copy_directory(
     source: impl Into<PathBuf>,
     destination: impl Into<PathBuf>,
