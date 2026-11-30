@@ -21,13 +21,12 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# A folder of its own for each download of the zipped setup (`update::GithubUpdater::download_update`).
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Turns on the ANSI colours of the Boulder console on Windows 10+ (safe wrapper around SetConsoleMode).
 nu-ansi-term = "0.50.3"
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

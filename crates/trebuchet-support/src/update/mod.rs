@@ -6,6 +6,10 @@
 //! `application/x-msdownload` is the candidate; its version comes from the release name. If it is newer, the GUI
 //! shows the release notes of every newer release; on accept the installer is downloaded into `%TEMP%` with
 //! progress and started, and Trebuchet exits. Failures are logged and ignored.
+//!
+//! The Rust version reads only its own releases (`rust-v<version>` tags, no drafts, no test builds such as
+//! `rust-v0.11.0-rc1`; see [`find_rust_update`]). Its setup is a ZIP file: it is downloaded into a new folder of its
+//! own in `%TEMP%`, must have the size the release lists, and only its `Trebuchet*Setup*.exe` is unpacked and started.
 
 pub mod github;
 pub mod transport;
@@ -81,7 +85,9 @@ pub async fn download_and_start_installer<T: UpdateTransport>(
     }
 }
 
-/// Starts the downloaded installer without a shell (`UseShellExecute = false`, no arguments).
+/// Starts the downloaded installer without a shell (`UseShellExecute = false`, no arguments). It is the file
+/// [`GithubUpdater::download_update`] returned: checked for its size and, from a ZIP setup, only a
+/// `Trebuchet*Setup*.exe` unpacked into a new folder.
 pub fn start_installer(installer: &Path) -> io::Result<()> {
     std::process::Command::new(installer).spawn().map(drop)
 }
@@ -268,6 +274,85 @@ mod tests {
         assert!(broken.download_update(&update, dir.path(), &mut |_| {}).await.is_err());
         assert!(!path.exists(), "a broken download leaves no file");
         assert!(!download_and_start_installer(&broken, &update, dir.path(), &mut |_| {}).await);
+    }
+
+    fn update_from(url: &str, size: u64) -> UpdateInfo {
+        UpdateInfo {
+            name: "Trebuchet in Rust (Vorschau) rust-v0.10.1".into(),
+            version: AppVersion::parse("0.10.1"),
+            body: String::new(),
+            date: None,
+            url: url.into(),
+            size,
+        }
+    }
+
+    fn zip_with(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, content) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(content).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn a_download_of_another_size_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://github.com/o/r/releases/download/v0.9.40/Trebuchet-Setup-0.9.40.exe";
+        let updater = updater(FakeTransport { body: b"MZ12345".to_vec(), ..Default::default() });
+        for size in [8, 6, 0] {
+            let result = updater.download_update(&update_from(url, size), dir.path(), &mut |_| {}).await;
+            assert!(
+                matches!(result, Err(UpdateError::SizeMismatch { expected, received: 7 }) if expected == size),
+                "{result:?}"
+            );
+            assert!(names_in(dir.path()).is_empty(), "nothing is left behind");
+        }
+        let zipped = zip_with(&[("Trebuchet-Rust-Setup.exe", b"MZ")]);
+        let size = zipped.len() as u64 + 1;
+        let updater = self::updater(FakeTransport { body: zipped, ..Default::default() });
+        let url = "https://github.com/o/r/releases/download/rust-v0.10.1/Trebuchet-Rust-Setup.zip";
+        assert!(updater.download_update(&update_from(url, size), dir.path(), &mut |_| {}).await.is_err());
+        assert!(names_in(dir.path()).is_empty(), "the folder of the download is removed");
+    }
+
+    #[tokio::test]
+    async fn the_zipped_setup_is_unpacked_into_a_folder_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        // Left in the shared folder by someone else: neither used nor touched.
+        std::fs::write(dir.path().join("Trebuchet-Rust-Setup.exe"), "planted").unwrap();
+        std::fs::write(dir.path().join("Trebuchet-Rust-Setup.zip"), "planted").unwrap();
+        let url = "https://github.com/o/r/releases/download/rust-v0.10.1/Trebuchet-Rust-Setup.zip";
+        let zipped =
+            zip_with(&[("readme.txt", b"x"), ("helper.exe", b"MZhelper"), ("Trebuchet-Rust-Setup.exe", b"MZsetup")]);
+        let size = zipped.len() as u64;
+        let updater = GithubUpdater::rust_channel(FakeTransport { body: zipped, ..Default::default() });
+        let installer = updater.download_update(&update_from(url, size), dir.path(), &mut |_| {}).await.unwrap();
+        assert_eq!(installer.file_name().unwrap(), "Trebuchet-Rust-Setup.exe");
+        assert_eq!(std::fs::read(&installer).unwrap(), b"MZsetup");
+        let run_dir = installer.parent().unwrap();
+        assert_eq!(run_dir.parent(), Some(dir.path()));
+        assert!(run_dir.file_name().unwrap().to_string_lossy().starts_with("Trebuchet-Update-"));
+        assert_eq!(names_in(run_dir), ["Trebuchet-Rust-Setup.exe"], "only the setup, the archive is removed");
+        assert_eq!(std::fs::read_to_string(dir.path().join("Trebuchet-Rust-Setup.exe")).unwrap(), "planted");
+        assert_eq!(std::fs::read_to_string(dir.path().join("Trebuchet-Rust-Setup.zip")).unwrap(), "planted");
+
+        // An archive without a Trebuchet setup: refused, and its folder is removed again.
+        let other = zip_with(&[("Setup.exe", b"MZ"), ("Trebuchet.exe", b"MZ")]);
+        let size = other.len() as u64;
+        let updater = GithubUpdater::rust_channel(FakeTransport { body: other, ..Default::default() });
+        let before = names_in(dir.path());
+        assert!(updater.download_update(&update_from(url, size), dir.path(), &mut |_| {}).await.is_err());
+        assert_eq!(names_in(dir.path()), before);
     }
 
     impl GithubUpdater<FakeTransport> {

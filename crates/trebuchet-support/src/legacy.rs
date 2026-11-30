@@ -5,18 +5,21 @@
 //! folder (`Config.InstallPath`, `%APP_DIRECTORY%` standing for the folder of the executable). When that file is
 //! found, the user is asked (GUI) and, after an elevation if needed (OS crate), the upgrade:
 //!
-//! 1. copies `<install>\Workshop` to `<data dir>\Workshop`, then deletes it;
-//! 2. copies `<install>\Live\ServerInstances` to `<data dir>\Live\ServerInstances`, then deletes it;
-//! 3. copies the rest of `<install>\Live` (profiles, mod lists) to `<profile dir>\Live`, then deletes it;
-//! 4. deletes `<install>\Logs` (the old logs are not kept);
-//! 5. writes the old settings as `settings.live.json` (with `InstallPath` emptied and `ManageClient` on) and deletes
-//!    `Live.Config.json`. Trebuchet then restarts.
+//! 1. writes the old settings as `settings.live.json` (with `InstallPath` emptied and `ManageClient` on), atomically;
+//! 2. copies `<install>\Workshop` to `<data dir>\Workshop`, then deletes it;
+//! 3. copies `<install>\Live\ServerInstances` to `<data dir>\Live\ServerInstances`, then deletes it;
+//! 4. copies the rest of `<install>\Live` (profiles, mod lists) to `<profile dir>\Live`, then deletes it;
+//! 5. deletes `<install>\Logs` (the old logs are not kept) and `Live.Config.json`. Trebuchet then restarts.
+//!
+//! C# wrote the settings with a plain write after the move. Here they come first: they do not depend on the move,
+//! a failed write leaves the old folders untouched, and `Live.Config.json` stays until the end, so an interrupted
+//! upgrade runs again on the next start.
 //!
 //! When elevated, every copied folder is opened to everyone (`SetEveryoneAccess`, a hook here). A folder held by
 //! another program is retried every second while the hook allows it.
 
 use crate::dates::{format_timespan, parse_timespan};
-use crate::fsutil::is_file_locked;
+use crate::fsutil::{is_file_locked, write_atomic};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io;
@@ -395,9 +398,9 @@ pub fn execute_upgrade(steps: &[UpgradeStep], elevated: bool, hooks: &mut dyn Up
     Ok(())
 }
 
-/// The whole upgrade after the user agreed (`OnBoardingCheckTrebuchet`): converts `config_path`, moves the data of
-/// the old install folder, writes `settings_path` and deletes `config_path`. Trebuchet restarts afterwards.
-/// `app_dir` is the folder of the executable (`%APP_DIRECTORY%`).
+/// The whole upgrade after the user agreed (`OnBoardingCheckTrebuchet`): converts `config_path`, writes
+/// `settings_path` (atomically, the old version kept as `.bak`), moves the data of the old install folder and deletes
+/// `config_path`. Trebuchet restarts afterwards. `app_dir` is the folder of the executable (`%APP_DIRECTORY%`).
 pub fn upgrade_from_legacy(
     config_path: &Path,
     app_dir: &Path,
@@ -409,14 +412,15 @@ pub fn upgrade_from_legacy(
     tracing::info!(target: LOG_TARGET, "Upgrading live");
     let json = fs::read_to_string(config_path)?;
     if let Some(converted) = convert_legacy_config(&json)? {
+        // Before the move: a failed write must not leave the data moved without the settings that go with it.
+        if let Some(parent) = settings_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        write_atomic(settings_path, converted.settings_json.as_bytes(), true)?;
         if let Some(install_dir) = resolve_install_dir(&converted.install_path, app_dir) {
             let steps = plan_upgrade(&install_dir, targets, &|path| path.is_dir());
             execute_upgrade(&steps, elevated, hooks)?;
         }
-        if let Some(parent) = settings_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(settings_path, &converted.settings_json)?;
     }
     fs::remove_file(config_path)?;
     Ok(())
@@ -639,11 +643,17 @@ mod tests {
     struct Recorder {
         progress: Vec<f64>,
         opened: Vec<PathBuf>,
+        /// When set: whether this file existed at each progress report.
+        watch: Option<PathBuf>,
+        seen: Vec<bool>,
     }
 
     impl UpgradeHooks for Recorder {
         fn progress(&mut self, value: f64) {
             self.progress.push(value);
+            if let Some(watch) = &self.watch {
+                self.seen.push(watch.is_file());
+            }
         }
         fn grant_everyone_access(&mut self, dir: &Path) -> io::Result<()> {
             self.opened.push(dir.to_path_buf());
@@ -720,6 +730,35 @@ mod tests {
         let result = upgrade_from_legacy(&config, dir.path(), &settings, &targets(dir.path()), false, &mut NoHooks);
         assert!(matches!(result, Err(LegacyUpgradeError::InvalidField("MaxDownloads"))));
         assert!(config.exists());
+    }
+
+    #[test]
+    fn the_settings_are_written_atomically_before_the_old_folders_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("app");
+        let install = app_dir.join("Data");
+        write(&install.join("Workshop/440900/1/mod.pak"), "pak");
+        let config = app_dir.join(LEGACY_CONFIG_FILE);
+        write(&config, r#"{"InstallPath":"%APP_DIRECTORY%/Data","MaxDownloads":3}"#);
+        let settings = dir.path().join("config").join("settings.live.json");
+        write(&settings, "previous");
+        let targets = targets(dir.path());
+
+        // A write that fails (the folder of the settings is a file) leaves the old data and settings file in place.
+        let blocked = dir.path().join("blocked");
+        write(&blocked, "a file, no folder");
+        let result =
+            upgrade_from_legacy(&config, &app_dir, &blocked.join("settings.live.json"), &targets, false, &mut NoHooks);
+        assert!(matches!(result, Err(LegacyUpgradeError::Io(_))));
+        assert!(install.join("Workshop/440900/1/mod.pak").is_file() && config.is_file());
+
+        let mut hooks = Recorder { watch: Some(settings.clone()), ..Default::default() };
+        upgrade_from_legacy(&config, &app_dir, &settings, &targets, false, &mut hooks).unwrap();
+        assert_eq!(hooks.seen.first(), Some(&true), "the settings are there before the first folder is moved");
+        assert!(fs::read_to_string(&settings).unwrap().contains(r#""MaxDownloads":3"#));
+        assert_eq!(fs::read_to_string(dir.path().join("config/settings.live.json.bak")).unwrap(), "previous");
+        assert!(!dir.path().join("config/settings.live.json.tmp").exists());
+        assert!(!install.join("Workshop").exists() && !config.exists());
     }
 
     #[cfg(unix)]

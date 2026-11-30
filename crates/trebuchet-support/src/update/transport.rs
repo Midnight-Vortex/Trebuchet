@@ -22,6 +22,14 @@ pub enum UpdateError {
     /// The download URL has no file name.
     #[error("invalid download URL: {0}")]
     InvalidUrl(String),
+    /// The download has another size than the release lists (cut off, or not the file of the release).
+    #[error("the download has {received} bytes, the release lists {expected}")]
+    SizeMismatch {
+        /// Size of the asset in the release list.
+        expected: u64,
+        /// Bytes received.
+        received: u64,
+    },
     /// Writing the file failed.
     #[error(transparent)]
     Io(#[from] io::Error),

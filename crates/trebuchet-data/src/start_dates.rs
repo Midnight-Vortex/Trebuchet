@@ -4,7 +4,7 @@
 //! Format: compact JSON `[{"Instance":0,"Date":"2026-11-30T15:54:12.1234567Z"}, ...]`, the last 50 starts.
 
 use crate::dotnet::datetime::{min_value, serde_utc};
-use crate::json::{read_text, to_string_compact};
+use crate::json::{read_text, to_string_compact, write_all_text_atomic};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -48,10 +48,14 @@ pub fn add_start_date(dates: &mut Vec<StartDate>, instance: i32, now: DateTime<U
     }
 }
 
-/// The file part of `Launcher.AddStartDate`: writes the list (plain write, as `File.WriteAllText`).
+/// The file part of `Launcher.AddStartDate`: writes the list, creating the folder. Unlike `File.WriteAllText` the
+/// write is atomic (temporary file, then renamed), so a crash never leaves a cut-off list; no backup is kept.
 pub fn save_start_dates(path: &Path, dates: &[StartDate]) -> io::Result<()> {
     let json = to_string_compact(dates).map_err(io::Error::other)?;
-    std::fs::write(path, json)
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(folder)?;
+    }
+    write_all_text_atomic(path, &json, false)
 }
 
 /// Port of `Launcher.StartDateCount`: starts of `instance` after `since` (`now - timeSpan`).
@@ -88,6 +92,22 @@ mod tests {
         assert!(text.starts_with(r#"[{"Instance":1,"Date":"2026-11-30T11:10:00Z"}"#), "{text}");
         assert_eq!(load_start_dates(&path), dates);
         assert_eq!(count_starts_since(&dates, 0, now - Duration::minutes(10)), 5);
+    }
+
+    #[test]
+    fn saving_creates_the_folder_and_replaces_the_file_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Live").join("ServerInstances").join("start-dates.json");
+        let now = DateTime::parse_from_rfc3339("2026-11-30T12:00:00Z").unwrap().with_timezone(&Utc);
+        let mut dates = Vec::new();
+        add_start_date(&mut dates, 1, now);
+        save_start_dates(&path, &dates).unwrap();
+        add_start_date(&mut dates, 2, now);
+        save_start_dates(&path, &dates).unwrap();
+        assert_eq!(load_start_dates(&path), dates);
+        let files: Vec<_> =
+            std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(files, ["start-dates.json"], "no temporary file or backup is left");
     }
 
     #[test]
