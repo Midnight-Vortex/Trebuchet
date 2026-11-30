@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Slingshot - SuL Launcher</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="glow"></div>
+  <div class="frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+
+  <main id="view-main" class="view">
+    <header>
+      <div class="brand">
+        <p class="kicker">Slingshot <span aria-hidden="true">✦</span> SuL Launcher</p>
+      </div>
+      <div class="topnav">
+        <button id="btn-discord" class="btn-ink" title="Zum Discord von Schatten &amp; Licht">Discord</button>
+      <button id="btn-settings" class="icon" title="Einstellungen" aria-label="Einstellungen">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.4-2.9a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+      </button>
+      </div>
+    </header>
+
+    <section class="center">
+      <img class="banner" src="assets/logo-banner.webp" alt="Schatten &amp; Licht – Zwei Seiten, eine Welt, ein Schicksal" draggable="false">
+      <div id="server-line" class="serverline hidden"></div>
+      <div id="notices"></div>
+      <div id="status" class="status">Wird geladen …</div>
+      <div class="bar"><div id="bar-fill"></div></div>
+      <div id="substatus" class="substatus">&nbsp;</div>
+      <button id="btn-play" class="play" disabled>Spielen</button>
+      <div class="row">
+        <button id="btn-update" class="ghost" disabled>Nur aktualisieren</button>
+        <button id="btn-cancel" class="ghost hidden">Abbrechen</button>
+      </div>
+    </section>
+
+    <footer>
+      <span class="footlinks"><button id="btn-mods" class="link">Modliste anzeigen</button><button id="btn-web" class="link">schattenundlichtrp.de</button></span>
+      <span id="ts-line" class="tsline hidden"></span>
+      <span id="meta"></span>
+    </footer>
+
+    <div id="modpanel" class="panel hidden">
+      <div class="panel-head">
+        <h2 id="modpanel-title">Modliste</h2>
+        <button id="btn-mods-close" class="icon" aria-label="Schließen">×</button>
+      </div>
+      <div class="panel-body">
+        <table>
+          <thead><tr><th>Nr.</th><th>Titel</th><th>Stand</th><th>Status</th></tr></thead>
+          <tbody id="modrows"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <section id="view-settings" class="view hidden">
+    <header>
+      <h1 class="small">Einstellungen</h1>
+      <button id="btn-back" class="ghost">Zurück</button>
+    </header>
+    <div id="settings-hint" class="notice warn hidden"></div>
+    <form id="form" class="form" autocomplete="off">
+      <fieldset>
+        <legend>Spiel</legend>
+        <label>Spielordner <small>(leer = automatisch erkennen)</small></label>
+        <div class="inline">
+          <input id="f-game" type="text" spellcheck="false" placeholder="z. B. C:\Program Files (x86)\Steam\steamapps\common\Conan Exiles">
+          <button type="button" id="btn-detect" class="ghost">Erkennen</button>
+        </div>
+        <div id="game-info" class="info"></div>
+        <label class="check"><input id="f-mount" type="checkbox"> Mods direkt einbinden</label>
+        <div class="info">Experimentell: spart Platz und Startzeit, weil die Mods nicht entpackt werden. Komprimiert gebaute Mods gehen damit nicht.</div>
+        <label class="check"><input id="f-be" type="checkbox"> Mit BattlEye starten</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Server</legend>
+        <div class="info">Die Modliste kommt vor jedem Start vom Projekt Schatten und Licht. Mit dem hier eingetragenen Server verbindet sich das Spiel nach dem Start; ein selbst eingetragener Server hat Vorrang vor der Vorgabe des Projekts.</div>
+        <div class="grid">
+          <div><label>Servername</label><input id="f-sname" type="text"></div>
+          <div><label>Adresse</label><input id="f-saddr" type="text" spellcheck="false" placeholder="leer = nicht direkt verbinden"></div>
+          <div><label>Port</label><input id="f-sport" type="number" min="1" max="65535"></div>
+          <div><label>Passwort</label><input id="f-spass" type="password"></div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Download</legend>
+        <label for="f-backend">Download über</label>
+        <select id="f-backend">
+          <option value="steamroom">Eingebaut (empfohlen)</option>
+          <option value="steamcmd">steamcmd (Ausweichweg)</option>
+        </select>
+        <div class="info">Eingebaut lädt die Mods direkt und anonym von Steam, ohne Zusatzprogramm. steamcmd ist das Programm von Valve; nur wählen, wenn der eingebaute Download nicht klappt. Schon geladene Mods gelten bei beiden Wegen weiter.</div>
+      </fieldset>
+
+      <fieldset>
+        <legend>TeamSpeak</legend>
+        <label class="check"><input id="f-ts-enabled" type="checkbox"> TeamSpeak-Anbindung für den Sprachchat</label>
+        <div class="info">Installiert und aktualisiert das TeamSpeak-Plugin von Schatten und Licht (Sprachchat nach Nähe) vor jedem Spielstart.</div>
+        <label class="check"><input id="f-ts-autostart" type="checkbox"> TeamSpeak vor dem Spielstart starten, wenn es nicht läuft</label>
+        <label class="check"><input id="f-ts-autoconnect" type="checkbox"> Dabei mit dem TeamSpeak-Server des Projekts verbinden</label>
+        <label>TeamSpeak-3-Ordner <small>(leer = automatisch erkennen)</small></label>
+        <input id="f-ts-dir" type="text" spellcheck="false" placeholder="z. B. C:\Program Files\TeamSpeak 3 Client">
+        <div id="ts-info" class="info"></div>
+        <div class="inline buttons">
+          <button type="button" id="btn-ts-plugin" class="ghost">Plugin jetzt prüfen/installieren</button>
+          <button type="button" id="btn-ts-install" class="ghost hidden">TeamSpeak 3 installieren</button>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Daten</legend>
+        <label>Datenordner</label>
+        <div class="inline">
+          <input id="f-data" type="text" spellcheck="false">
+          <button type="button" id="btn-data" class="ghost">Übernehmen</button>
+          <button type="button" id="btn-data-reset" class="ghost">Standard</button>
+        </div>
+        <div id="data-info" class="info"></div>
+        <div class="inline buttons">
+          <button type="button" id="btn-mismatch" class="ghost">Liste aus letztem Mismatch übernehmen</button>
+          <button type="button" id="btn-logs" class="ghost">Protokollordner öffnen</button>
+        </div>
+      </fieldset>
+    </form>
+    <div class="actions">
+      <span id="settings-msg" class="info"></span>
+      <button id="btn-save" class="primary">Speichern</button>
+    </div>
+  </section>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <p id="modal-text"></p>
+      <div class="modal-actions">
+        <button id="modal-no" class="ghost">Nein</button>
+        <button id="modal-yes" class="primary">Ja</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

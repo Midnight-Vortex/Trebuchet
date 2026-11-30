@@ -1,0 +1,12 @@
+{
+  "server_name": "Schatten und Licht",
+  "server_address": "54.38.92.192",
+  "server_port": 7777,
+  "discord_url": "https://discord.gg/XWTsSFg9UE",
+  "website_url": "https://schattenundlichtrp.de",
+  "ts3_server": "schattenundlicht",
+  "ts3_plugin_url": "https://schattenundlichtrp.de/ts3/conan_exiles-win64.ts3_plugin",
+  "ts3_installer_url": "https://files.teamspeak-services.com/releases/client/3.6.2/TeamSpeak3-Client-win64-3.6.2.exe",
+  "ts3_installer_sha256": "eab9e0c1a7134643e5f7116b7e0e58faffb20d6db528f8b333d2c2b5d1ab68ae",
+  "ts3_installer_size": 113041880
+}

@@ -1,0 +1,328 @@
+//! Schonende INI-Bearbeitung: nur die betroffenen Zeilen ändern, alles andere (Reihenfolge, Kommentare,
+//! doppelte Schlüssel, Kodierung, Zeilenenden) bleibt wie es war.
+use crate::core::config::ServerConnection;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+}
+
+#[derive(Debug, Clone)]
+pub struct IniDoc {
+    lines: Vec<String>,
+    newline: &'static str,
+    trailing_newline: bool,
+    encoding: Encoding,
+}
+
+fn section_name(line: &str) -> Option<&str> {
+    let t = line.trim();
+    (t.starts_with('[') && t.ends_with(']') && t.len() >= 2).then(|| t[1..t.len() - 1].trim())
+}
+
+fn key_of(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    if t.starts_with(';') || t.starts_with('#') || t.starts_with('[') {
+        return None;
+    }
+    t.split_once('=').map(|(k, _)| k.trim())
+}
+
+impl IniDoc {
+    pub fn parse(text: &str) -> Self {
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let trailing_newline = text.is_empty() || text.ends_with('\n');
+        let body = text.strip_suffix('\n').unwrap_or(text);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        let lines = if text.is_empty() {
+            Vec::new()
+        } else {
+            body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect()
+        };
+        IniDoc { lines, newline, trailing_newline, encoding: Encoding::Utf8 }
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Self {
+        if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+            let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            let mut doc = Self::parse(&String::from_utf16_lossy(&units));
+            doc.encoding = Encoding::Utf16Le;
+            return doc;
+        }
+        if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            let mut doc = Self::parse(&String::from_utf8_lossy(rest));
+            doc.encoding = Encoding::Utf8Bom;
+            return doc;
+        }
+        Self::parse(&String::from_utf8_lossy(bytes))
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let text = self.to_text();
+        match self.encoding {
+            Encoding::Utf8 => text.into_bytes(),
+            Encoding::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
+            Encoding::Utf16Le => {
+                let mut out = vec![0xFF, 0xFE];
+                for u in text.encode_utf16() {
+                    out.extend_from_slice(&u.to_le_bytes());
+                }
+                out
+            }
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut s = self.lines.join(self.newline);
+        if self.trailing_newline && !self.lines.is_empty() {
+            s.push_str(self.newline);
+        }
+        s
+    }
+
+    /// Zeilenbereiche (Kopfzeile, Ende exklusiv) aller Sektionen mit diesem Namen.
+    fn sections(&self, name: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.lines.len() {
+            if section_name(&self.lines[i]).is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                let mut end = i + 1;
+                while end < self.lines.len() && section_name(&self.lines[end]).is_none() {
+                    end += 1;
+                }
+                out.push((i, end));
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    pub fn get(&self, section: &str, key: &str) -> Option<String> {
+        for (head, end) in self.sections(section) {
+            for line in &self.lines[head + 1..end] {
+                if key_of(line).is_some_and(|k| k.eq_ignore_ascii_case(key)) {
+                    return line.split_once('=').map(|(_, v)| v.trim().to_string());
+                }
+            }
+        }
+        None
+    }
+
+    /// Setzt key=value. Vorhandene Zeilen des Schlüssels werden ersetzt, sonst kommt eine Zeile ans Ende der ersten
+    /// Sektion; fehlt die Sektion, wird sie am Dateiende angelegt.
+    pub fn set(&mut self, section: &str, key: &str, value: &str) {
+        let new_line = format!("{key}={value}");
+        let sections = self.sections(section);
+        let mut found = false;
+        for &(head, end) in &sections {
+            for line in &mut self.lines[head + 1..end] {
+                if key_of(line).is_some_and(|k| k.eq_ignore_ascii_case(key)) {
+                    *line = new_line.clone();
+                    found = true;
+                }
+            }
+        }
+        if found {
+            return;
+        }
+        if let Some(&(head, end)) = sections.first() {
+            let mut insert = end;
+            while insert > head + 1 && self.lines[insert - 1].trim().is_empty() {
+                insert -= 1;
+            }
+            self.lines.insert(insert, new_line);
+            return;
+        }
+        if self.lines.last().is_some_and(|l| !l.trim().is_empty()) {
+            self.lines.push(String::new());
+        }
+        self.lines.push(format!("[{section}]"));
+        self.lines.push(new_line);
+        self.trailing_newline = true;
+    }
+
+    /// Entfernt alle Zeilen des Schlüssels; eine dadurch leere Sektion fällt mit weg.
+    pub fn remove(&mut self, section: &str, key: &str) -> bool {
+        let mut changed = false;
+        for (head, end) in self.sections(section).into_iter().rev() {
+            let before = end - head;
+            let mut kept: Vec<String> = Vec::new();
+            for line in &self.lines[head + 1..end] {
+                if key_of(line).is_some_and(|k| k.eq_ignore_ascii_case(key)) {
+                    changed = true;
+                } else {
+                    kept.push(line.clone());
+                }
+            }
+            if kept.len() + 1 == before {
+                continue;
+            }
+            let empty = kept.iter().all(|l| l.trim().is_empty());
+            let replacement: Vec<String> = if empty {
+                // Leerzeilen hinter der Sektion behalten, damit die nächste Sektion abgesetzt bleibt.
+                kept
+            } else {
+                std::iter::once(self.lines[head].clone()).chain(kept).collect()
+            };
+            self.lines.splice(head..end, replacement);
+        }
+        changed
+    }
+}
+
+/// Liest eine INI-Datei; fehlt sie, gibt es ein leeres Dokument.
+pub fn load(path: &Path) -> Result<IniDoc, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(IniDoc::from_bytes(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(IniDoc::parse("")),
+        Err(e) => Err(format!("{} kann nicht gelesen werden: {e}", path.display())),
+    }
+}
+
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".sul-backup");
+    PathBuf::from(p)
+}
+
+/// Legt einmalig eine Kopie *.sul-backup neben die Datei (nur wenn die Datei existiert).
+pub fn ensure_backup(path: &Path) -> Result<(), String> {
+    let backup = backup_path(path);
+    if path.is_file() && !backup.exists() {
+        fs::copy(path, &backup).map_err(|e| format!("Sicherung {} kann nicht angelegt werden: {e}", backup.display()))?;
+    }
+    Ok(())
+}
+
+/// Speichert nur, wenn sich der Inhalt geändert hat (vorher Sicherung).
+pub fn save_if_changed(path: &Path, doc: &IniDoc) -> Result<bool, String> {
+    let new = doc.to_bytes();
+    let old = fs::read(path).ok();
+    if old.as_deref() == Some(new.as_slice()) || (old.is_none() && doc.lines.is_empty()) {
+        return Ok(false);
+    }
+    ensure_backup(path)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(path, new).map_err(|e| format!("{} kann nicht geschrieben werden: {e}", path.display()))?;
+    Ok(true)
+}
+
+pub const SECTION_SYSTEM_SETTINGS: &str = "SystemSettings";
+pub const CVAR_MOUNT_IN_PLACE: &str = "dw.MountModsInPlace";
+
+/// <Spiel>\ConanSandbox\Saved\Config\Windows\<name>.ini (Enhanced)
+pub fn user_ini(game_dir: &Path, name: &str) -> PathBuf {
+    game_dir.join("ConanSandbox").join("Saved").join("Config").join("Windows").join(format!("{name}.ini"))
+}
+
+/// Engine.ini: [SystemSettings] dw.MountModsInPlace=1 (an) bzw. Zeile entfernen (aus).
+pub fn apply_mount_in_place(doc: &mut IniDoc, enabled: bool) {
+    if enabled {
+        doc.set(SECTION_SYSTEM_SETTINGS, CVAR_MOUNT_IN_PLACE, "1");
+    } else {
+        doc.remove(SECTION_SYSTEM_SETTINGS, CVAR_MOUNT_IN_PLACE);
+    }
+}
+
+/// Game.ini wie Trebuchet WriteLastConnection: letzte Verbindung für -continuesession.
+pub fn apply_last_connection(doc: &mut IniDoc, conn: &ServerConnection) {
+    doc.set("SavedServers", "LastConnected", &format!("{}:{}", conn.address.trim(), conn.port));
+    doc.set("SavedServers", "LastPassword", &conn.password);
+    doc.set("SavedCoopData", "StartedListenServerSession", "False");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENGINE: &str = "[Core.System]\r\nPaths=../a\r\nPaths=../b\r\n; Kommentar dw.MountModsInPlace=0\r\n\r\n[SystemSettings]\r\nr.Foo=1\r\n\r\n[Audio]\r\nUnfocusedVolumeMultiplier=0,0\r\n";
+
+    #[test]
+    fn roundtrip_is_unchanged() {
+        for text in [ENGINE, "", "a=1", "[x]\nk=v\n", "[x]\r\nk=v"] {
+            assert_eq!(IniDoc::parse(text).to_text(), text);
+        }
+    }
+
+    #[test]
+    fn set_and_remove_keep_the_rest() {
+        let mut doc = IniDoc::parse(ENGINE);
+        apply_mount_in_place(&mut doc, true);
+        assert_eq!(
+            doc.to_text(),
+            ENGINE.replace("r.Foo=1\r\n", "r.Foo=1\r\ndw.MountModsInPlace=1\r\n")
+        );
+        apply_mount_in_place(&mut doc, true);
+        assert_eq!(doc.get("systemsettings", "DW.MOUNTMODSINPLACE").as_deref(), Some("1"));
+        apply_mount_in_place(&mut doc, false);
+        assert_eq!(doc.to_text(), ENGINE);
+    }
+
+    #[test]
+    fn creates_and_removes_own_section() {
+        let mut doc = IniDoc::parse("[Audio]\nX=1\n");
+        apply_mount_in_place(&mut doc, true);
+        assert_eq!(doc.to_text(), "[Audio]\nX=1\n\n[SystemSettings]\ndw.MountModsInPlace=1\n");
+        apply_mount_in_place(&mut doc, false);
+        assert_eq!(doc.to_text(), "[Audio]\nX=1\n\n");
+
+        let mut empty = IniDoc::parse("");
+        apply_mount_in_place(&mut empty, false);
+        assert_eq!(empty.to_text(), "");
+        apply_mount_in_place(&mut empty, true);
+        assert_eq!(empty.to_text(), "[SystemSettings]\ndw.MountModsInPlace=1\n");
+    }
+
+    #[test]
+    fn duplicate_sections_and_keys() {
+        let text = "[SavedServers]\nLastConnected=1.1.1.1:1\nA=1\nLastConnected=2.2.2.2:2\n[Other]\nB=2\n[SavedServers]\nC=3\n";
+        let mut doc = IniDoc::parse(text);
+        let conn = ServerConnection { name: "x".into(), address: " 9.9.9.9 ".into(), port: 7779, password: "pw".into() };
+        apply_last_connection(&mut doc, &conn);
+        assert_eq!(
+            doc.to_text(),
+            "[SavedServers]\nLastConnected=9.9.9.9:7779\nA=1\nLastConnected=9.9.9.9:7779\nLastPassword=pw\n[Other]\nB=2\n[SavedServers]\nC=3\n\n[SavedCoopData]\nStartedListenServerSession=False\n"
+        );
+    }
+
+    #[test]
+    fn files_backup_and_encodings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = user_ini(dir.path(), "Engine");
+        assert!(path.ends_with(r"ConanSandbox\Saved\Config\Windows\Engine.ini"));
+
+        // Fehlende Datei und nichts zu tun: keine Datei anlegen.
+        let mut doc = load(&path).unwrap();
+        apply_mount_in_place(&mut doc, false);
+        assert!(!save_if_changed(&path, &doc).unwrap());
+        assert!(!path.exists());
+
+        // UTF-16 mit BOM bleibt UTF-16, Sicherung einmalig mit altem Inhalt.
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in "[Audio]\r\nX=1\r\n".encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        fs::write(&path, &bytes).unwrap();
+        let mut doc = load(&path).unwrap();
+        apply_mount_in_place(&mut doc, true);
+        assert!(save_if_changed(&path, &doc).unwrap());
+        assert!(!save_if_changed(&path, &doc).unwrap());
+        assert_eq!(fs::read(backup_path(&path)).unwrap(), bytes);
+        let written = fs::read(&path).unwrap();
+        assert_eq!(&written[..2], &[0xFF, 0xFE]);
+        assert_eq!(load(&path).unwrap().get("SystemSettings", "dw.MountModsInPlace").as_deref(), Some("1"));
+
+        apply_mount_in_place(&mut doc, false);
+        save_if_changed(&path, &doc).unwrap();
+        assert_eq!(fs::read(backup_path(&path)).unwrap(), bytes, "Sicherung wird nicht überschrieben");
+    }
+}

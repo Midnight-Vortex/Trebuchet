@@ -1,0 +1,14 @@
+{
+  "name": "sul-launcher",
+  "private": true,
+  "version": "0.2.0",
+  "license": "GPL-2.0-only",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}
