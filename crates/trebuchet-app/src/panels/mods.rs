@@ -108,7 +108,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         });
     });
     ui.add_space(10.0);
-    match mod_list::show(ui, l, &mut entries, &s.mod_details, &mut s.mods_view, &workshop, true) {
+    match mod_list::show(
+        ui,
+        l,
+        &mut entries,
+        &mut s.mods_view,
+        &mod_list::Sources { details: &s.mod_details, workshop: &workshop, thumbs: &s.thumbs, editable: true },
+    ) {
         Some(ListAction::Changed) => {
             if let Some(profile) = s.mod_lists.profile.as_mut() {
                 profile.modlist = entries;

@@ -216,6 +216,8 @@ pub struct AppState {
     pub details_loading: bool,
     /// The Toolbox panel.
     pub toolbox: crate::panels::toolbox::ToolboxView,
+    /// Preview pictures of the workshop mods (cached on disk).
+    pub thumbs: crate::thumbs::Thumbs,
     pub console: ConsoleView,
     pub settings: SettingsView,
     pub client: ClientView,
@@ -620,6 +622,10 @@ impl AppState {
             details_requested: Default::default(),
             details_loading: false,
             toolbox: Default::default(),
+            thumbs: crate::thumbs::Thumbs::new(
+                rt.clone(),
+                if options.demo { None } else { crate::thumbs::Thumbs::default_dir() },
+            ),
             console: ConsoleView {
                 server: 0,
                 tab: 0,

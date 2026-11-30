@@ -524,6 +524,15 @@ pub fn mod_thumb(ui: &mut Ui, seed: u64, title: &str, size: f32) -> Response {
     response
 }
 
+/// The preview picture of a mod in the size and roundness of [`mod_thumb`], with a thin border.
+pub fn mod_picture(ui: &mut Ui, texture: &egui::TextureHandle, size: f32) -> Response {
+    let p = Palette::current(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    egui::Image::new(texture).corner_radius(9).paint_at(ui, rect);
+    ui.painter().rect_stroke(rect, 9.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    response
+}
+
 /// An empty state: a large icon, a title and a text, centered.
 pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, text: &str, bullets: &[&str]) {
     let p = Palette::current(ui.ctx());

@@ -128,16 +128,27 @@ pub fn totals(entries: &[String], details: &HashMap<u64, PublishedMod>, view: &M
     (entries.len(), bytes, outdated)
 }
 
-/// The list. `editable`: rows can be removed and moved, `.pak` files can be dropped onto the window.
+/// What the list shows its entries with.
+pub struct Sources<'a> {
+    /// What Steam said about the workshop mods.
+    pub details: &'a HashMap<u64, PublishedMod>,
+    /// `<data>/Workshop`, where the downloaded mods are.
+    pub workshop: &'a Path,
+    /// The preview pictures.
+    pub thumbs: &'a crate::thumbs::Thumbs,
+    /// Rows can be removed and moved, `.pak` files can be dropped onto the window.
+    pub editable: bool,
+}
+
+/// The list.
 pub fn show(
     ui: &mut Ui,
     l: Lang,
     entries: &mut Vec<String>,
-    details: &HashMap<u64, PublishedMod>,
     view: &mut ModListView,
-    workshop: &Path,
-    editable: bool,
+    sources: &Sources<'_>,
 ) -> Option<ListAction> {
+    let Sources { details, workshop, thumbs, editable } = *sources;
     let p = Palette::current(ui.ctx());
     view.scan(entries, workshop);
     let mut action = None;
@@ -242,7 +253,9 @@ pub fn show(
                 let d = id.and_then(|id| details.get(&id));
                 let local = view.local.get(&entry).and_then(Option::as_ref).cloned();
                 let state = entry_state(id, d, local.as_ref());
-                let r = mod_row(ui, l, i, &entry, id, d, local.as_ref(), state, row == last, editable, can_drag);
+                let picture = d.and_then(|d| thumbs.get(ui.ctx(), &d.preview_url));
+                let row_data = Row { index: i, entry: &entry, id, details: d, local: local.as_ref(), state, picture };
+                let r = mod_row(ui, l, &row_data, row == last, editable, can_drag);
                 if r.remove {
                     remove = Some(i);
                 }
@@ -286,20 +299,20 @@ struct RowResult {
     dropped_from: Option<usize>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn mod_row(
-    ui: &mut Ui,
-    l: Lang,
+/// What a row shows.
+struct Row<'a> {
     index: usize,
-    entry: &str,
+    entry: &'a str,
     id: Option<u64>,
-    details: Option<&PublishedMod>,
-    local: Option<&Local>,
+    details: Option<&'a PublishedMod>,
+    local: Option<&'a Local>,
     state: EntryState,
-    last: bool,
-    editable: bool,
-    can_drag: bool,
-) -> RowResult {
+    /// The preview picture from the workshop, when it is loaded.
+    picture: Option<egui::TextureHandle>,
+}
+
+fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, editable: bool, can_drag: bool) -> RowResult {
+    let Row { index, entry, id, details, local, state, .. } = *row;
     let p = Palette::current(ui.ctx());
     let mut result = RowResult { remove: false, update: false, dropped_from: None };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::hover());
@@ -348,7 +361,10 @@ fn mod_row(
             ui.label(handle);
         }
         ui.label(RichText::new(format!("{:02}", index + 1)).font(theme::semibold(12.0)).color(p.text_faint));
-        widgets::mod_thumb(ui, id.unwrap_or(index as u64), &title, 42.0);
+        match &row.picture {
+            Some(texture) => widgets::mod_picture(ui, texture, 42.0),
+            None => widgets::mod_thumb(ui, id.unwrap_or(index as u64), &title, 42.0),
+        };
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {

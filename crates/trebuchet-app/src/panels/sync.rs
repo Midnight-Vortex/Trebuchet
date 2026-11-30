@@ -95,9 +95,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         });
     });
     ui.add_space(10.0);
-    if let Some(mod_list::ListAction::Update(ids)) =
-        mod_list::show(ui, l, &mut entries, &s.mod_details, &mut s.sync_view, &workshop, false)
-    {
+    if let Some(mod_list::ListAction::Update(ids)) = mod_list::show(
+        ui,
+        l,
+        &mut entries,
+        &mut s.sync_view,
+        &mod_list::Sources { details: &s.mod_details, workshop: &workshop, thumbs: &s.thumbs, editable: false },
+    ) {
         super::mods::update_mods(s, ids);
     }
     ui.add_space(16.0);

@@ -29,6 +29,7 @@ mod profile_menu;
 mod steam_service;
 mod store;
 mod theme;
+mod thumbs;
 mod widgets;
 
 use anyhow::{Context, Result, anyhow};
