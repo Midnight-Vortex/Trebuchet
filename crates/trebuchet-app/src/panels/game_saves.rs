@@ -58,7 +58,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         return;
     }
     let enhanced = s.edition.is_enhanced();
-    let experiments = s.store.ui.experiments;
+    let experiments = s.experiments();
     let selected = s.client_saves.selected.clone();
     if s.game_saves.save != selected {
         s.game_saves.save = selected.clone();

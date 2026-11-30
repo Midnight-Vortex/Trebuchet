@@ -202,6 +202,10 @@ pub struct AppState {
     pub store: Store,
     /// Sample data instead of this PC's (`--demo`, screenshots): nothing is written.
     pub sample: bool,
+    /// `--experiment` was given.
+    pub experiment_arg: bool,
+    /// `--catapult` was given and is not done yet (the launcher starts the instances at its first tick).
+    pub catapult: bool,
     pub demo: Demo,
     pub mods: ModsView,
     pub console: ConsoleView,
@@ -354,6 +358,11 @@ impl AppState {
             && crate::operations::is_client_install_valid(&self.store.config.client_path, self.edition)
     }
 
+    /// Experimental options are shown (`--experiment` or `UIConfig.Experiments`, `AppSetup.Experiment`).
+    pub fn experiments(&self) -> bool {
+        self.experiment_arg || self.store.ui.experiments
+    }
+
     /// Server instances of this Trebuchet (`ServerInstanceCount`; sample data: the sample servers).
     pub fn instance_count(&self) -> usize {
         if self.sample { self.demo.servers.len() } else { self.store.config.server_instance_count.max(0) as usize }
@@ -469,6 +478,10 @@ pub struct Options {
     pub lang: Option<Lang>,
     /// Sample data, nothing is read or written (`--demo`; always for `--screenshot`).
     pub demo: bool,
+    /// `--experiment`: experimental options on, whatever the settings say.
+    pub experiment: bool,
+    /// `--catapult`: every server instance that is not running starts at the first tick.
+    pub catapult: bool,
     pub panel: Option<PanelId>,
     pub edition: GameEdition,
     pub folded: bool,
@@ -490,7 +503,6 @@ pub struct TrebuchetApp {
     applied_theme: Option<ThemeMode>,
     screenshot: Option<PathBuf>,
     frame: u32,
-    requested: bool,
 }
 
 impl AppState {
@@ -532,6 +544,8 @@ impl AppState {
             folded,
             panel: options.panel.unwrap_or(PanelId::Dashboard),
             sample: options.demo,
+            experiment_arg: options.experiment,
+            catapult: options.catapult,
             store,
             demo,
             mods: ModsView::default(),
@@ -558,6 +572,9 @@ impl AppState {
             events: std::sync::mpsc::channel(),
             busy: Default::default(),
         };
+        if state.catapult {
+            tracing::info!("--catapult: every server instance that is not running starts at the first tick");
+        }
         let startup_ok = startup.is_ok();
         if let Err(message) = startup {
             tracing::error!("{message}");
@@ -604,7 +621,6 @@ impl TrebuchetApp {
             applied_theme: None,
             screenshot: options.screenshot,
             frame: 0,
-            requested: false,
         }
     }
 
@@ -612,27 +628,31 @@ impl TrebuchetApp {
     fn handle_screenshot(&mut self, ui: &Ui) {
         let Some(path) = self.screenshot.clone() else { return };
         self.frame += 1;
-        ui.ctx().request_repaint();
-        if !self.requested && self.frame >= 12 {
-            self.requested = true;
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        capture_screenshot(ui, &path, self.frame);
+    }
+}
+
+/// Asks for a screenshot after a few frames (`frame` counts them), saves it to `path` as PNG and closes the window.
+pub fn capture_screenshot(ui: &Ui, path: &std::path::Path, frame: u32) {
+    ui.ctx().request_repaint();
+    if frame == 12 {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+    }
+    let image = ui.input(|i| {
+        i.raw.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        })
+    });
+    if let Some(image) = image {
+        let [w, h] = image.size;
+        let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|img| img.save(path)) {
+            Some(Ok(())) => tracing::info!("screenshot saved to {}", path.display()),
+            Some(Err(e)) => tracing::error!("cannot save screenshot: {e}"),
+            None => tracing::error!("screenshot has an unexpected size"),
         }
-        let image = ui.input(|i| {
-            i.raw.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(image) = image {
-            let [w, h] = image.size;
-            let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-            match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|img| img.save(&path)) {
-                Some(Ok(())) => tracing::info!("screenshot saved to {}", path.display()),
-                Some(Err(e)) => tracing::error!("cannot save screenshot: {e}"),
-                None => tracing::error!("screenshot has an unexpected size"),
-            }
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 

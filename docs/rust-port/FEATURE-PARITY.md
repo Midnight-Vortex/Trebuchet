@@ -21,7 +21,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
 | Editionen (App-IDs, Ordner, Dateinamen, Binaries, INI-Ordner, `-xls=ext`) | 🟡 | `trebuchet-core::edition`, `constants` | Fehlt: Namen der UI-Einstellungsdateien, Prüfung der Client-Installation |
-| Trebuchet-Kommandozeile (`--catapult`, `--experiment`, `--restart`, `--send-ctrl-c`, Mutex, Editionsauswahl, Neustart, Autostart, Fenstertitel) | 🟡 | `GameEdition::parse_args` | Nur die Editionsschalter |
+| Trebuchet-Kommandozeile (`--catapult`, `--experiment`, `--restart`, `--send-ctrl-c`, Mutex, Editionsauswahl, Neustart, Autostart, Fenstertitel) | 🟡 | `main.rs`, `edition_picker.rs`, `trebuchet-os` | Editionsschalter, `--send-ctrl-c` als Erstes, Mutex `TotTrebuchet` mit Fokus auf das laufende Fenster, `--restart`, Editionsauswahl ohne Schalter (startet sich mit dem Schalter neu), `--experiment`, Neustart (auch als Administrator), Autostart in den Einstellungen, Fenstertitel. Fehlt: `--catapult` ausführen (Launcher) |
 | Boulder (`lamb client/server`, `kill`, `bot`, Exit-Codes, Logging, Startprüfungen) | 🟡 | `crates/boulder` | Editionsschalter inkl. Konfliktregel; `lamb`, `kill`, `bot` fehlen. Neu: `mods update/status`, `server install` |
 
 ## 2. Steam

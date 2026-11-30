@@ -4,6 +4,10 @@
 //! trebuchet [--live | --enhanced [--ptc]] [--theme schatten|licht|system] [--lang de|en] [--panel <name>] [--folded]
 //!           [--native-frame]   (title bar of the system instead of the own one)
 //!           [--demo]           (sample data; nothing of this PC is read or written)
+//!           [--experiment]     (experimental options)   [--catapult]   (start every server instance)
+//!           [--restart]        (a self restart: skips the single instance check)
+//! trebuchet --send-ctrl-c <pid>   (helper: stops a server console with Ctrl+C)
+//! Without an edition switch the edition picker opens.
 //! trebuchet --screenshot <file.png> [--size 1440x900] [--scale 2] [--real]   (renders a few frames, saves, exits;
 //!           sample data unless --real)
 //! ```
@@ -13,6 +17,7 @@ mod app;
 mod crash_window;
 mod demo;
 mod dialogs;
+mod edition_picker;
 mod fields;
 mod frame;
 mod i18n;
@@ -29,6 +34,10 @@ use app::{Options, PanelId, TrebuchetApp};
 use trebuchet_core::GameEdition;
 
 fn main() -> Result<()> {
+    // `--send-ctrl-c <pid>`: the helper that stops a server with Ctrl+C; nothing else of Trebuchet runs.
+    if let Some(code) = trebuchet_os::ctrl_c::handle_helper_call() {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The crash window of a Trebuchet that crashed (started by its crash handler).
     if let Some(i) = args.iter().position(|a| a == "--crash-window")
@@ -36,11 +45,8 @@ fn main() -> Result<()> {
     {
         return crash_window::run(std::path::Path::new(file));
     }
-    let mut options = Options {
-        edition: GameEdition::parse_args(&args).unwrap_or(GameEdition::Enhanced),
-        scale: 1.0,
-        ..Default::default()
-    };
+    let chosen = GameEdition::parse_args(&args);
+    let mut options = Options { edition: chosen.unwrap_or(GameEdition::Enhanced), scale: 1.0, ..Default::default() };
     let mut size = [1440.0f32, 900.0];
     let mut real = false;
     let mut it = args.iter();
@@ -54,6 +60,8 @@ fn main() -> Result<()> {
             "--lang" => options.lang = Some(i18n::parse(&value("--lang")?).context("--lang: de, en or fr")?),
             "--panel" => options.panel = Some(PanelId::parse(&value("--panel")?).context("--panel: unknown panel")?),
             "--folded" => options.folded = true,
+            "--experiment" => options.experiment = true,
+            "--catapult" => options.catapult = true,
             "--demo" => options.demo = true,
             "--demo-client-running" => options.demo_client_running = true,
             "--native-frame" => options.native_frame = true,
@@ -74,6 +82,38 @@ fn main() -> Result<()> {
     if options.screenshot.is_some() && !real {
         options.demo = true;
     }
+    // One Trebuchet per installation (`Program.Main`): a second start brings the running window to the front. A
+    // self restart (`--restart`) may start while the old process still holds the mutex.
+    let _instance = if options.demo {
+        None
+    } else {
+        match trebuchet_os::instance::NamedMutex::try_acquire(trebuchet_os::instance::INSTALLATION_MUTEX_NAME) {
+            Ok(Some(mutex)) => Some(mutex),
+            held => {
+                if !trebuchet_os::instance::may_start(false, &args) {
+                    if let Err(e) = held {
+                        eprintln!("single instance check: {e}");
+                    }
+                    trebuchet_os::instance::focus_running_instance();
+                    return Ok(());
+                }
+                None
+            }
+        }
+    };
+    // No edition switch (or a conflict): the edition picker, with the theme and language of the shared settings.
+    if chosen.is_none() && (!options.demo || args.iter().any(|a| a == "--picker")) {
+        let ui = trebuchet_data::ui_config::load_ui_config(&trebuchet_data::ui_config::ui_config_path(
+            &trebuchet_data::files::app_config_dir(),
+            GameEdition::Legacy,
+        ))
+        .config;
+        let theme = options.theme.unwrap_or(theme::ThemeMode::from_plateform_theme(ui.plateform_theme));
+        let lang = options.lang.unwrap_or_else(|| i18n::Lang::from_code(&ui.ui_culture));
+        return edition_picker::run(theme, lang, options.screenshot.clone());
+    }
+    // The stop of servers with Ctrl+C goes through this program in helper mode.
+    trebuchet_os::ctrl_c::use_helper(std::env::current_exe().ok());
     // The logs, the crash handler and the session marker of the original (`App.axaml.cs`); sample data logs to the
     // console only.
     let session = if options.demo { console_logging() } else { start_session(options.edition) };
