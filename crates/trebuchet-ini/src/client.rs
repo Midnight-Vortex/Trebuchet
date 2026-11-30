@@ -252,9 +252,10 @@ pub fn write_last_connection(game_ini: &Path, connection: &ClientConnection) -> 
 
 /// `DefaultEngine.ini`: TotAdmin's server list refresh (`YuuIniClientFiles.DefaultEngine`). Lower-case `true`/`false`.
 pub fn default_engine(settings: &ClientIniSettings, document: &mut IniDocument) -> Result<(), IniError> {
-    document
-        .get_or_add_section("/Game/Mods/TotAdmin/PreLoad/Tot_W_NoServer.Tot_W_NoServer_C")?
-        .set_parameter("NoServerListAutoRefresh", if settings.tot_admin_do_not_load_server_list { "true" } else { "false" })
+    document.get_or_add_section("/Game/Mods/TotAdmin/PreLoad/Tot_W_NoServer.Tot_W_NoServer_C")?.set_parameter(
+        "NoServerListAutoRefresh",
+        if settings.tot_admin_do_not_load_server_list { "true" } else { "false" },
+    )
 }
 
 /// `GraniteBaking.ini`: texture baking quality `High` with ultra anisotropy, else `Medium` (`YuuIniClientFiles.Granite`).
@@ -333,7 +334,8 @@ pub fn ultra_setting(settings: &ClientIniSettings, document: &mut IniDocument) -
 /// User `Game.ini`: `[/script/engine.player] ConfiguredInternetSpeed`, the profile value in experiment mode, else the
 /// default 50000 (`YuuIniClientFiles.UserGameSetting`).
 pub fn user_game_setting(settings: &ClientIniSettings, document: &mut IniDocument) -> Result<(), IniError> {
-    let speed = if settings.experiment { settings.configured_internet_speed } else { CONFIGURED_INTERNET_SPEED_DEFAULT };
+    let speed =
+        if settings.experiment { settings.configured_internet_speed } else { CONFIGURED_INTERNET_SPEED_DEFAULT };
     document.get_or_add_section("/script/engine.player")?.set_parameter("ConfiguredInternetSpeed", speed.to_string())
 }
 
@@ -413,7 +415,10 @@ mod tests {
 
             mod_mounting(&off, &mut engine).expect("edit");
             let text = engine.to_string();
-            assert!(!text.contains("MountModsInPlace") && !text.contains("SystemSettings"), "Off removes entry and section");
+            assert!(
+                !text.contains("MountModsInPlace") && !text.contains("SystemSettings"),
+                "Off removes entry and section"
+            );
 
             let mut own = parse("[SystemSettings]\nr.Streaming.PoolSize=3000\ndw.MountModsInPlace=1\n");
             mod_mounting(&off, &mut own).expect("edit");
@@ -436,7 +441,8 @@ mod tests {
              [/script/engine.physicssettings]\nbEnableAsyncScene = False\n"
         );
 
-        let none = ClientIniSettings { log_filters: Vec::new(), background_sound: true, ..ClientIniSettings::default() };
+        let none =
+            ClientIniSettings { log_filters: Vec::new(), background_sound: true, ..ClientIniSettings::default() };
         sound_settings(&none, &mut document).expect("edit");
         let text = document.to_string();
         assert!(!text.contains("Core.Log") && !text.contains("keep me"), "No filters: the section goes: {text}");
@@ -477,7 +483,8 @@ mod tests {
 
     #[test]
     fn movies_texture_pool_granite_and_tot_admin() {
-        let mut game = parse("[/Script/MoviePlayer.MoviePlayerSettings]\n+StartupMovies=Old\nbMoviesAreSkippable=False\n");
+        let mut game =
+            parse("[/Script/MoviePlayer.MoviePlayerSettings]\n+StartupMovies=Old\nbMoviesAreSkippable=False\n");
         skip_movies(&ClientIniSettings::default(), &mut game).expect("edit");
         assert_eq!(
             game.to_string(),
@@ -491,7 +498,8 @@ mod tests {
             "[/Script/MoviePlayer.MoviePlayerSettings]\nbMoviesAreSkippable = True\nbWaitForMoviesToComplete = True\n"
         );
 
-        let ultra = ClientIniSettings { ultra_anisotropy: true, added_texture_pool: 2000, ..ClientIniSettings::default() };
+        let ultra =
+            ClientIniSettings { ultra_anisotropy: true, added_texture_pool: 2000, ..ClientIniSettings::default() };
         let mut scalability = parse("[TextureQuality@3]\nr.Streaming.PoolSize=1000\nr.MaxAnisotropy=8\n");
         ultra_setting(&ultra, &mut scalability).expect("edit");
         assert_eq!(scalability.to_string(), "[TextureQuality@3]\nr.MaxAnisotropy = 16\nr.Streaming.PoolSize = 3500\n");
@@ -512,7 +520,10 @@ mod tests {
 
     #[test]
     fn edits_target_the_files_of_the_attributes() {
-        assert_eq!(ClientIniFile::DefaultEngine.relative_path(GameEdition::Enhanced), r"ConanSandbox\Config\DefaultEngine.ini");
+        assert_eq!(
+            ClientIniFile::DefaultEngine.relative_path(GameEdition::Enhanced),
+            r"ConanSandbox\Config\DefaultEngine.ini"
+        );
         assert_eq!(
             ClientIniFile::UserEngine.relative_path(GameEdition::Legacy),
             r"ConanSandbox\Saved\Config\WindowsNoEditor\Engine.ini"
@@ -538,7 +549,10 @@ mod tests {
         let user = client.join("ConanSandbox").join("Saved").join("Config").join("Windows");
         assert_eq!(enhanced.user_game, user.join("Game.ini"));
         assert_eq!(enhanced.user_granite_baking, user.join("GraniteBaking.ini"));
-        assert_eq!(enhanced.path(ClientIniFile::DefaultScalability), client.join(r"ConanSandbox/Config/DefaultScalability.ini"));
+        assert_eq!(
+            enhanced.path(ClientIniFile::DefaultScalability),
+            client.join(r"ConanSandbox/Config/DefaultScalability.ini")
+        );
         assert_eq!(strip_saved_prefix(r"conansandbox/saved\Config\x.ini"), Some(r"Config\x.ini"));
         assert_eq!(strip_saved_prefix(r"ConanSandbox\Config\x.ini"), None);
     }
@@ -556,11 +570,8 @@ mod tests {
             write_client_ini(&settings(edition), &paths).expect("write");
             assert!(!input.exists(), "Disabled option must not create Input.ini");
 
-            let hotkey = ClientIniSettings {
-                enable_console_on_hotkey: true,
-                console_hotkey: "F10".into(),
-                ..settings(edition)
-            };
+            let hotkey =
+                ClientIniSettings { enable_console_on_hotkey: true, console_hotkey: "F10".into(), ..settings(edition) };
             write_client_ini(&hotkey, &paths).expect("write");
             let text = fs::read_to_string(&input).expect("input");
             assert!(text.split('\n').any(|line| line.trim() == "ConsoleKeys=F10"), "Use edition-specific Input.ini");
@@ -575,7 +586,11 @@ mod tests {
     fn unsupported_hotkey_fails_the_launch_write() {
         let root = tempfile::tempdir().expect("temp dir");
         let paths = ClientIniPaths::unresolved(root.path(), GameEdition::Enhanced);
-        let bad = ClientIniSettings { enable_console_on_hotkey: true, console_hotkey: "Q".into(), ..settings(GameEdition::Enhanced) };
+        let bad = ClientIniSettings {
+            enable_console_on_hotkey: true,
+            console_hotkey: "Q".into(),
+            ..settings(GameEdition::Enhanced)
+        };
         assert!(matches!(write_client_ini(&bad, &paths), Err(IniError::UnsupportedHotkey(_))));
         assert!(!paths.user_engine.exists());
     }
@@ -607,9 +622,15 @@ mod tests {
             read(&paths.default_engine),
             "[/Game/Mods/TotAdmin/PreLoad/Tot_W_NoServer.Tot_W_NoServer_C]\nNoServerListAutoRefresh = false\n"
         );
-        assert_eq!(read(&paths.user_granite_baking), "[/script/granitematerialbaker.granitebakingsettings]\nQuality = Medium\n");
+        assert_eq!(
+            read(&paths.user_granite_baking),
+            "[/script/granitematerialbaker.granitebakingsettings]\nQuality = Medium\n"
+        );
         assert!(read(&paths.default_game).contains("+StartupMovies = CinematicIntroV2"));
-        assert_eq!(read(&paths.default_scalability), "[TextureQuality@3]\nr.MaxAnisotropy = 8\nr.Streaming.PoolSize = 1500\n");
+        assert_eq!(
+            read(&paths.default_scalability),
+            "[TextureQuality@3]\nr.MaxAnisotropy = 8\nr.Streaming.PoolSize = 1500\n"
+        );
         assert_eq!(
             read(&paths.user_game),
             "[/script/engine.player]\nConfiguredInternetSpeed = 50000\n[SavedServers]\nLastPassword = pw\n\

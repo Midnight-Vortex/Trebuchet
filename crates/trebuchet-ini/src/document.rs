@@ -24,9 +24,8 @@ use std::sync::LazyLock;
 pub const SECTION_NAME_REGEX: &str = r"\s*[^\[\]]*\s*";
 
 /// `IniParserConfiguration.SectionLineRegex` with Trebuchet's section name pattern.
-static SECTION_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"^\s*\[(?P<name>{SECTION_NAME_REGEX})\]\s*$")).expect("valid section regex")
-});
+static SECTION_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^\s*\[(?P<name>{SECTION_NAME_REGEX})\]\s*$")).expect("valid section regex"));
 
 /// `IniParserConfiguration.ParameterLineRegex` (key regex `[^;=\r\n]*[^;=\r\n\s]+`, spacer `" "`, delimiter `=`,
 /// value regex `[^\r\n]*`). The value keeps trailing white space, as in Yuu.Ini.
@@ -142,7 +141,7 @@ impl IniSection {
     }
 
     /// The parameters with exactly this key, case-sensitive (`IniSection.GetParameters(key)`).
-    pub fn parameters_named<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a IniParameter> + 'a {
+    pub fn parameters_named<'a>(&'a self, key: &str) -> impl Iterator<Item = &'a IniParameter> {
         self.parameters().filter(move |parameter| parameter.key == key)
     }
 
@@ -313,7 +312,7 @@ impl IniDocument {
     }
 
     /// The sections with exactly this name, case-sensitive (`IniDocument.GetSections(name)`).
-    pub fn sections_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a IniSection> + 'a {
+    pub fn sections_named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a IniSection> {
         self.sections.iter().filter(move |section| section.name == name)
     }
 
@@ -512,12 +511,10 @@ mod tests {
         let text = "[S]\n+ConsoleKeys=Tilde\n-ConsoleKeys=Insert\n!ConsoleKeys=ClearArray\n.ConsoleKeys=F1\n";
         let mut document = parse(text);
         let section = document.section("S").expect("section");
-        assert_eq!(section.parameters().map(IniParameter::key).collect::<Vec<_>>(), [
-            "+ConsoleKeys",
-            "-ConsoleKeys",
-            "!ConsoleKeys",
-            ".ConsoleKeys"
-        ]);
+        assert_eq!(
+            section.parameters().map(IniParameter::key).collect::<Vec<_>>(),
+            ["+ConsoleKeys", "-ConsoleKeys", "!ConsoleKeys", ".ConsoleKeys"]
+        );
         assert_eq!(
             document.to_string(),
             "[S]\n+ConsoleKeys = Tilde\n-ConsoleKeys = Insert\n!ConsoleKeys = ClearArray\n.ConsoleKeys = F1\n"

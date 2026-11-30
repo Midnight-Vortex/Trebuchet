@@ -85,7 +85,11 @@ mod tests {
             "[]\nStray=1\n[URL]\nPort=7790\n[OnlineSubsystem]\nServerName=Crash Check\n\
              [OnlineSubsystemSteam]\nGameServerQueryPort=27100\n",
         );
-        write(root.path(), "Game", "[RconPlugin]\nRconEnabled=True\nRconPort=25600\nRconPassword=secret\n[]\nStray=2\n");
+        write(
+            root.path(),
+            "Game",
+            "[RconPlugin]\nRconEnabled=True\nRconPort=25600\nRconPassword=secret\n[]\nStray=2\n",
+        );
         let infos = read_server_infos(0, root.path()).expect("attach");
         assert_eq!(infos.port, 7790);
         assert_eq!(infos.query_port, 27100);

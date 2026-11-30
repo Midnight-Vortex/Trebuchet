@@ -12,7 +12,9 @@ use crate::log_filters::server_log_filters_default;
 use crate::text::write_ini_text;
 use std::path::{Path, PathBuf};
 use trebuchet_core::GameEdition;
-use trebuchet_core::constants::{CVAR_MOUNT_MODS_IN_PLACE, FILE_INI_DEFAULT, FILE_INI_SERVER, INI_SECTION_SYSTEM_SETTINGS};
+use trebuchet_core::constants::{
+    CVAR_MOUNT_MODS_IN_PLACE, FILE_INI_DEFAULT, FILE_INI_SERVER, INI_SECTION_SYSTEM_SETTINGS,
+};
 
 /// `ServerProfile.ThrallMaxRelevantDistanceMaximum`: larger values are written as this.
 pub const THRALL_MAX_RELEVANT_DISTANCE_MAXIMUM: i32 = 100_000;
@@ -279,7 +281,9 @@ pub fn apply_engine_settings(settings: &ServerIniSettings, document: &mut IniDoc
 
 /// Game.ini: `[/Script/Engine.GameSession] MaxPlayers` and the `[RconPlugin]` keys (`YuuIniServerFiles.ApplyGameSettings`).
 pub fn apply_game_settings(settings: &ServerIniSettings, document: &mut IniDocument) -> Result<(), IniError> {
-    document.get_or_add_section("/Script/Engine.GameSession")?.set_parameter("MaxPlayers", settings.max_players.to_string())?;
+    document
+        .get_or_add_section("/Script/Engine.GameSession")?
+        .set_parameter("MaxPlayers", settings.max_players.to_string())?;
 
     let section = document.get_or_add_section("RconPlugin")?;
     section.set_parameter("RconEnabled", bool_str(settings.enable_rcon))?;
@@ -384,12 +388,20 @@ mod tests {
         let mut ini = parse("[OnlineSubsystem]\nServerName=Test\n");
         apply_thrall_distance(&profile, &mut ini).expect("edit");
         let t = text(&ini);
-        assert!(!t.contains("SystemSettings") && !t.contains("dw.ThrallMaxRelevantDistance") && t.contains("ServerName=Test"));
+        assert!(
+            !t.contains("SystemSettings")
+                && !t.contains("dw.ThrallMaxRelevantDistance")
+                && t.contains("ServerName=Test")
+        );
 
         profile.thrall_max_relevant_distance = 1300;
         apply_thrall_distance(&profile, &mut ini).expect("edit");
         let t = text(&ini);
-        assert!(t.contains("[SystemSettings]") && t.contains("dw.ThrallMaxRelevantDistance=1300") && t.contains("ServerName=Test"));
+        assert!(
+            t.contains("[SystemSettings]")
+                && t.contains("dw.ThrallMaxRelevantDistance=1300")
+                && t.contains("ServerName=Test")
+        );
 
         profile.thrall_max_relevant_distance = 2600;
         apply_thrall_distance(&profile, &mut ini).expect("edit");
@@ -404,12 +416,20 @@ mod tests {
         profile.thrall_max_relevant_distance = -5;
         apply_thrall_distance(&profile, &mut ini).expect("edit");
         let t = text(&ini);
-        assert!(!t.contains("dw.ThrallMaxRelevantDistance") && !t.contains("SystemSettings") && t.contains("ServerName=Test"));
+        assert!(
+            !t.contains("dw.ThrallMaxRelevantDistance")
+                && !t.contains("SystemSettings")
+                && t.contains("ServerName=Test")
+        );
 
         let mut own = parse("[SystemSettings]\nnet.MaxRepArraySize=65535\ndw.ThrallMaxRelevantDistance=900\n");
         apply_thrall_distance(&enhanced(), &mut own).expect("edit");
         let t = text(&own);
-        assert!(t.contains("net.MaxRepArraySize=65535") && !t.contains("dw.ThrallMaxRelevantDistance") && t.contains("[SystemSettings]"));
+        assert!(
+            t.contains("net.MaxRepArraySize=65535")
+                && !t.contains("dw.ThrallMaxRelevantDistance")
+                && t.contains("[SystemSettings]")
+        );
 
         let mut other = parse("[SystemSettings]\nnet.MaxRepArraySize=65535\n");
         let profile = ServerIniSettings { thrall_max_relevant_distance: 1300, ..enhanced() };

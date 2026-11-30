@@ -66,7 +66,8 @@ pub fn ensure_required_server_filters(filters: &mut Vec<String>) -> bool {
     let mut changed = false;
     for required in REQUIRED_SERVER_FILTERS {
         let category = required.split('=').next().unwrap_or(required);
-        let present = filters.iter().any(|filter| filter.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case(category));
+        let present =
+            filters.iter().any(|filter| filter.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case(category));
         if !present {
             filters.push(required.to_string());
             changed = true;

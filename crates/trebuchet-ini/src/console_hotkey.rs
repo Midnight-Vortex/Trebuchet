@@ -99,7 +99,8 @@ pub fn ensure_binding(content: &str, hotkey: &str) -> Result<String, IniError> {
             has_key = false;
         } else if name.eq_ignore_ascii_case("ConsoleKeys") {
             has_key = matches_key;
-        } else if (name.eq_ignore_ascii_case("+ConsoleKeys") || name.eq_ignore_ascii_case(".ConsoleKeys")) && matches_key
+        } else if (name.eq_ignore_ascii_case("+ConsoleKeys") || name.eq_ignore_ascii_case(".ConsoleKeys"))
+            && matches_key
         {
             has_key = true;
             let operator = name.chars().next().and_then(|first| line.find(first)).unwrap_or(0);
@@ -171,8 +172,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    const MAPPINGS: &str =
-        ";METADATA=(Diff=true, UseCommands=true)\r\n[/Script/Engine.InputSettings]\r\nActionMappings=(Key=E)\r\nConsoleKeys=Tilde\r\n";
+    const MAPPINGS: &str = ";METADATA=(Diff=true, UseCommands=true)\r\n[/Script/Engine.InputSettings]\r\nActionMappings=(Key=E)\r\nConsoleKeys=Tilde\r\n";
     const HISTORY: &str = "[/Script/Engine.Console]\r\nHistoryBuffer=test\r\n";
 
     fn ensure(content: &str, hotkey: &str) -> String {
@@ -181,7 +181,9 @@ mod tests {
 
     #[test]
     fn existing_bindings_are_normalized_without_touching_the_rest() {
-        for binding in ["ConsoleKeys=Insert", "+ConsoleKeys=Insert", ".ConsoleKeys=Insert", " +consolekeys = \"insert\" "] {
+        for binding in
+            ["ConsoleKeys=Insert", "+ConsoleKeys=Insert", ".ConsoleKeys=Insert", " +consolekeys = \"insert\" "]
+        {
             let original = format!("{SECTION}\r\n{binding}\r\n[/Script/Engine.Console]\r\nHistoryBuffer=test\r\n");
             let expected = original
                 .replace("+consolekeys", "consolekeys")
