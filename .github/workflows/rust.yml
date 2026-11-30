@@ -8,6 +8,15 @@ on:
   pull_request:
     paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", ".github/workflows/rust.yml"]
   workflow_dispatch:
+    inputs:
+      setup:
+        description: "Also build the Windows setup of the Rust version"
+        type: boolean
+        default: true
+      prerelease:
+        description: "Publish the setup as GitHub pre-release rust-v<version> (public download)"
+        type: boolean
+        default: false
 
 concurrency:
   group: rust-${{ github.ref }}
@@ -36,3 +45,47 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+
+  setup:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.setup
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Trebuchet and Boulder (release)
+        run: cargo build --release --locked -p trebuchet-app -p boulder
+      - name: Version of the workspace
+        id: version
+        shell: pwsh
+        run: |
+          $v = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq "trebuchet-app" | Select-Object -ExpandProperty version
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Compile installer
+        run: .tools\InnoSetup6\ISCC.exe /DAppVersion=${{ steps.version.outputs.version }} installer\trebuchet.iss
+      - name: Name the setup
+        shell: pwsh
+        run: Copy-Item (Get-ChildItem Deploy -Filter *.exe | Select-Object -First 1).FullName Deploy/Trebuchet-Rust-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trebuchet-rust-setup
+          path: Deploy/Trebuchet-Rust-Setup.exe
+          if-no-files-found: error
+      # A pre-release, so the "latest" release of the C# version stays what its updater and download link use.
+      - name: Publish pre-release
+        if: inputs.prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "rust-v${{ steps.version.outputs.version }}"
+          gh release create $tag Deploy/Trebuchet-Rust-Setup.exe `
+            --repo "${{ github.repository }}" `
+            --target "${{ github.sha }}" `
+            --title "Trebuchet (Rust) $tag" `
+            --notes "Rust version of Trebuchet (branch masterinrust). Windows setup: download Trebuchet-Rust-Setup.exe and run it." `
+            --prerelease
