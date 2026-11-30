@@ -31,6 +31,7 @@ mod store;
 mod theme;
 mod thumbs;
 mod widgets;
+mod workshop;
 
 use anyhow::{Context, Result, anyhow};
 use app::{Options, PanelId, TrebuchetApp};

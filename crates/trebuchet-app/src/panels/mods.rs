@@ -53,6 +53,17 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         {
             from_mismatch(s);
         }
+        if widgets::button_enabled(
+            ui,
+            Kind::Secondary,
+            Some(icon::STEAM_LOGO),
+            l.tr("WorkshopSteam"),
+            s.steam.is_some(),
+        )
+        .clicked()
+        {
+            crate::workshop::open(s);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = format!("{} ({})", l.tr("UpdateMods"), outdated.len());
             let can_update = s.steam.is_some() && !s.busy.load(std::sync::atomic::Ordering::Relaxed);

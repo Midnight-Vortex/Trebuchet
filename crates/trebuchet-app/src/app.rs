@@ -207,6 +207,8 @@ pub struct AppState {
     pub details_loading: bool,
     /// The Toolbox panel.
     pub toolbox: crate::panels::toolbox::ToolboxView,
+    /// The workshop search window.
+    pub workshop: crate::workshop::WorkshopView,
     /// Preview pictures of the workshop mods (cached on disk).
     pub thumbs: crate::thumbs::Thumbs,
     /// The launcher (its thread and handle) and the settings it reads; `None` with sample data.
@@ -260,6 +262,10 @@ pub enum AppEvent {
     ModDetails(Vec<trebuchet_steam::PublishedMod>),
     /// Mods were downloaded or removed: look at the files again.
     ModsChanged,
+    /// A page of the workshop search (`None`: Steam did not answer).
+    WorkshopPage(Option<trebuchet_steam::WorkshopSearchPage>),
+    /// A workshop mod joins the selected mod list.
+    ModAdd(u64),
     /// New entries of the selected mod list (edited as text).
     ModListEntries(Vec<String>),
     /// A profile to select (after create, import, duplicate, rename or delete; `None`: nothing selected).
@@ -326,6 +332,17 @@ impl AppState {
                 AppEvent::ModsChanged => {
                     self.mods_view.rescan();
                     self.sync_view.rescan();
+                }
+                AppEvent::WorkshopPage(page) => self.workshop.page_loaded(page),
+                AppEvent::ModAdd(id) => {
+                    if let Some(profile) = self.mod_lists.profile.as_mut() {
+                        let text = id.to_string();
+                        if !profile.modlist.iter().any(|x| trebuchet_data::modlist::try_parse_mod_id(x) == Some(id)) {
+                            profile.modlist.push(text);
+                            self.mod_lists.save();
+                            self.mods_view.rescan();
+                        }
+                    }
                 }
                 AppEvent::ModListEntries(entries) => {
                     if let Some(profile) = self.mod_lists.profile.as_mut() {
@@ -688,6 +705,7 @@ impl AppState {
             pushed_config: 0,
             pushed_keep_awake: None,
             dash: Default::default(),
+            workshop: Default::default(),
             thumbs: crate::thumbs::Thumbs::new(
                 rt.clone(),
                 if options.demo { None } else { crate::thumbs::Thumbs::default_dir() },
@@ -880,6 +898,7 @@ impl eframe::App for TrebuchetApp {
         let lang = self.state.lang;
         self.state.dialogs.show(ui, lang);
         crate::panels::discord_bot::show_windows(ui.ctx(), &mut self.state);
+        crate::workshop::show(ui.ctx(), &mut self.state);
         self.state.sync_settings();
         self.state.apply_steam_settings();
         self.state.sync_launcher();
