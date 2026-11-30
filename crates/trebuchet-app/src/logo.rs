@@ -1,92 +1,136 @@
-//! The Trebuchet elixir (the red potion of `app.red.ico`), drawn as vectors so it is sharp at any size and
-//! fits both themes. The liquid level can show progress: it rises while Steam downloads.
+//! The Trebuchet elixir, the same drawing as the app icon (`assets/icon/trebuchet.svg`), painted as vectors so it
+//! can move: the liquid rises while Steam downloads, bubbles climb, the glint twinkles.
 
 use crate::theme::{Palette, tint};
-use crate::widgets::radial_glow;
-use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+use crate::widgets::{lerp_color, radial_glow};
+use egui::epaint::{Mesh, PathShape, Vertex, WHITE_UV};
+use egui::{Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+use std::f32::consts::PI;
 
-/// Draws the flask into a square of `size`. `level` is the filling (0..=1), `time` moves the bubbles.
-pub fn flask(ui: &mut Ui, size: f32, level: f32, time: f32) -> Response {
+/// Draws the flask into a square of `size`. `level` is the filling (0..=1), `time` moves bubbles and glint;
+/// `busy` makes the glint twinkle.
+pub fn flask(ui: &mut Ui, size: f32, level: f32, time: f32, busy: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    paint_flask(ui.painter(), rect, Palette::current(ui.ctx()), level, time);
+    paint_flask(ui.painter(), rect, Palette::current(ui.ctx()), level, time, busy);
     response
 }
 
-pub fn paint_flask(painter: &egui::Painter, rect: Rect, p: &Palette, level: f32, time: f32) {
-    let s = rect.width();
-    let c = pos2(rect.center().x, rect.top() + s * 0.61);
-    let r = s * 0.35;
-    let glass = if p.dark { Color32::from_white_alpha(22) } else { Color32::from_rgba_premultiplied(40, 30, 20, 14) };
-    let outline = if p.dark { Color32::from_white_alpha(150) } else { tint(p.text, 0.55) };
+pub fn paint_flask(painter: &egui::Painter, rect: Rect, p: &Palette, level: f32, time: f32, busy: bool) {
+    // Coordinates of the SVG (viewBox 512) around the flask, mapped into `rect`.
+    let k = rect.width() / 330.0;
+    let origin = rect.center();
+    let at = |x: f32, y: f32| origin + vec2(x - 268.0, y - 272.0) * k;
+    let center = at(256.0, 322.0);
+    let (body, inner) = (128.0 * k, 115.0 * k);
 
-    radial_glow(painter, c, r * 2.1, tint(p.accent, if p.dark { 0.30 } else { 0.18 }));
+    radial_glow(painter, center, 200.0 * k, tint(p.accent, if p.dark { 0.42 } else { 0.24 }));
 
-    // Neck and cork.
-    let neck = Rect::from_min_max(pos2(c.x - s * 0.085, rect.top() + s * 0.15), pos2(c.x + s * 0.085, c.y - r * 0.82));
-    painter.rect(neck, CornerRadius::same(2), glass, Stroke::new(s * 0.035, outline), egui::StrokeKind::Middle);
-    let cork =
-        Rect::from_min_max(pos2(c.x - s * 0.105, rect.top() + s * 0.03), pos2(c.x + s * 0.105, rect.top() + s * 0.17));
-    let cork_color = if p.dark { Color32::from_rgb(0xA0, 0x6E, 0x48) } else { Color32::from_rgb(0x8E, 0x5B, 0x38) };
-    painter.rect_filled(cork, CornerRadius::same((s * 0.04) as u8), cork_color);
-    painter.line_segment(
-        [pos2(cork.left() + s * 0.03, cork.center().y), pos2(cork.right() - s * 0.03, cork.center().y)],
-        Stroke::new(s * 0.012, Color32::from_black_alpha(60)),
-    );
+    // Glass.
+    let glass =
+        if p.dark { Color32::from_white_alpha(26) } else { Color32::from_rgba_premultiplied(255, 255, 255, 120) };
+    painter.circle_filled(center, body, glass);
+    painter.rect_filled(Rect::from_min_max(at(222.0, 140.0), at(290.0, 196.0)), 0.0, glass);
 
-    // Body.
-    painter.circle_filled(c, r, glass);
-
-    // Liquid: the part of the circle below the level line, lighter at the surface.
-    let level = level.clamp(0.05, 0.95);
-    let y_level = c.y + r - 2.0 * r * level;
-    let theta0 = ((y_level - c.y) / r).clamp(-1.0, 1.0).asin();
-    let theta1 = std::f32::consts::PI - theta0;
-    let steps = 40;
-    let inner = r * 0.93;
-    let arc: Vec<Pos2> = (0..=steps)
+    // Liquid: the part of the inner circle below the level line, lighter at the surface.
+    let level = level.clamp(0.08, 0.92);
+    let y_level = center.y + inner - 2.0 * inner * level;
+    let theta0 = ((y_level - center.y) / inner).clamp(-1.0, 1.0).asin();
+    let theta1 = PI - theta0;
+    let arc: Vec<Pos2> = (0..=48)
         .map(|i| {
-            let t = theta0 + (theta1 - theta0) * i as f32 / steps as f32;
-            pos2(c.x + inner * t.cos(), c.y + inner * t.sin())
+            let t = theta0 + (theta1 - theta0) * i as f32 / 48.0;
+            center + vec2(t.cos(), t.sin()) * inner
         })
         .collect();
-    let top = p.accent_hover;
-    let bottom = if p.dark { Color32::from_rgb(0x8E, 0x1C, 0x14) } else { Color32::from_rgb(0x8A, 0x1E, 0x12) };
-    let color_at = |y: f32| crate::widgets::lerp_color(top, bottom, (y - y_level) / (c.y + r - y_level).max(1.0));
+    let top = Color32::from_rgb(0xFF, 0x6E, 0x58);
+    let mid = Color32::from_rgb(0xDE, 0x3A, 0x2A);
+    let bottom = Color32::from_rgb(0x7A, 0x14, 0x0D);
+    let depth = (center.y + inner - y_level).max(1.0);
+    let color_at = |y: f32| {
+        let t = ((y - y_level) / depth).clamp(0.0, 1.0);
+        if t < 0.4 { lerp_color(top, mid, t / 0.4) } else { lerp_color(mid, bottom, (t - 0.4) / 0.6) }
+    };
     let mut mesh = Mesh::default();
-    let center = pos2(c.x, (y_level + c.y + inner) / 2.0);
-    mesh.vertices.push(Vertex { pos: center, uv: WHITE_UV, color: color_at(center.y) });
+    let mid_point = pos2(center.x, (y_level + center.y + inner) / 2.0);
+    mesh.vertices.push(Vertex { pos: mid_point, uv: WHITE_UV, color: color_at(mid_point.y) });
     for pt in &arc {
         mesh.vertices.push(Vertex { pos: *pt, uv: WHITE_UV, color: color_at(pt.y) });
     }
-    for i in 0..arc.len() as u32 - 1 {
+    let n = arc.len() as u32;
+    for i in 0..n - 1 {
         mesh.add_triangle(0, 1 + i, 2 + i);
     }
-    mesh.add_triangle(0, arc.len() as u32, 1);
+    mesh.add_triangle(0, n, 1);
     painter.add(mesh);
     if let (Some(a), Some(b)) = (arc.first(), arc.last()) {
-        painter.line_segment([*b, *a], Stroke::new(s * 0.03, tint(Color32::WHITE, 0.35)));
+        painter.line_segment([*b, *a], Stroke::new(9.0 * k, Color32::from_rgba_unmultiplied(0xFF, 0x95, 0x7F, 150)));
     }
 
-    // Bubbles rising in the liquid.
-    for (i, (dx, speed, rad)) in
-        [(-0.12f32, 0.35f32, 0.035f32), (0.10, 0.5, 0.025), (0.02, 0.27, 0.02)].iter().enumerate()
+    // Bubbles climbing to the surface.
+    for (i, (dx, speed, radius)) in
+        [(-32.0f32, 0.30f32, 12.0f32), (30.0, 0.42, 8.0), (8.0, 0.23, 6.0)].iter().enumerate()
     {
         let phase = (time * speed + i as f32 * 0.37).fract();
-        let y = egui::lerp(c.y + inner * 0.8..=y_level + s * 0.04, phase);
-        if y > y_level + s * 0.03 {
-            painter.circle_filled(pos2(c.x + dx * s, y), rad * s, Color32::from_white_alpha(70));
+        let y = egui::lerp(center.y + inner * 0.85..=y_level + 10.0 * k, phase);
+        if y > y_level + 8.0 * k {
+            painter.circle_filled(pos2(center.x + dx * k, y), radius * k, Color32::from_white_alpha(100));
         }
     }
 
-    // Outline and highlight.
-    painter.circle_stroke(c, r, Stroke::new(s * 0.035, outline));
+    // Outline: neck and body as one line.
+    let outline_color =
+        if p.dark { Color32::from_rgba_unmultiplied(0xF5, 0xEC, 0xE4, 235) } else { tint(p.text, 0.80) };
+    // From the left end of the neck down around the body to the right end (the long way, counterclockwise).
+    let start = (-123.4f32).atan2(-34.0);
+    let finish = (-123.4f32).atan2(34.0) - 2.0 * PI;
+    let mut outline = vec![at(222.0, 140.0)];
+    for i in 0..=72 {
+        let a = start + (finish - start) * i as f32 / 72.0;
+        outline.push(center + vec2(a.cos(), a.sin()) * body);
+    }
+    outline.push(at(290.0, 140.0));
+    painter.add(Shape::Path(PathShape::closed_line(outline, Stroke::new(14.0 * k, outline_color))));
+
+    // Reflections.
     let highlight: Vec<Pos2> = (0..=12)
         .map(|i| {
-            let t = (200.0 + i as f32 * 4.5f32).to_radians();
-            pos2(c.x + r * 0.68 * t.cos(), c.y + r * 0.68 * t.sin())
+            let a = (205.0 + i as f32 * 3.75f32).to_radians();
+            center + vec2(a.cos(), a.sin()) * 94.0 * k
         })
         .collect();
     painter
-        .add(Shape::line(highlight, Stroke::new(s * 0.05, Color32::from_white_alpha(if p.dark { 150 } else { 200 }))));
+        .add(Shape::line(highlight, Stroke::new(14.0 * k, Color32::from_white_alpha(if p.dark { 200 } else { 230 }))));
+    painter.line_segment([at(238.0, 156.0), at(238.0, 190.0)], Stroke::new(8.0 * k, Color32::from_white_alpha(110)));
+
+    // Cork.
+    let cork = Rect::from_min_max(at(208.0, 94.0), at(304.0, 146.0));
+    let cork_top = Color32::from_rgb(0xD6, 0xA1, 0x73);
+    let cork_bottom = Color32::from_rgb(0x8B, 0x54, 0x32);
+    crate::widgets::rounded_gradient(painter, cork, 15.0 * k, cork_top, cork_bottom);
+    painter.line_segment(
+        [at(222.0, 120.0), at(290.0, 120.0)],
+        Stroke::new(5.0 * k, Color32::from_rgba_unmultiplied(0x5E, 0x37, 0x20, 115)),
+    );
+
+    // Glint.
+    let twinkle = if busy { 0.75 + 0.25 * (time * 4.0).sin() } else { 1.0 };
+    let glint = if p.dark { Color32::from_rgb(0xFF, 0xD9, 0xA6) } else { Color32::from_rgb(0xD9, 0x8A, 0x2B) };
+    sparkle(painter, at(372.0, 148.0), 30.0 * k * twinkle, glint);
+    sparkle(painter, at(404.0, 208.0), 12.0 * k * (1.8 - twinkle), tint(glint, 0.75));
+}
+
+/// A four-pointed star (star-shaped, so a fan from its center fills it).
+fn sparkle(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
+    let w = r * 0.2;
+    let points =
+        [vec2(0.0, -r), vec2(w, -w), vec2(r, 0.0), vec2(w, w), vec2(0.0, r), vec2(-w, w), vec2(-r, 0.0), vec2(-w, -w)];
+    let mut mesh = Mesh::default();
+    mesh.vertices.push(Vertex { pos: c, uv: WHITE_UV, color });
+    for v in points {
+        mesh.vertices.push(Vertex { pos: c + v, uv: WHITE_UV, color });
+    }
+    for i in 0..8u32 {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % 8);
+    }
+    painter.add(mesh);
 }

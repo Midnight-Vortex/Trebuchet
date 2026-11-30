@@ -2,6 +2,7 @@
 //! the Steam widget at the bottom of the navigation, the active panel on the right.
 
 use crate::demo::Demo;
+use crate::frame;
 use crate::i18n::Lang;
 use crate::panels;
 use crate::theme::{self, Palette, ThemeMode, tint};
@@ -151,10 +152,13 @@ pub struct Options {
     pub folded: bool,
     pub screenshot: Option<PathBuf>,
     pub scale: f32,
+    /// Use the window frame of the system instead of the own title bar.
+    pub native_frame: bool,
 }
 
 pub struct TrebuchetApp {
     state: AppState,
+    native_frame: bool,
     applied_theme: Option<ThemeMode>,
     screenshot: Option<PathBuf>,
     frame: u32,
@@ -195,7 +199,14 @@ impl TrebuchetApp {
             },
             client: ClientView { save: 0, modlist: 0, battleye: false, running: false },
         };
-        Self { state, applied_theme: None, screenshot: options.screenshot, frame: 0, requested: false }
+        Self {
+            state,
+            native_frame: options.native_frame,
+            applied_theme: None,
+            screenshot: options.screenshot,
+            frame: 0,
+            requested: false,
+        }
     }
 
     /// `--screenshot`: render a few frames, save the window as PNG and close.
@@ -234,6 +245,8 @@ impl eframe::App for TrebuchetApp {
         }
         let p = Palette::current(ui.ctx());
         let state = &mut self.state;
+        let custom_frame = !self.native_frame;
+        let window = ui.max_rect();
 
         let fold = ui.ctx().animate_bool_with_time(sid("fold"), state.folded, 0.18);
         let width = egui::lerp(240.0..=76.0, fold);
@@ -242,7 +255,17 @@ impl eframe::App for TrebuchetApp {
             .exact_size(width)
             .show_separator_line(false)
             .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(12, 16)))
-            .show(ui, |ui| sidebar(ui, state, fold > 0.5));
+            .show(ui, |ui| {
+                if custom_frame {
+                    // The logo area moves the window too.
+                    let header = Rect::from_min_size(
+                        ui.max_rect().min - vec2(12.0, 16.0),
+                        vec2(ui.max_rect().width() + 24.0, 76.0),
+                    );
+                    frame::drag_area(ui, header, "sidebar");
+                }
+                sidebar(ui, state, fold > 0.5)
+            });
 
         egui::CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
             let rect = ui.max_rect();
@@ -257,9 +280,14 @@ impl eframe::App for TrebuchetApp {
                 tint(p.glow, if p.dark { 0.08 } else { 0.14 }),
             );
 
-            Frame::new()
-                .inner_margin(Margin { left: 32, right: 32, top: 24, bottom: 8 })
-                .show(ui, |ui| topbar(ui, state));
+            // Own title bar: the header of the panel moves the window; the window buttons sit above it.
+            let top = if custom_frame {
+                frame::drag_area(ui, Rect::from_min_size(rect.min, vec2(rect.width(), 108.0)), "header");
+                frame::CONTROLS_HEIGHT as i8 + 6
+            } else {
+                24
+            };
+            Frame::new().inner_margin(Margin { left: 32, right: 32, top, bottom: 8 }).show(ui, |ui| topbar(ui, state));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 Frame::new().inner_margin(Margin { left: 32, right: 32, top: 8, bottom: 32 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -268,6 +296,17 @@ impl eframe::App for TrebuchetApp {
             });
         });
 
+        if custom_frame {
+            let l = self.state.lang;
+            let labels = [
+                l.t("Minimieren", "Minimize"),
+                l.t("Maximieren", "Maximize"),
+                l.t("Wiederherstellen", "Restore"),
+                l.t("Schließen", "Close"),
+            ];
+            frame::controls(ui, window, labels);
+            frame::edges(ui, window);
+        }
         self.handle_screenshot(ui);
     }
 }
@@ -286,7 +325,7 @@ fn sidebar(ui: &mut Ui, s: &mut AppState, folded: bool) {
             ui.add_space(4.0);
         }
         let level = download.map(|(_, prog, ..)| 0.3 + 0.55 * prog).unwrap_or(0.62);
-        crate::logo::flask(ui, 40.0, level, time);
+        crate::logo::flask(ui, 42.0, level, time, download.is_some());
         if download.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }

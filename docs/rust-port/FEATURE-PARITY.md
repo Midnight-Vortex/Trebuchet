@@ -142,7 +142,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Einstellungsfelder (alle Arten, Standard + Zurücksetzen) | ⬜ | | |
 | Onboarding und Dialoge (Startablauf, Spieler/Server-Admin/Modder) | ⬜ | | |
 | Fenster (Editionsauswahl, Workshop-Suche, Sequenz-Editor, Konsolen-Pop-out, Bot-Hilfe, Absturz) | ⬜ | | |
-| Gemeinsame Steuerelemente (Titelleiste, Dauer, Tags, Drag & Drop, Designs hell/dunkel) | 🟡 | `widgets.rs`, `theme.rs` | Themes Schatten/Licht/System, Buttons, Pills, Chips, Schalter, Segmente, Fortschritt. Fehlt: eigene Titelleiste, Dauer-Feld, Tag-Suche, Drag & Drop |
+| Gemeinsame Steuerelemente (Titelleiste, Dauer, Tags, Drag & Drop, Designs hell/dunkel) | 🟡 | `widgets.rs`, `theme.rs`, `frame.rs` | Themes Schatten/Licht/System, eigene Titelleiste (Knöpfe, Verschieben, Maximieren, Größe ändern), Buttons, Pills, Chips, Schalter, Segmente, Fortschritt. Fehlt: Dauer-Feld, Tag-Suche, Drag & Drop |
 
 ## 11. Tests, CI, Installer
 
@@ -151,7 +151,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Regressionsprüfungen `ConsoleHotkeyChecks` | 🟡 | `cargo test` | Editionen und Workshop-Kompatibilität portiert; der Rest folgt mit den Funktionen |
 | Regressionsprüfungen `ModListDisplayChecks` | ⬜ | | |
 | CI | 🟡 | `.github/workflows/rust.yml` | fmt, clippy, Tests auf Windows und Linux; Release-Build fehlt |
-| Installer (Inno Setup, AppId, kein Start nach Installation, Deinstallation fragt nach Daten) | ⬜ | | Gleiche AppId, damit 0.9.x ersetzt wird |
+| Installer (Inno Setup, AppId, kein Start nach Installation, Deinstallation fragt nach Daten) | ⬜ | | Gleiche AppId, damit 0.9.x ersetzt wird; Icon `crates/trebuchet-app/assets/icon/trebuchet.ico` |
 
 ## 12. Dateiformate
 
@@ -172,3 +172,5 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Automatischer Fallback auf das andere Backend (nie nach Abbruch) | ✅ | `ContentDownloader` | Tests mit Fake-Backends |
 | DepotDownloader als externes Programm (Pfad, Suche neben Trebuchet/`PATH`, Fortschritt, Manifest aus Ausgabe) | 🟡 | `trebuchet-steam::depotdownloader` | Nicht live getestet |
 | steamroom live auf Windows getestet | ⬜ | | Diese Entwicklungsumgebung erreicht Steam nicht |
+| Design „Schatten & Licht“ mit Themes Schatten/Licht/System | 🟡 | `trebuchet-app` | Entwurf mit Beispieldaten, [DESIGN.md](DESIGN.md) |
+| Neues App-Icon (Elixier neu gezeichnet, SVG-Quelle, ICO 16–256 px) | ✅ | `assets/icon/`, `examples/render_icon.rs` | Ersetzt `app.red.ico`; Logo in der App füllt sich beim Download |

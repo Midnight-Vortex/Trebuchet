@@ -11,6 +11,8 @@ Karten statt Listenblöcken.
 | ![Mods Schatten](design/mods-schatten.png) | ![Mods Licht](design/mods-licht.png) |
 | ![Konsole Schatten](design/consoles-schatten.png) | ![Einstellungen Licht](design/settings-licht.png) |
 
+![App-Icon](design/icon.png)
+
 ## Idee
 
 - **Marke:** Das Icon des Originals ist ein roter Elixier-Kolben (`app.red.ico`). Er ist jetzt als Vektor gezeichnet
@@ -20,6 +22,26 @@ Karten statt Listenblöcken.
 - **Licht** (hell): Pergament und Sandstein (das Wüstenland von Conan), oben warmes Morgenlicht.
 - **System** folgt dem Windows-Theme. Gespeichert wird die Wahl wie im Original als `UIConfig.PlateformTheme`
   (0 System, 1 Schatten, 2 Licht).
+
+## App-Icon
+
+Das Elixier des Originals, neu gezeichnet: ein runder Kolben mit Korken, rotes Elixier mit Bläschen und Lichtreflex,
+ein goldener Funke daneben, auf einer dunklen, abgerundeten Kachel mit Glutschein. Die Kachel trägt das Icon auf
+hellen und dunklen Taskleisten gleich gut.
+
+- Quellen: `crates/trebuchet-app/assets/icon/trebuchet.svg` und `trebuchet-small.svg` (für 16 bis 32 px: weniger
+  Details, kräftigere Linien).
+- `cargo run -p trebuchet-app --example render_icon` erzeugt daraus `trebuchet.ico` (16, 24, 32, 48, 64, 128, 256 px,
+  für Fenster, Taskleiste und Installer), `trebuchet-256.png` (Fenstericon) und `docs/rust-port/design/icon.png`.
+- Das Logo in der Navigation ist dieselbe Zeichnung, aber lebendig (`src/logo.rs`): Das Elixier steigt mit dem
+  Download, die Bläschen steigen, der Funke funkelt, solange Steam lädt.
+
+## Titelleiste
+
+Wie das Original zeichnet Trebuchet seine Titelleiste selbst (`src/frame.rs`): Minimieren, Maximieren/Wiederherstellen
+und Schließen sitzen bündig in der rechten oberen Ecke (Schließen wird beim Zeigen rot). Der Kopf jedes Panels und der
+Logo-Bereich verschieben das Fenster, ein Doppelklick maximiert, die Ränder und Ecken ändern die Größe, ein feiner Rand
+umgibt das Fenster. `--native-frame` schaltet auf die Titelleiste des Systems zurück (später auch als Einstellung).
 
 ## Farben (Tokens in `src/theme.rs`)
 
@@ -83,6 +105,7 @@ Alle Daten sind Beispieldaten (`src/demo.rs`). Echte Daten kommen mit den Phasen
 ```sh
 cargo run -p trebuchet-app -- --theme licht --panel mods          # Fenster
 cargo run -p trebuchet-app -- --lang en --folded                    # Englisch, eingeklappte Navigation
+cargo run -p trebuchet-app -- --native-frame                        # Titelleiste des Systems
 # Screenshot ohne Bildschirm (Linux: Xvfb und libxkbcommon-x11-0):
 xvfb-run -a -s "-screen 0 3200x2000x24" target/debug/trebuchet \
   --screenshot docs/rust-port/design/dashboard-schatten.png --theme schatten --panel dashboard [--scale 2]

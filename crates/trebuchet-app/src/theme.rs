@@ -235,6 +235,9 @@ fn apply(style: &mut Style, p: &Palette) {
     ]
     .into();
 
+    // An app, not a document: text is not selected by dragging (dragging the header moves the window).
+    style.interaction.selectable_labels = false;
+
     let s = &mut style.spacing;
     s.item_spacing = egui::vec2(10.0, 8.0);
     s.button_padding = egui::vec2(12.0, 6.0);

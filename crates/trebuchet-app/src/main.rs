@@ -2,12 +2,14 @@
 //!
 //! ```text
 //! trebuchet [--live | --enhanced [--ptc]] [--theme schatten|licht|system] [--lang de|en] [--panel <name>] [--folded]
+//!           [--native-frame]   (title bar of the system instead of the own one)
 //! trebuchet --screenshot <file.png> [--size 1440x900] [--scale 2]   (renders a few frames, saves, exits)
 //! ```
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod demo;
+mod frame;
 mod i18n;
 mod logo;
 mod panels;
@@ -43,6 +45,7 @@ fn main() -> Result<()> {
             "--lang" => options.lang = i18n::Lang::parse(&value("--lang")?).context("--lang: de or en")?,
             "--panel" => options.panel = Some(PanelId::parse(&value("--panel")?).context("--panel: unknown panel")?),
             "--folded" => options.folded = true,
+            "--native-frame" => options.native_frame = true,
             "--screenshot" => options.screenshot = Some(value("--screenshot")?.into()),
             "--scale" => options.scale = value("--scale")?.parse().context("--scale: a number")?,
             "--size" => {
@@ -60,6 +63,8 @@ fn main() -> Result<()> {
         .with_title(&title)
         .with_inner_size([size[0] * scale, size[1] * scale])
         .with_min_inner_size([960.0, 640.0])
+        .with_decorations(options.native_frame)
+        .with_resizable(true)
         .with_app_id("trebuchet");
     if let Ok(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
@@ -69,9 +74,9 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow!("{e}"))
 }
 
-/// The window icon: the elixir of the original (`app.red.ico`).
+/// The window icon: the elixir, redrawn (`assets/icon/trebuchet.svg`, rendered by `examples/render_icon.rs`).
 fn load_icon() -> Result<egui::IconData> {
-    let image = image::load_from_memory(include_bytes!("../assets/app.red.ico"))?.into_rgba8();
+    let image = image::load_from_memory(include_bytes!("../assets/icon/trebuchet-256.png"))?.into_rgba8();
     let (width, height) = image.dimensions();
     Ok(egui::IconData { rgba: image.into_raw(), width, height })
 }

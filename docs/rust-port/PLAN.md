@@ -97,15 +97,15 @@ Jede Phase endet mit grüner CI und einem Durchgang durch die betroffenen Abschn
 - **GUI-Framework: egui/eframe** (MIT/Apache, ein Binary, schnell für viele Live-Anzeigen wie Dashboard, Konsolen,
   Countdowns). iced wäre aufwendiger, Slint passt mit seiner Lizenz nicht ohne Weiteres zu GPL-2.0.
   Das Design steht in [`DESIGN.md`](DESIGN.md).
+- **Eigene Titelleiste** wie im Original (Fensterknöpfe, Verschieben, Größe ändern selbst gebaut); die Titelleiste
+  des Systems bleibt als Ausweichmöglichkeit (`--native-frame`). Steam steht in der Navigation statt in der Titelleiste.
+- **Neues App-Icon:** das Elixier neu gezeichnet (`crates/trebuchet-app/assets/icon/`), auch für den Installer.
 
 ## Offene Entscheidungen
 
-1. **Fenstertitelleiste:** Das Original zeichnet eine eigene Titelleiste mit Steam-Widget. Der Entwurf nutzt die
-   Titelleiste von Windows und zeigt Steam in der Navigation; eine eigene Leiste ist mit egui möglich (ohne Rahmen,
-   Ziehen und Größenänderung selbst gebaut).
-2. **Auslieferung von DepotDownloader:** im Installer mitliefern (GPL-2.0, Quelle verlinken) oder nur einen Pfad
+1. **Auslieferung von DepotDownloader:** im Installer mitliefern (GPL-2.0, Quelle verlinken) oder nur einen Pfad
    in den Einstellungen anbieten.
-3. **Lizenz der Rust-Crates:** vorerst `GPL-2.0-only` wie `LICENSE.txt`.
+2. **Lizenz der Rust-Crates:** vorerst `GPL-2.0-only` wie `LICENSE.txt`.
 
 ---
 

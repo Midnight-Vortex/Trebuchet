@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Trebuchet app icon: the red elixir of the original (app.red.ico), redrawn for the Schatten & Licht design.
+       Rendered to PNG and ICO by the example render_icon of trebuchet-app. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3D2F2A"/>
+      <stop offset="0.55" stop-color="#1E1816"/>
+      <stop offset="1" stop-color="#100C0B"/>
+    </linearGradient>
+    <radialGradient id="ember" cx="256" cy="322" r="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E24B3B" stop-opacity="0.60"/>
+      <stop offset="0.5" stop-color="#E24B3B" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#E24B3B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="liquid" x1="0" y1="262" x2="0" y2="436" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF6E58"/>
+      <stop offset="0.4" stop-color="#DE3A2A"/>
+      <stop offset="1" stop-color="#7A140D"/>
+    </linearGradient>
+    <linearGradient id="cork" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#D6A173"/>
+      <stop offset="1" stop-color="#8B5432"/>
+    </linearGradient>
+    <clipPath id="inside">
+      <circle cx="256" cy="322" r="115"/>
+    </clipPath>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#tile)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="110.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="3"/>
+  <circle cx="256" cy="322" r="220" fill="url(#ember)"/>
+
+  <!-- Glass: neck and round body as one shape. -->
+  <path d="M222 140 L222 198.6 A128 128 0 1 0 290 198.6 L290 140 Z" fill="url(#glass)"/>
+
+  <!-- Liquid with its surface and bubbles. -->
+  <g clip-path="url(#inside)">
+    <rect x="130" y="262" width="252" height="190" fill="url(#liquid)"/>
+    <ellipse cx="256" cy="262" rx="100" ry="11" fill="#FF957F" fill-opacity="0.65"/>
+    <circle cx="224" cy="344" r="12" fill="#FFFFFF" fill-opacity="0.42"/>
+    <circle cx="286" cy="378" r="8" fill="#FFFFFF" fill-opacity="0.38"/>
+    <circle cx="264" cy="302" r="6" fill="#FFFFFF" fill-opacity="0.45"/>
+  </g>
+
+  <path d="M222 140 L222 198.6 A128 128 0 1 0 290 198.6 L290 140 Z" fill="none"
+        stroke="#F5ECE4" stroke-opacity="0.92" stroke-width="14" stroke-linejoin="round"/>
+
+  <!-- Reflections. -->
+  <path d="M170.8 282.3 A94 94 0 0 1 223.9 233.7" fill="none" stroke="#FFFFFF" stroke-opacity="0.85"
+        stroke-width="14" stroke-linecap="round"/>
+  <path d="M238 156 L238 190" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Cork. -->
+  <rect x="208" y="94" width="96" height="52" rx="15" fill="url(#cork)"/>
+  <path d="M222 120 L290 120" stroke="#5E3720" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- A glint: the elixir is magic. -->
+  <path d="M372 118 Q376 144 402 148 Q376 152 372 178 Q368 152 342 148 Q368 144 372 118 Z" fill="#FFD9A6"/>
+  <path d="M404 196 Q406 206 416 208 Q406 210 404 220 Q402 210 392 208 Q402 206 404 196 Z" fill="#FFD9A6" fill-opacity="0.75"/>
+</svg>
