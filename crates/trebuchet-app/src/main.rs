@@ -10,6 +10,7 @@
 mod app;
 mod demo;
 mod dialogs;
+mod fields;
 mod frame;
 mod i18n;
 mod logo;

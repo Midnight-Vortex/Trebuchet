@@ -207,6 +207,10 @@ pub struct AppState {
     pub client: ClientView,
     /// The client installation is valid and its files are managed (`ManageClient`).
     pub client_ready: bool,
+    /// The client profile the Game Saves panel edits (sample values until the data layer is connected).
+    pub client_profile: crate::panels::game_saves::ClientProfileView,
+    /// Experimental options are shown (`--experiment`, `UIConfig.Experiments`).
+    pub experiments: bool,
     /// Modal dialogs; flows ask and await the answer.
     pub dialogs: crate::dialogs::Dialogs,
     /// Runs the flows (dialogs, launcher calls) off the UI thread.
@@ -322,6 +326,8 @@ impl AppState {
             },
             client: ClientView { save: 0, modlist: 0, battleye: false, running: false },
             client_ready: true,
+            client_profile: Default::default(),
+            experiments: false,
             dialogs: crate::dialogs::Dialogs::new(ctx),
             rt,
             events: std::sync::mpsc::channel(),

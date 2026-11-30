@@ -3,6 +3,7 @@
 
 mod console;
 pub mod dashboard;
+pub mod game_saves;
 mod mods;
 mod settings;
 
@@ -18,21 +19,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         PanelId::Mods => mods::show(ui, s),
         PanelId::Consoles => console::show(ui, s),
         PanelId::Settings => settings::show(ui, s),
-        PanelId::GameSaves => empty_state(
-            ui,
-            PanelId::GameSaves.icon(),
-            l.t("Spiel-Speicherstände", "Game saves"),
-            l.t("Jedes Profil ist ein eigener Saved-Ordner des Spiels.", "Every profile is a Saved folder of its own."),
-            &[
-                l.t("Konsolen-Taste, Hintergrundton, Intro überspringen", "Console key, background sound, skip intro"),
-                l.t(
-                    "Alle Kerne, Mods an Ort und Stelle (Enhanced), Priorität, CPU-Affinität",
-                    "All cores, mount mods in place (Enhanced), priority, CPU affinity",
-                ),
-                l.t("Ultra-Anisotropie, Texturspeicher, Log-Filter", "Ultra anisotropy, texture pool, log filters"),
-                l.t("Server-Verbindungen zum direkten Beitreten", "Server connections to join directly"),
-            ],
-        ),
+        PanelId::GameSaves => game_saves::show(ui, s),
         PanelId::Sync => empty_state(
             ui,
             PanelId::Sync.icon(),
