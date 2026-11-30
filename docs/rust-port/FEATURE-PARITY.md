@@ -13,7 +13,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |-------|----|----|----|
 | Stand nach Phase 0 (87 Abschnitte) | 76 | 11 | 0 |
 | Stand nach dem Design-Entwurf | 70 | 17 | 0 |
-| Stand nach Welle 3 (GUI mit echten Daten, Konsole, Abgleich aller Zeilen) | 2 | 25 | 66 |
+| Stand nach Welle 3 (GUI mit echten Daten, Konsole, Abgleich aller Zeilen) | 1 | 25 | 67 |
 
 ---
 
@@ -151,8 +151,8 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 |---|---|---|---|
 | Regressionsprüfungen `ConsoleHotkeyChecks` | 🟡 | `cargo test` | Editionen und Workshop-Kompatibilität portiert; der Rest folgt mit den Funktionen |
 | Regressionsprüfungen `ModListDisplayChecks` | 🟡 | `cargo test` | Als Rust-Tests an ihren Stellen: Sortierung/Suche/Regex/Zurücksetzen (`mod_list.rs`), Profilmenü, Sequenz-Editor, Konsolenpuffer, lokalisierte Standardtexte, Verzögerungsdialog, Log-Zeilen, `ListPlayers`, Beispiel-Save, Pflicht-Logfilter, Bot-Panel. Fehlt: Abgleich Prüfung für Prüfung mit dem Original |
-| CI | 🟡 | `.github/workflows/rust.yml` | fmt, clippy, Tests auf Windows und Linux; Release-Build fehlt |
-| Installer (Inno Setup, AppId, kein Start nach Installation, Deinstallation fragt nach Daten) | ⬜ | | Gleiche AppId, damit 0.9.x ersetzt wird; Icon `crates/trebuchet-app/assets/icon/trebuchet.ico` |
+| CI | ✅ | `.github/workflows/rust.yml` | fmt, clippy, Tests auf Windows und Linux; Release-Build von Trebuchet und Boulder, Setup mit Inno Setup, auf Wunsch Vorab-Release `rust-v<Version>` (ZIP, Titel ohne Version, damit die C#-Version es nicht als Update anbietet) |
+| Installer (Inno Setup, AppId, kein Start nach Installation, Deinstallation fragt nach Daten) | 🟡 | `installer/trebuchet.iss` | Gleiche AppId wie 0.9.x (ersetzt die C#-Installation an Ort und Stelle, Daten bleiben), pro Benutzer mit Wahl, beschreibbarer Ordner und `logs`, optionales Desktop-Symbol, Lizenz, kein Start nach der Installation, Deinstallation fragt nach `%ProgramData%\totchinuko\trebuchet`; entfernt die DLLs der C#-Version; Icon `trebuchet.ico`. Fehlt: Installationstest unter Windows |
 
 ## 12. Dateiformate
 
