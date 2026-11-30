@@ -22,8 +22,10 @@ impl Locations {
     /// The folders of the current Windows user.
     pub fn of_this_pc() -> Option<Self> {
         let base = directories::BaseDirs::new()?;
-        let user = directories::UserDirs::new()?;
-        let documents = user.document_dir()?.to_path_buf();
+        // Windows always has Documents; elsewhere it may be unset (no XDG user dirs), then ~/Documents.
+        let documents = directories::UserDirs::new()
+            .and_then(|u| u.document_dir().map(Path::to_path_buf))
+            .unwrap_or_else(|| base.home_dir().join("Documents"));
         Some(Self {
             app_config: base.config_dir().join(COMPANY_FOLDER).join(PRODUCT_FOLDER),
             default_profiles: documents.join(COMPANY_FOLDER).join(PRODUCT_FOLDER),

@@ -367,7 +367,8 @@ impl LogReader {
         self.running = Some((cancel, task));
     }
 
-    /// Stops the reader (C# `Cancel`); it can be started again afterwards.
+    /// Stops the reader (C# `Cancel`). A later `start…` begins again in its own mode (Trebuchet always creates a new
+    /// reader instead).
     pub fn cancel(&mut self) {
         if let Some((cancel, _)) = self.running.take() {
             cancel.cancel();
@@ -470,9 +471,10 @@ mod tests {
         assert_eq!(error.level, LogLevel::Error, "Verbosity is still taken as level");
         assert!(error.content.trim().starts_with("Character"));
 
-        let display =
-            try_parse_line("[2026.10.18-14.56.39:204][162]Login: Display: [FunCombat_PlayerController_C] User logged in.")
-                .unwrap();
+        let display = try_parse_line(
+            "[2026.10.18-14.56.39:204][162]Login: Display: [FunCombat_PlayerController_C] User logged in.",
+        )
+        .unwrap();
         assert_eq!(display.source, "Login");
         assert!(display.content.trim().starts_with("[FunCombat"), "Display verbosity is removed from the message");
     }
@@ -491,10 +493,17 @@ mod tests {
         assert!(try_parse_line("Log file open, 10/18/26 14:53:31").is_none());
         assert!(try_parse_line("[2026.01.01-00.00.00:000][  0]NoColon").is_none());
 
-        let line = GameLogLine::from_line("[2026.01.01-00.00.00:000][  0]ChatWindow: Character Conan said: hi", None, Path::new("x.log"));
+        let line = GameLogLine::from_line(
+            "[2026.01.01-00.00.00:000][  0]ChatWindow: Character Conan said: hi",
+            None,
+            Path::new("x.log"),
+        );
         assert_eq!(line.message(), "ChatWindow:  Character Conan said: hi");
         let other = GameLogLine::from_line("plain text", Some(1), Path::new("x.log"));
-        assert_eq!((other.message(), other.route_content(), other.instance), ("plain text".to_owned(), "plain text", Some(1)));
+        assert_eq!(
+            (other.message(), other.route_content(), other.instance),
+            ("plain text".to_owned(), "plain text", Some(1))
+        );
     }
 
     #[test]

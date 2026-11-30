@@ -69,11 +69,11 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Neustart-Abläufe (Countdowns, Pause, Verschieben, Abbrechen, Fortsetzen, Dialog-Vorgaben) | ⬜ | | |
 | Updates im laufenden Betrieb (Intervall, Update-Runden, Mods in Benutzung, Skripte vor/nach Update) | ⬜ | | |
 | `RequiresRestart.txt` | ⬜ | | |
-| Externe IP (Dienste, Cache, Benachrichtigung) | ⬜ | | |
+| Externe IP (Dienste, Cache, Benachrichtigung) | 🟡 | `trebuchet-net::external_ip` | Dienste, 6 s, Cache 10 min; Tests. Fehlt: Prüfung alle 10 min und Benachrichtigung (Launcher) |
 | Makros (`{servername}` usw.) | ⬜ | | |
 | Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | 🟡 | `trebuchet-ini` (`server`, `server_infos`, `editor`) | Alle Einträge, Lesen der Server-Infos laufender Instanzen, Speichern aus dem Konsolen-Editor (.bak). Fehlt: Aufruf beim Serverstart. Wie im Original werden Zeilenumbrüche in Werten nicht gefiltert (prüfen) |
 | Backups (Shutdown-Backup im DSL-Stil, Sequenz-Backup als Zip) | ⬜ | | |
-| Netzwerk-Helfer (Adapter, Port-Test, Verbindungsinfo kopieren) | ⬜ | | |
+| Netzwerk-Helfer (Adapter, Port-Test, Verbindungsinfo kopieren) | 🟡 | `trebuchet-net::network_tools` | Adapter, Port-Test, Text der Verbindungsinfo; Tests. Fehlt: Feld in der GUI |
 | Dashboard-Serverkarten und Download-Freigaben (`TaskBlocker`) | ⬜ | | |
 
 ## 6. Sequenzen
@@ -88,11 +88,11 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 
 | Inventur | Status | Rust | Bemerkung |
 |---|---|---|---|
-| RCon (Timeouts, Keep-alive 300 s, Paketgrenzen, Warteschlange, Test-Button) | ⬜ | | |
-| Source Query (A2S_INFO) | ⬜ | | |
-| Spiel-Log-Leser (Startmodi, Byte-Offsets, UTF-8, Kürzung) | ⬜ | | |
+| RCon (Timeouts, Keep-alive 300 s, Paketgrenzen, Warteschlange, Test-Button) | 🟡 | `trebuchet-net::rcon` | Protokoll, Timeouts, Keep-alive, Grenzen, Warteschlange, ListPlayers; Tests mit Loopback-Server. Fehlt: Test-Button und Anbindung pro Server (Launcher) |
+| Source Query (A2S_INFO) | 🟡 | `trebuchet-net::source_query` | Abfrage, Zeiten, ungültige Ports; Tests. Fehlt: Anbindung pro Server |
+| Spiel-Log-Leser (Startmodi, Byte-Offsets, UTF-8, Kürzung) | 🟡 | `trebuchet-net::log_reader`, `console` | Alle Startmodi und Regeln, Zeilen-Routing der Konsolen-Tabs, Spielerliste; Tests. Fehlt: Anbindung |
 | Konsolen-Panel (Server-Auswahl, Tabs, Senden, Verlauf, Pop-out, Puffergrenzen) | ⬜ | | GUI-Phase |
-| Discord-Webhooks (Regex, mehrere URLs, Timeout, Ereignisse) | ⬜ | | |
+| Discord-Webhooks (Regex, mehrere URLs, Timeout, Ereignisse) | 🟡 | `trebuchet-net::webhook` | Regex, Aufteilen, 15/30 s, 429-Wiederholung, Texte; Tests. Fehlt: Auslösen bei Ereignissen (Launcher) |
 
 ## 8. Discord-Bot
 
@@ -173,5 +173,5 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | DepotDownloader als externes Programm (Pfad, Suche neben Trebuchet/`PATH`, Fortschritt, Manifest aus Ausgabe) | 🟡 | `trebuchet-steam::depotdownloader` | Nicht live getestet |
 | steamroom live auf Windows getestet | ⬜ | | Diese Entwicklungsumgebung erreicht Steam nicht |
 | Design „Schatten & Licht“ mit Themes Schatten/Licht/System | 🟡 | `trebuchet-app` | Entwurf mit Beispieldaten, [DESIGN.md](DESIGN.md) |
-| Umzug & Sicherung: Daten des installierten Trebuchet erkennen, Export als ZIP (Einstellungen, Bot, Saves, Modlisten, Sync; Spielstände und Geheimnisse wählbar), Import aus ZIP oder kopiertem Ordner mit Vorschau, Regel für Vorhandenes und Sicherung vorher | 🟡 | `trebuchet-migrate` | Logik mit 13 Tests; Bereich in den Einstellungen folgt |
+| Umzug & Sicherung: Daten des installierten Trebuchet erkennen, Export als ZIP (Einstellungen, Bot, Saves, Modlisten, Sync; Spielstände und Geheimnisse wählbar), Import aus ZIP oder kopiertem Ordner mit Vorschau, Regel für Vorhandenes und Sicherung vorher | 🟡 | `trebuchet-migrate` | Logik mit 13 Tests; Bereich in Einstellungen › Umzug & Sicherung mit Dialogen, Fortschritt, Abbruch beim Export |
 | Neues App-Icon (Elixier neu gezeichnet, SVG-Quelle, ICO 16–256 px) | ✅ | `assets/icon/`, `examples/render_icon.rs` | Ersetzt `app.red.ico`; Logo in der App füllt sich beim Download |

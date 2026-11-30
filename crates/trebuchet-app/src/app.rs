@@ -213,6 +213,9 @@ pub struct AppState {
     pub experiments: bool,
     /// CPU, memory and uptime of the game and the servers are shown (`UIConfig.DisplayProcessPerformance`).
     pub display_process_performance: bool,
+    /// Settings › Move & back up: found once in the background.
+    pub migration: Option<crate::panels::migration::MigrationStatus>,
+    pub migration_loading: bool,
     /// Modal dialogs; flows ask and await the answer.
     pub dialogs: crate::dialogs::Dialogs,
     /// Runs the flows (dialogs, launcher calls) off the UI thread.
@@ -228,6 +231,10 @@ pub enum AppEvent {
     ServerCountdown { instance: usize, restart: bool, delay: std::time::Duration },
     /// The automatic restarts of an instance pause; `None`: only the countdown was cancelled.
     ServerPause { instance: usize, pause: Option<std::time::Duration> },
+    /// What Settings › Move & back up shows.
+    MigrationStatus(Box<crate::panels::migration::MigrationStatus>),
+    /// An export or import ended: look again.
+    MigrationRefresh,
 }
 
 impl AppState {
@@ -260,6 +267,14 @@ impl AppState {
                                 Some(crate::demo::Countdown { reason, remaining_s: secs, total_s: secs });
                         }
                     }
+                }
+                AppEvent::MigrationStatus(status) => {
+                    self.migration = Some(*status);
+                    self.migration_loading = false;
+                }
+                AppEvent::MigrationRefresh => {
+                    self.migration = None;
+                    self.migration_loading = false;
                 }
                 AppEvent::ServerPause { instance, pause } => {
                     if let Some(server) = self.demo.servers.get_mut(instance) {
@@ -333,6 +348,8 @@ impl AppState {
             client_profile: Default::default(),
             experiments: false,
             display_process_performance: true,
+            migration: None,
+            migration_loading: false,
             dialogs: crate::dialogs::Dialogs::new(ctx),
             rt,
             events: std::sync::mpsc::channel(),

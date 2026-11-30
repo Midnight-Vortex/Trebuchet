@@ -15,6 +15,7 @@ path = "src/main.rs"
 trebuchet-core.workspace = true
 trebuchet-steam.workspace = true
 trebuchet-i18n.workspace = true
+trebuchet-migrate.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true

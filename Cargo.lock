@@ -5037,6 +5037,7 @@ dependencies = [
  "tracing-subscriber",
  "trebuchet-core",
  "trebuchet-i18n",
+ "trebuchet-migrate",
  "trebuchet-steam",
  "winresource",
 ]

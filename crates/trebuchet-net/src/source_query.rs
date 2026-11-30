@@ -487,7 +487,10 @@ mod tests {
         let info = parse_info_response(&info_answer("Exiles 🔥 Grüße", 3, 40)).unwrap();
         assert_eq!((info.header, info.protocol), (0x49, 0x11));
         assert_eq!(info.name, "Exiles 🔥 Grüße");
-        assert_eq!((info.map.as_str(), info.folder.as_str(), info.game.as_str()), ("ConanSandbox", "ConanSandbox", "Conan Exiles"));
+        assert_eq!(
+            (info.map.as_str(), info.folder.as_str(), info.game.as_str()),
+            ("ConanSandbox", "ConanSandbox", "Conan Exiles")
+        );
         assert_eq!((info.players, info.max_players, info.bots), (3, 40, 0));
         assert_eq!((info.server_type, info.environment), (ServerType::Dedicated, ServerEnvironment::Windows));
         assert_eq!((info.visibility, info.vac, info.version.as_str()), (Visibility::Public, Vac::Unsecured, "1.0.0.0"));
@@ -502,7 +505,8 @@ mod tests {
 
     #[test]
     fn refresh_period_covers_the_timeout() {
-        let reader = SourceQueryReader::new("127.0.0.1:1".parse().unwrap(), Duration::from_millis(1500), Duration::ZERO);
+        let reader =
+            SourceQueryReader::new("127.0.0.1:1".parse().unwrap(), Duration::from_millis(1500), Duration::ZERO);
         assert_eq!(reader.refresh_rate(), Duration::from_millis(2000));
         assert_eq!(SourceQueryReader::for_local_port(27_015).refresh_rate(), QUERY_REFRESH_RATE);
     }

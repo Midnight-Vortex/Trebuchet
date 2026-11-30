@@ -371,7 +371,11 @@ mod tests {
             "Empty ListPlayers gives no players"
         );
         assert_eq!(parse_list_players("Idx | Char name | Player name\n0 | Conan | Bob 🔥\n"), ["Bob 🔥"]);
-        assert_eq!(parse_list_players("\r\n1 | Conan |  \r\n2 | |\r\n3|x"), ["Conan"], "Character name when no player name");
+        assert_eq!(
+            parse_list_players("\r\n1 | Conan |  \r\n2 | |\r\n3|x"),
+            ["Conan"],
+            "Character name when no player name"
+        );
     }
 
     #[test]

@@ -19,12 +19,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             updates(&mut cols[0], s);
             downloads(&mut cols[1], s);
             folders(&mut cols[1], s);
+            super::migration::card(&mut cols[0], s);
         });
     } else {
         appearance(ui, s);
         downloads(ui, s);
         updates(ui, s);
         folders(ui, s);
+        super::migration::card(ui, s);
     }
     ui.label(
         RichText::new(format!(

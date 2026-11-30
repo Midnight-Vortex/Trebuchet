@@ -4,6 +4,7 @@
 mod console;
 pub mod dashboard;
 pub mod game_saves;
+pub mod migration;
 mod mods;
 mod settings;
 
