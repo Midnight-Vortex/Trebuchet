@@ -3,6 +3,7 @@
 
 mod console;
 pub mod dashboard;
+pub mod discord_bot;
 pub mod game_saves;
 pub mod migration;
 mod mods;
@@ -38,20 +39,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             ],
         ),
         PanelId::ServerSaves => server_saves::show(ui, s),
-        PanelId::DiscordBot => empty_state(
-            ui,
-            PanelId::DiscordBot.icon(),
-            "Discord-Bot",
-            l.t(
-                "Neustarts verschieben, Server steuern, Spieler informieren.",
-                "Postpone restarts, control servers, inform players.",
-            ),
-            &[
-                l.t("Statusnachricht mit Buttons im Admin-Kanal", "Status message with buttons in the admin channel"),
-                l.t("Rechte über Nutzer und Rollen, fail-closed", "Rights by users and roles, fail-closed"),
-                l.t("Audit-, Community- und Mod-Update-Log", "Audit, community and mod update log"),
-            ],
-        ),
+        PanelId::DiscordBot => discord_bot::show(ui, s),
         PanelId::Toolbox => empty_state(
             ui,
             PanelId::Toolbox.icon(),

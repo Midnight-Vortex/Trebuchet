@@ -219,6 +219,8 @@ pub struct AppState {
     /// The server saves (`ServerProfiles`) and what the Server Saves panel edits.
     pub server_saves: crate::profile_menu::ProfileMenu<trebuchet_data::ServerProfile>,
     pub server_view: crate::panels::server_saves::ServerSavesView,
+    /// The Discord bot panel.
+    pub discord: crate::panels::discord_bot::DiscordBotView,
     /// The maps of the map field (`maps.json` next to Trebuchet, or the built-in list).
     pub maps: Vec<trebuchet_data::maps::MapPreset>,
     /// Settings › Move & back up: found once in the background.
@@ -538,6 +540,7 @@ impl AppState {
             game_saves: Default::default(),
             server_saves,
             server_view: Default::default(),
+            discord: Default::default(),
             maps,
             migration: None,
             migration_loading: false,

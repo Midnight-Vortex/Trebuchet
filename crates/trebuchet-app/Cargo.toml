@@ -19,6 +19,7 @@ trebuchet-migrate.workspace = true
 trebuchet-data.workspace = true
 trebuchet-os.workspace = true
 trebuchet-support.workspace = true
+trebuchet-discord.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
