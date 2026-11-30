@@ -1,58 +1,260 @@
 //! Dashboard: totals, the game client and one card per server instance (`DashboardPanel`, `ServerInstanceDashboard`,
-//! `ClientInstanceDashboard` of the original).
+//! `ClientInstanceDashboard` of the original). The cards show the launcher's snapshot (refreshed with every tick) and
+//! send the buttons to the launcher; with sample data they show the sample servers.
 
 use crate::app::{AppEvent, AppState};
-use crate::demo::{self, Server, ServerState};
+use crate::demo::{self, ServerState};
 use crate::dialogs::DelayRequest;
 use crate::i18n::{Lang, LangExt};
+use crate::store::File;
 use crate::theme::{self, Palette};
 use crate::widgets::{
     self, Kind, Tone, button, button_enabled, caps, field, icon_button, pill, stat_tile, status_card,
 };
+use chrono::{DateTime, Local, Utc};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 use egui_phosphor::regular as icon;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+use trebuchet_data::config::is_same_reference;
+use trebuchet_data::files::{ProfileKind, ProfileRef, ProfileStore};
+use trebuchet_data::{ClientProfile, ServerProfile};
+use trebuchet_launcher::{LauncherSnapshot, ProcessState};
+
+/// Samples of the load kept for the sparklines.
+const HISTORY: usize = 40;
+
+/// What the dashboard keeps between frames.
+#[derive(Default)]
+pub struct DashView {
+    /// CPU (percent) and memory (bytes) per instance; the client is `-1`.
+    cpu: HashMap<i32, VecDeque<f32>>,
+    ram: HashMap<i32, VecDeque<f32>>,
+    seen_tick: u64,
+    /// Map, name and ports of the server saves, read again after a few seconds.
+    saves: HashMap<String, (Instant, Option<SaveInfo>)>,
+}
+
+#[derive(Clone)]
+struct SaveInfo {
+    server_name: String,
+    map: String,
+    ports: (i32, i32, i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunState {
+    Stopped,
+    Starting,
+    Online,
+    Stopping,
+    Crashed,
+}
+
+impl RunState {
+    fn running(self) -> bool {
+        matches!(self, Self::Starting | Self::Online | Self::Stopping)
+    }
+}
+
+struct Countdown {
+    restart: bool,
+    automatic: bool,
+    remaining: Duration,
+}
+
+/// One server card.
+struct ServerRow {
+    instance: usize,
+    title: String,
+    map: String,
+    state: RunState,
+    players: i32,
+    max_players: i32,
+    uptime: Option<Duration>,
+    cpu: Vec<f32>,
+    ram: Option<u64>,
+    ports: (i32, i32, i32),
+    countdown: Option<Countdown>,
+    sequence: Option<(usize, usize)>,
+    update: bool,
+    paused_until: Option<DateTime<Utc>>,
+    next_restart: Option<DateTime<Utc>>,
+    installed: bool,
+    save: Option<usize>,
+    modlist: Option<usize>,
+}
+
+/// The game client.
+struct ClientRow {
+    running: bool,
+    uptime: Option<Duration>,
+    cpu: Vec<f32>,
+    ram: Vec<f32>,
+    peak: Option<u64>,
+    pid: Option<u32>,
+    save: Option<usize>,
+    modlist: Option<usize>,
+    update: bool,
+}
+
+/// A profile to choose: its name and its reference in the settings.
+#[derive(Clone)]
+struct Choice {
+    label: String,
+    uri: String,
+}
+
+struct Model {
+    servers: Vec<ServerRow>,
+    client: ClientRow,
+    client_saves: Vec<Choice>,
+    server_saves: Vec<Choice>,
+    lists: Vec<Choice>,
+    outdated_mods: usize,
+    server_update: bool,
+    steam_busy: bool,
+}
+
+/// What a button asks for.
+enum Act {
+    Launch(usize),
+    Close(usize),
+    Restart(usize),
+    Pause(usize, bool),
+    Resume(usize),
+    Kill(usize),
+    Cancel(usize),
+    Postpone(usize, bool),
+    CopyInfo(usize),
+    UpdateInstance(usize),
+    LaunchAll,
+    CloseAll,
+    KillAll,
+    Verify,
+    UpdateMods,
+    UpdateServers,
+    ClientLaunch(bool),
+    ClientKill,
+    ServerSave(usize, usize),
+    ServerList(usize, usize),
+    ClientSave(usize),
+    ClientList(usize),
+}
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
-    let servers = &s.demo.servers;
-    let online = servers.iter().filter(|x| x.state == ServerState::Online).count();
-    let players: u32 = servers.iter().map(|x| x.players).sum();
-    let slots: u32 = servers.iter().map(|x| x.max_players).sum();
-    let updates = s.demo.count(|m| matches!(m.status, demo::ModStatus::Update));
-    let missing = s.demo.count(|m| matches!(m.status, demo::ModStatus::Missing | demo::ModStatus::Corrupted));
+    let model = if s.sample { sample_model(s) } else { real_model(s) };
+    let mut acts: Vec<Act> = Vec::new();
 
+    tiles(ui, l, &model);
+    ui.add_space(12.0);
+    if s.client_ready() {
+        widgets::section_header(
+            ui,
+            l.t("Spiel", "Game"),
+            Some(l.t("Conan Exiles auf diesem PC", "Conan Exiles on this PC")),
+            |_| {},
+        );
+        client_card(ui, s, &model, &mut acts);
+        ui.add_space(12.0);
+    }
+    if !model.servers.is_empty() {
+        let subtitle = match l {
+            Lang::De => format!("{} Instanzen", model.servers.len()),
+            Lang::En | Lang::Fr => format!("{} instances", model.servers.len()),
+        };
+        let can_download = !model.steam_busy && !model.servers.iter().any(|x| x.state.running());
+        widgets::section_header(ui, l.t("Server-Instanzen", "Server instances"), Some(&subtitle), |ui| {
+            if icon_button(ui, icon::CHECK_CIRCLE, l.tr("VerifyFiles")).clicked() && can_download {
+                acts.push(Act::Verify);
+            }
+            if icon_button(ui, icon::PUZZLE_PIECE, l.tr("UpdateMods")).clicked() && can_download {
+                acts.push(Act::UpdateMods);
+            }
+            if icon_button(ui, icon::CLOUD_ARROW_DOWN, l.tr("UpdateServers")).clicked() && can_download {
+                acts.push(Act::UpdateServers);
+            }
+            ui.add_space(6.0);
+            if button(ui, Kind::Danger, Some(icon::SKULL), l.tr("KillAll")).clicked() {
+                acts.push(Act::KillAll);
+            }
+            if button(ui, Kind::Secondary, Some(icon::STOP), l.t("Alle schließen", "Close all")).clicked() {
+                acts.push(Act::CloseAll);
+            }
+            if button(ui, Kind::Secondary, Some(icon::PLAY), l.tr("LaunchAll")).clicked() {
+                acts.push(Act::LaunchAll);
+            }
+        });
+        ui.add_space(4.0);
+        let cols = if ui.available_width() > 1050.0 { 2 } else { 1 };
+        let show_load = s.store.ui.display_process_performance;
+        ui.columns(cols, |columns| {
+            for (i, row) in model.servers.iter().enumerate() {
+                let col = &mut columns[i % cols];
+                server_card(col, l, row, &model, show_load, &mut acts);
+                col.add_space(4.0);
+            }
+        });
+    }
+    for act in acts {
+        run(s, &model, act);
+    }
+}
+
+fn tiles(ui: &mut Ui, l: Lang, model: &Model) {
+    let online = model.servers.iter().filter(|x| x.state == RunState::Online).count();
+    let starting = model.servers.iter().filter(|x| x.state == RunState::Starting).count();
+    let crashed = model.servers.iter().filter(|x| x.state == RunState::Crashed).count();
+    let players: i32 = model.servers.iter().map(|x| x.players).sum();
+    let slots: i32 = model.servers.iter().map(|x| x.max_players).sum();
+    let next = model
+        .servers
+        .iter()
+        .filter_map(|x| {
+            x.countdown
+                .as_ref()
+                .map(|c| Utc::now() + chrono::Duration::from_std(c.remaining).unwrap_or_default())
+                .or(x.next_restart)
+                .map(|t| (t, x.instance))
+        })
+        .min();
     let cols = if ui.available_width() > 1000.0 { 4 } else { 2 };
     let tiles: [(&str, Tone, &str, String, String); 4] = [
         (
             icon::HARD_DRIVES,
             Tone::Success,
             l.t("Server online", "Servers online"),
-            format!("{online} / {}", servers.len()),
-            l.t("1 startet · 1 abgestürzt", "1 starting · 1 crashed").to_owned(),
+            format!("{online} / {}", model.servers.len()),
+            match l {
+                Lang::De => format!("{starting} startet · {crashed} abgestürzt"),
+                Lang::En | Lang::Fr => format!("{starting} starting · {crashed} crashed"),
+            },
         ),
         (
             icon::USERS,
             Tone::Info,
             l.t("Spieler", "Players"),
             format!("{players} / {slots}"),
-            l.t("Höchststand heute: 41", "Peak today: 41").to_owned(),
+            l.t("auf allen Instanzen", "on all instances").to_owned(),
         ),
         (
             icon::PUZZLE_PIECE,
             Tone::Warning,
-            "Mods",
-            s.demo.mods.len().to_string(),
-            match l {
-                Lang::De => format!("{updates} Updates · {missing} Probleme"),
-                Lang::En | Lang::Fr => format!("{updates} updates · {missing} problems"),
+            l.t("Updates", "Updates"),
+            model.outdated_mods.to_string(),
+            if model.server_update {
+                l.t("Mods · Server-Update verfügbar", "mods · server update available").to_owned()
+            } else {
+                l.t("Mods zu laden", "mods to download").to_owned()
             },
         ),
         (
             icon::CLOCK_COUNTDOWN,
             Tone::Accent,
             l.t("Nächster Neustart", "Next restart"),
-            "14:15".into(),
-            l.t("Instanz 0 · Mod-Update", "Instance 0 · mod update").to_owned(),
+            next.map_or_else(|| "–".into(), |(t, _)| t.with_timezone(&Local).format("%H:%M").to_string()),
+            next.map_or_else(String::new, |(_, i)| format!("{} {i}", l.t("Instanz", "Instance"))),
         ),
     ];
     ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
@@ -63,56 +265,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             }
         });
     }
-
-    ui.add_space(12.0);
-    widgets::section_header(
-        ui,
-        l.t("Spiel", "Game"),
-        Some(l.t("Conan Exiles auf diesem PC", "Conan Exiles on this PC")),
-        |_| {},
-    );
-    client_card(ui, s);
-
-    ui.add_space(12.0);
-    let count = s.demo.servers.len();
-    let subtitle = match l {
-        Lang::De => format!("{count} Instanzen · Daten in %ProgramData%\\totchinuko\\trebuchet"),
-        Lang::En | Lang::Fr => format!("{count} instances · data in %ProgramData%\\totchinuko\\trebuchet"),
-    };
-    widgets::section_header(ui, l.t("Server-Instanzen", "Server instances"), Some(&subtitle), |ui| {
-        icon_button(ui, icon::CHECK_CIRCLE, l.t("Prüfe Daten", "Verify files"));
-        icon_button(ui, icon::PUZZLE_PIECE, l.t("Aktualisiere Mods", "Update mods"));
-        icon_button(ui, icon::CLOUD_ARROW_DOWN, l.t("Aktualisiere Server", "Update servers"));
-        ui.add_space(6.0);
-        button(ui, Kind::Danger, Some(icon::SKULL), l.t("Alles beenden", "Kill all"));
-        button(ui, Kind::Secondary, Some(icon::STOP), l.t("Alle schließen", "Close all"));
-        if button(ui, Kind::Secondary, Some(icon::PLAY), l.t("Starte alle", "Launch all")).clicked() {
-            for server in &mut s.demo.servers {
-                if matches!(server.state, ServerState::Stopped | ServerState::Crashed) {
-                    server.state = ServerState::Starting;
-                    server.sequence = Some((1, 4, 0.1));
-                }
-            }
-        }
-    });
-    ui.add_space(4.0);
-
-    let cols = if ui.available_width() > 1050.0 { 2 } else { 1 };
-    let n = s.demo.servers.len();
-    ui.columns(cols, |columns| {
-        for i in 0..n {
-            let col = &mut columns[i % cols];
-            server_card(col, s, i);
-            col.add_space(4.0);
-        }
-    });
 }
 
-fn client_card(ui: &mut Ui, s: &mut AppState) {
+fn client_card(ui: &mut Ui, s: &mut AppState, model: &Model, acts: &mut Vec<Act>) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
-    let running = s.client.running;
-    let edge = if running { p.success } else { p.neutral };
+    let c = &model.client;
+    let edge = if c.running { p.success } else { p.neutral };
     status_card(ui, edge, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -123,42 +282,44 @@ fn client_card(ui: &mut Ui, s: &mut AppState) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Conan Exiles").font(theme::bold(18.0)).color(p.text));
                     widgets::chip(ui, Tone::Accent, s.edition.display_name());
-                    if running {
+                    if c.running {
                         pill(ui, Tone::Success, l.t("Läuft", "Running"), false);
                     } else {
                         pill(ui, Tone::Neutral, l.t("Läuft nicht", "Not running"), false);
                     }
+                    if c.update {
+                        widgets::chip(ui, Tone::Warning, &format!("{}  {}", icon::ARROW_LINE_DOWN, l.tr("Update")));
+                    }
                 });
+                let path = if s.sample {
+                    r"D:\SteamLibrary\steamapps\common\Conan Exiles".to_string()
+                } else {
+                    s.store.config.client_path.clone()
+                };
                 ui.label(
-                    RichText::new(format!("{}  D:\\SteamLibrary\\steamapps\\common\\Conan Exiles", icon::FOLDER))
-                        .font(theme::regular(12.0))
-                        .color(p.text_faint),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{}  {}", icon::CHECK_CIRCLE, l.t("Steam läuft", "Steam is running")))
-                        .font(theme::regular(12.0))
-                        .color(p.success),
+                    RichText::new(format!("{}  {path}", icon::FOLDER)).font(theme::regular(12.0)).color(p.text_faint),
                 );
             });
         });
         if s.store.ui.display_process_performance {
             ui.add_space(8.0);
-            client_load(ui, s);
+            client_load(ui, l, c);
         }
         ui.add_space(10.0);
-        // In a narrow window the buttons get a row of their own.
         let narrow = ui.available_width() < 1000.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            let saves = s.demo.saves.clone();
-            let lists = s.demo.modlists.clone();
             field(ui, l.t("Spiel-Speicherstand", "Game save"), |ui| {
-                combo(ui, "client-save", &saves, &mut s.client.save, 220.0, !running)
+                let mut index = c.save.unwrap_or(usize::MAX);
+                if choice_combo(ui, "client-save", &model.client_saves, &mut index, 220.0, !c.running) {
+                    acts.push(Act::ClientSave(index));
+                }
             });
             field(ui, l.t("Mod-Liste", "Mod list"), |ui| {
-                combo(ui, "client-mods", &lists, &mut s.client.modlist, 220.0, !running)
+                let mut index = c.modlist.unwrap_or(usize::MAX);
+                if choice_combo(ui, "client-mods", &model.lists, &mut index, 220.0, !c.running) {
+                    acts.push(Act::ClientList(index));
+                }
             });
             field(ui, "BattlEye", |ui| {
                 ui.horizontal(|ui| {
@@ -167,29 +328,20 @@ fn client_card(ui: &mut Ui, s: &mut AppState) {
                 })
             });
             if !narrow {
-                ui.with_layout(Layout::right_to_left(Align::Max), |ui| client_actions(ui, s));
+                ui.with_layout(Layout::right_to_left(Align::Max), |ui| client_actions(ui, l, c, model, acts));
             }
         });
         if narrow {
             ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| client_actions(ui, s));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| client_actions(ui, l, c, model, acts));
         }
     });
 }
 
-/// CPU, memory, peak and uptime of the game client (`ProcessStatsLight`), like the server cards show them.
-fn client_load(ui: &mut Ui, s: &AppState) {
-    let l = s.lang;
+/// CPU, memory, peak and uptime of the game client (`ProcessStatsLight`).
+fn client_load(ui: &mut Ui, l: Lang, c: &ClientRow) {
     let p = Palette::current(ui.ctx());
-    let running = s.client.running;
-    let stats = &s.demo.client_stats;
-    let t = ui.input(|i| i.time);
-    let (cpu, ram) = if running { (stats.cpu(t), stats.ram_gb(t)) } else { (Vec::new(), Vec::new()) };
-    if running {
-        // The values refresh every second, as the launcher tick does.
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000));
-    }
-    if !running {
+    if !c.running {
         ui.label(
             RichText::new(format!(
                 "{}  {}",
@@ -205,26 +357,25 @@ fn client_load(ui: &mut Ui, s: &AppState) {
     let w = (ui.available_width() - 30.0) / 4.0;
     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let value = cpu.last().map(|c| format!("{c:.0} %")).unwrap_or_else(dash);
+        let value = c.cpu.last().map(|v| format!("{v:.0} %")).unwrap_or_else(dash);
         metric(ui, w, icon::CPU, l.tr("CPU_CentralProcessorUnit"), &value, |ui| {
-            widgets::sparkline(ui, &cpu, p.accent, vec2(w - 8.0, 22.0));
+            widgets::sparkline(ui, &c.cpu, p.accent, vec2(w - 8.0, 22.0));
         });
-        let value = ram.last().map(|g| l.size((*g * 1e9) as u64)).unwrap_or_else(dash);
+        let value = c.ram.last().map(|b| l.size(*b as u64)).unwrap_or_else(dash);
         metric(ui, w, icon::MEMORY, l.tr("Memory"), &value, |ui| {
-            widgets::sparkline_tight(ui, &ram, p.info, vec2(w - 8.0, 22.0));
+            widgets::sparkline_tight(ui, &c.ram, p.info, vec2(w - 8.0, 22.0));
         });
-        let value = if running { l.size((stats.peak_gb * 1e9) as u64) } else { dash() };
+        let value = c.peak.map(|b| l.size(b)).unwrap_or_else(dash);
         metric(ui, w, icon::ARROW_LINE_DOWN, l.tr("Peak"), &value, |ui| {
-            if running {
-                let used = ram.last().copied().unwrap_or_default() / stats.peak_gb.max(0.1);
-                widgets::progress(ui, used, p.warning, w - 8.0);
+            if let (Some(now), Some(peak)) = (c.ram.last(), c.peak) {
+                widgets::progress(ui, *now / peak.max(1) as f32, p.warning, w - 8.0);
             }
         });
-        let value = if running { demo::duration(l, stats.uptime_min) } else { dash() };
+        let value = c.uptime.map(|d| demo::duration(l, (d.as_secs() / 60) as u32)).unwrap_or_else(dash);
         metric(ui, w, icon::CLOCK, l.tr("Uptime"), &value, |ui| {
-            if running {
+            if let Some(pid) = c.pid {
                 ui.label(
-                    RichText::new(format!("{} {}", l.tr("PID_ProcessID"), stats.pid))
+                    RichText::new(format!("{} {pid}", l.tr("PID_ProcessID")))
                         .font(theme::regular(11.5))
                         .color(p.text_faint),
                 );
@@ -233,83 +384,85 @@ fn client_load(ui: &mut Ui, s: &AppState) {
     });
 }
 
-/// Launch, launch & connect, or kill the game.
-fn client_actions(ui: &mut Ui, s: &mut AppState) {
-    let l = s.lang;
-    let running = s.client.running;
-    if running {
-        if button(ui, Kind::Danger, Some(icon::SKULL), l.t("Beenden", "Kill")).clicked() {
-            s.client.running = false;
+fn client_actions(ui: &mut Ui, l: Lang, c: &ClientRow, model: &Model, acts: &mut Vec<Act>) {
+    if c.running {
+        if button(ui, Kind::Danger, Some(icon::SKULL), l.tr("Kill")).clicked() {
+            acts.push(Act::ClientKill);
         }
     } else {
-        if button(ui, Kind::Primary, Some(icon::PLAY), l.t("Spiel starten", "Launch game")).clicked() {
-            s.client.running = true;
+        let can = !model.steam_busy;
+        if button_enabled(ui, Kind::Primary, Some(icon::PLAY), l.t("Spiel starten", "Launch game"), can).clicked() {
+            acts.push(Act::ClientLaunch(false));
         }
-        button(ui, Kind::Secondary, Some(icon::PLUGS_CONNECTED), l.t("Starten & verbinden", "Launch & connect"));
+        if button_enabled(
+            ui,
+            Kind::Secondary,
+            Some(icon::PLUGS_CONNECTED),
+            l.t("Starten & verbinden", "Launch & connect"),
+            can,
+        )
+        .clicked()
+        {
+            acts.push(Act::ClientLaunch(true));
+        }
     }
 }
 
-fn state_tone(state: ServerState) -> (Tone, bool) {
+fn state_tone(state: RunState) -> (Tone, bool) {
     match state {
-        ServerState::Online => (Tone::Success, false),
-        ServerState::Starting => (Tone::Warning, true),
-        ServerState::Stopped => (Tone::Neutral, false),
-        ServerState::Crashed => (Tone::Danger, false),
+        RunState::Online => (Tone::Success, false),
+        RunState::Starting => (Tone::Warning, true),
+        RunState::Stopping => (Tone::Warning, true),
+        RunState::Stopped => (Tone::Neutral, false),
+        RunState::Crashed => (Tone::Danger, false),
     }
 }
 
-fn state_label(l: Lang, state: ServerState) -> &'static str {
+fn state_label(l: Lang, state: RunState) -> &'static str {
     match state {
-        ServerState::Online => "Online",
-        ServerState::Starting => l.t("Startet", "Starting"),
-        ServerState::Stopped => l.t("Gestoppt", "Stopped"),
-        ServerState::Crashed => l.t("Abgestürzt", "Crashed"),
+        RunState::Online => "Online",
+        RunState::Starting => l.t("Startet", "Starting"),
+        RunState::Stopping => l.t("Stoppt", "Stopping"),
+        RunState::Stopped => l.t("Gestoppt", "Stopped"),
+        RunState::Crashed => l.t("Abgestürzt", "Crashed"),
     }
 }
 
-fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
-    let l = s.lang;
+fn server_card(ui: &mut Ui, l: Lang, row: &ServerRow, model: &Model, show_load: bool, acts: &mut Vec<Act>) {
     let p = Palette::current(ui.ctx());
-    let saves = s.demo.server_saves.clone();
-    let lists = s.demo.modlists.clone();
-    let show_load = s.store.ui.display_process_performance;
-    let server: &mut Server = &mut s.demo.servers[index];
-    let (tone, pulse) = state_tone(server.state);
-    let running = matches!(server.state, ServerState::Online | ServerState::Starting);
-    // Stop, restart and pause ask first (ServerActionDelayDialogue); the flow runs after the card is drawn.
-    let mut ask: Option<Ask> = None;
-
+    let (tone, pulse) = state_tone(row.state);
+    let running = row.state.running();
+    let i = row.instance;
     status_card(ui, tone.color(p), |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
         ui.horizontal(|ui| {
-            caps(ui, &format!("{} {}", l.t("Instanz", "Instance"), server.instance));
-            pill(ui, tone, state_label(l, server.state), pulse);
-            if server.update_needed {
-                widgets::chip(ui, Tone::Warning, &format!("{}  {}", icon::ARROW_LINE_DOWN, l.t("Update", "Update")));
+            caps(ui, &format!("{} {}", l.t("Instanz", "Instance"), i));
+            pill(ui, tone, state_label(l, row.state), pulse);
+            if row.update {
+                widgets::chip(ui, Tone::Warning, &format!("{}  {}", icon::ARROW_LINE_DOWN, l.tr("Update")));
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                icon_button(ui, icon::DOTS_THREE_VERTICAL, l.t("Mehr", "More"));
-            });
+            if !row.installed {
+                widgets::chip(ui, Tone::Danger, l.t("Nicht installiert", "Not installed"));
+            }
         });
-        ui.label(RichText::new(server.name).font(theme::bold(19.0)).color(p.text));
+        ui.label(RichText::new(&row.title).font(theme::bold(19.0)).color(p.text));
         ui.label(
             RichText::new(format!(
                 "{}  {}     {}  {} / {}     {}  RCon {}",
                 icon::MAP_PIN,
-                server.map,
+                row.map,
                 icon::GLOBE,
-                server.ports.0,
-                server.ports.1,
+                row.ports.0,
+                row.ports.1,
                 icon::TERMINAL_WINDOW,
-                server.ports.2
+                row.ports.2
             ))
             .font(theme::regular(12.0))
             .color(p.text_muted),
         );
         ui.add_space(4.0);
 
-        // Metrics.
         let w = (ui.available_width() - 30.0) / 4.0;
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -318,84 +471,84 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
                 w,
                 icon::USERS,
                 l.t("Spieler", "Players"),
-                &format!("{} / {}", server.players, server.max_players),
+                &format!("{} / {}", row.players, row.max_players),
                 |ui| {
-                    let v = server.players as f32 / server.max_players.max(1) as f32;
+                    let v = row.players as f32 / row.max_players.max(1) as f32;
                     widgets::progress(ui, v, p.info, w - 8.0);
                 },
             );
-            let uptime = if running { demo::duration(l, server.uptime_min) } else { "–".into() };
+            let uptime = row.uptime.map_or_else(|| "–".into(), |d| demo::duration(l, (d.as_secs() / 60) as u32));
             metric(ui, w, icon::CLOCK, l.t("Betriebszeit", "Uptime"), &uptime, |_| {});
             if show_load {
-                let cpu = server.cpu.last().map(|c| format!("{c:.0} %")).unwrap_or_else(|| "–".into());
+                let cpu = row.cpu.last().map(|c| format!("{c:.0} %")).unwrap_or_else(|| "–".into());
                 metric(ui, w, icon::CPU, "CPU", &cpu, |ui| {
-                    widgets::sparkline(ui, &server.cpu, p.accent, vec2(w - 8.0, 22.0));
+                    widgets::sparkline(ui, &row.cpu, p.accent, vec2(w - 8.0, 22.0));
                 });
-                let ram = if server.ram_gb > 0.0 { l.size((server.ram_gb * 1e9) as u64) } else { "–".into() };
+                let ram = row.ram.map_or_else(|| "–".into(), |b| l.size(b));
                 metric(ui, w, icon::MEMORY, "RAM", &ram, |_| {});
             }
         });
 
-        // What is going on right now.
-        if let Some(c) = &server.countdown {
+        if let Some(c) = &row.countdown {
             ui.add_space(2.0);
-            let title = format!("{} {}", l.t("Neustart in", "Restart in"), demo::clock(c.remaining_s));
-            let text = format!(
-                "{} {} · {}",
-                l.t("Grund:", "Reason:"),
-                l.t(c.reason.0, c.reason.1),
-                l.t("Warnungen per RCon", "warnings via RCon")
-            );
+            let what = if c.restart { l.t("Neustart in", "Restart in") } else { l.t("Stopp in", "Stop in") };
+            let title = format!("{what} {}", demo::clock(c.remaining.as_secs() as u32));
+            let text = if c.automatic {
+                l.t("Automatisch · Spieler werden gewarnt", "Automatic · players are warned")
+            } else {
+                l.t("Von Hand · Spieler werden gewarnt", "Manual · players are warned")
+            };
+            banner(ui, p.warning, icon::TIMER, &title, text, None, 300.0, |ui| {
+                if button(ui, Kind::Ghost, Some(icon::X), l.tr("Cancel")).clicked() {
+                    acts.push(Act::Cancel(i));
+                }
+                if button(ui, Kind::Secondary, Some(icon::PAUSE), l.t("Verschieben", "Postpone")).clicked() {
+                    acts.push(Act::Postpone(i, c.restart));
+                }
+            });
+        }
+        if let Some(until) = row.paused_until {
+            ui.add_space(2.0);
+            let time = until.with_timezone(&Local).format("%H:%M").to_string();
+            let title = l.tf("ResumeRestarts", &[&time]);
             banner(
                 ui,
-                p.warning,
-                icon::TIMER,
+                p.info,
+                icon::PAUSE_CIRCLE,
+                l.t("Automatische Neustarts pausiert", "Automatic restarts paused"),
                 &title,
-                &text,
-                Some(1.0 - c.remaining_s as f32 / c.total_s as f32),
-                300.0,
+                None,
+                130.0,
                 |ui| {
-                    button(ui, Kind::Ghost, Some(icon::X), l.t("Abbrechen", "Cancel"));
-                    button(ui, Kind::Secondary, Some(icon::PAUSE), l.t("Verschieben", "Postpone"));
+                    if button(ui, Kind::Secondary, Some(icon::PLAY), l.t("Fortsetzen", "Resume")).clicked() {
+                        acts.push(Act::Resume(i));
+                    }
                 },
             );
         }
-        if let Some((step, steps, prog)) = server.sequence {
+        if let Some((step, steps)) = row.sequence {
             ui.add_space(2.0);
             let title = match l {
-                Lang::De => format!("Startsequenz · Schritt {step} von {steps}"),
-                Lang::En | Lang::Fr => format!("Starting sequence · step {step} of {steps}"),
+                Lang::De => format!("Sequenz · Schritt {step} von {steps}"),
+                Lang::En | Lang::Fr => format!("Sequence · step {step} of {steps}"),
             };
-            banner(
-                ui,
-                p.warning,
-                icon::HOURGLASS,
-                &title,
-                l.t(
-                    "Warte, bis der Server online ist (max. 10 min)",
-                    "Waiting for the server to be online (max 10 min)",
-                ),
-                Some(prog),
-                0.0,
-                |_| {},
-            );
+            let progress = step as f32 / steps.max(1) as f32;
+            banner(ui, p.warning, icon::HOURGLASS, &title, "", Some(progress), 0.0, |_| {});
         }
-        if server.state == ServerState::Crashed {
+        if row.state == RunState::Crashed {
             ui.add_space(2.0);
             banner(
                 ui,
                 p.danger,
                 icon::WARNING,
-                l.t("Abgestürzt um 13:58", "Crashed at 13:58"),
+                l.t("Abgestürzt", "Crashed"),
                 l.t(
-                    "Automatischer Neustart in 1 min · 1 von 3 in 15 min",
-                    "Automatic restart in 1 min · 1 of 3 in 15 min",
+                    "Neustart nach Absturz laut Save, höchstens 3-mal in 15 min",
+                    "Restart after a crash as the save says, at most 3 times in 15 min",
                 ),
                 None,
-                90.0,
-                |ui| {
-                    button(ui, Kind::Ghost, Some(icon::SCROLL), l.t("Log", "Log"));
-                },
+                0.0,
+                |_| {},
             );
         }
 
@@ -404,10 +557,16 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
             ui.spacing_mut().item_spacing.x = 12.0;
             let half = ((ui.available_width() - 12.0) / 2.0).min(260.0);
             field(ui, l.t("Server-Speicherstand", "Server save"), |ui| {
-                combo(ui, ("server-save", index), &saves, &mut server.save, half, !running)
+                let mut index = row.save.unwrap_or(usize::MAX);
+                if choice_combo(ui, ("server-save", i), &model.server_saves, &mut index, half, !running) {
+                    acts.push(Act::ServerSave(i, index));
+                }
             });
             field(ui, l.t("Mod-Liste", "Mod list"), |ui| {
-                combo(ui, ("server-mods", index), &lists, &mut server.modlist, half, !running)
+                let mut index = row.modlist.unwrap_or(usize::MAX);
+                if choice_combo(ui, ("server-mods", i), &model.lists, &mut index, half, !running) {
+                    acts.push(Act::ServerList(i, index));
+                }
             });
         });
 
@@ -421,80 +580,38 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            match server.state {
-                ServerState::Online | ServerState::Starting => {
-                    if button(ui, Kind::Secondary, Some(icon::STOP), l.t("Schließen", "Close")).clicked() {
-                        ask = Some(Ask::Stop);
-                    }
-                    if button(ui, Kind::Secondary, Some(icon::ARROW_COUNTER_CLOCKWISE), l.t("Neustart", "Restart"))
-                        .clicked()
-                    {
-                        ask = Some(Ask::Restart);
-                    }
-                    if button_enabled(
-                        ui,
-                        Kind::Ghost,
-                        Some(icon::PAUSE),
-                        l.t("Pause", "Pause"),
-                        server.state == ServerState::Online,
-                    )
+            if running {
+                if button(ui, Kind::Secondary, Some(icon::STOP), l.tr("Close")).clicked() {
+                    acts.push(Act::Close(i));
+                }
+                if button(ui, Kind::Secondary, Some(icon::ARROW_COUNTER_CLOCKWISE), l.tr("Restart")).clicked() {
+                    acts.push(Act::Restart(i));
+                }
+                if button_enabled(ui, Kind::Ghost, Some(icon::PAUSE), l.tr("PauseStart"), row.state == RunState::Online)
                     .on_hover_text(l.tr("PauseRestartsTip"))
                     .clicked()
-                    {
-                        ask = Some(Ask::Pause(server.countdown.is_some()));
-                    }
-                    if button(ui, Kind::Danger, Some(icon::SKULL), "").on_hover_text(l.t("Beenden", "Kill")).clicked() {
-                        server.state = ServerState::Stopped;
-                        server.countdown = None;
-                        server.sequence = None;
-                    }
+                {
+                    acts.push(Act::Pause(i, row.countdown.is_some()));
                 }
-                ServerState::Stopped | ServerState::Crashed => {
-                    if button(ui, Kind::Primary, Some(icon::PLAY), l.t("Start", "Launch")).clicked() {
-                        server.state = ServerState::Starting;
-                        server.sequence = Some((1, 4, 0.1));
-                    }
+                if button(ui, Kind::Danger, Some(icon::SKULL), "").on_hover_text(l.tr("Kill")).clicked() {
+                    acts.push(Act::Kill(i));
                 }
+            } else if button_enabled(ui, Kind::Primary, Some(icon::PLAY), l.tr("Launch"), !model.steam_busy).clicked() {
+                acts.push(Act::Launch(i));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                icon_button(ui, icon::CLIPBOARD_TEXT, l.t("Verbindungsinfo kopieren", "Copy connection info"));
-                button_enabled(ui, Kind::Ghost, Some(icon::DOWNLOAD_SIMPLE), "", !running)
-                    .on_hover_text(l.t("Mods dieser Instanz aktualisieren", "Update the mods of this instance"));
+                if icon_button(ui, icon::CLIPBOARD_TEXT, l.tr("CopyConnectionInfo")).clicked() {
+                    acts.push(Act::CopyInfo(i));
+                }
+                if button_enabled(ui, Kind::Ghost, Some(icon::DOWNLOAD_SIMPLE), "", !running && !model.steam_busy)
+                    .on_hover_text(l.t("Mods dieser Instanz aktualisieren", "Update the mods of this instance"))
+                    .clicked()
+                {
+                    acts.push(Act::UpdateInstance(i));
+                }
             });
         });
     });
-
-    if let Some(ask) = ask {
-        let instance = index;
-        s.spawn(move |dialogs, events| async move {
-            let event = match ask {
-                Ask::Stop => dialogs
-                    .delay(DelayRequest::stop(l, instance))
-                    .await
-                    .map(|delay| AppEvent::ServerCountdown { instance, restart: false, delay }),
-                Ask::Restart => dialogs
-                    .delay(DelayRequest::restart(l, instance))
-                    .await
-                    .map(|delay| AppEvent::ServerCountdown { instance, restart: true, delay }),
-                Ask::Pause(countdown) => dialogs
-                    .delay(DelayRequest::pause(l, instance, countdown))
-                    .await
-                    .map(|pause| AppEvent::ServerPause { instance, pause: (!pause.is_zero()).then_some(pause) }),
-            };
-            if let Some(event) = event {
-                let _ = events.send(event);
-            }
-        });
-    }
-}
-
-/// Which dialog a server card asks.
-#[derive(Clone, Copy)]
-enum Ask {
-    Stop,
-    Restart,
-    /// Whether a countdown runs (then "only cancel" is offered).
-    Pause(bool),
 }
 
 fn metric(ui: &mut Ui, width: f32, glyph: &str, label: &str, value: &str, extra: impl FnOnce(&mut Ui)) {
@@ -539,9 +656,12 @@ fn banner(
                 ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new(title).font(theme::semibold(13.5)).color(p.text));
-                    ui.add(
-                        egui::Label::new(RichText::new(text).font(theme::regular(12.0)).color(p.text_muted)).truncate(),
-                    );
+                    if !text.is_empty() {
+                        ui.add(
+                            egui::Label::new(RichText::new(text).font(theme::regular(12.0)).color(p.text_muted))
+                                .truncate(),
+                        );
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), actions);
             });
@@ -571,4 +691,570 @@ pub fn combo(
                 }
             });
     });
+}
+
+/// [`combo`] over profiles; true when another one was chosen.
+fn choice_combo(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    choices: &[Choice],
+    selected: &mut usize,
+    width: f32,
+    enabled: bool,
+) -> bool {
+    let before = *selected;
+    let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+    combo(ui, id, &labels, selected, width, enabled);
+    *selected != before
+}
+
+// The model.
+
+fn sample_model(s: &AppState) -> Model {
+    let d = &s.demo;
+    let choices = |names: &[&str]| names.iter().map(|n| Choice { label: n.to_string(), uri: n.to_string() }).collect();
+    let servers = d
+        .servers
+        .iter()
+        .map(|x| ServerRow {
+            instance: x.instance,
+            title: x.name.to_string(),
+            map: x.map.to_string(),
+            state: match x.state {
+                ServerState::Online => RunState::Online,
+                ServerState::Starting => RunState::Starting,
+                ServerState::Stopped => RunState::Stopped,
+                ServerState::Crashed => RunState::Crashed,
+            },
+            players: x.players as i32,
+            max_players: x.max_players as i32,
+            uptime: x.state.is_active().then(|| Duration::from_secs(u64::from(x.uptime_min) * 60)),
+            cpu: x.cpu.clone(),
+            ram: (x.ram_gb > 0.0).then_some((x.ram_gb * 1e9) as u64),
+            ports: (i32::from(x.ports.0), i32::from(x.ports.1), i32::from(x.ports.2)),
+            countdown: x.countdown.as_ref().map(|c| Countdown {
+                restart: c.restart,
+                automatic: true,
+                remaining: Duration::from_secs(u64::from(c.remaining_s)),
+            }),
+            sequence: x.sequence.map(|(a, b, _)| (a as usize, b as usize)),
+            update: x.update_needed,
+            paused_until: None,
+            next_restart: None,
+            installed: true,
+            save: Some(x.save),
+            modlist: Some(x.modlist),
+        })
+        .collect();
+    let running = s.client.running;
+    let stats = &d.client_stats;
+    let now = egui::Context::default();
+    let _ = now;
+    Model {
+        servers,
+        client: ClientRow {
+            running,
+            uptime: running.then(|| Duration::from_secs(u64::from(stats.uptime_min) * 60)),
+            cpu: if running { stats.cpu(1.0) } else { Vec::new() },
+            ram: if running { stats.ram_gb(1.0).into_iter().map(|g| g * 1e9).collect() } else { Vec::new() },
+            peak: running.then_some((stats.peak_gb * 1e9) as u64),
+            pid: running.then_some(stats.pid),
+            save: Some(s.client.save),
+            modlist: Some(s.client.modlist),
+            update: false,
+        },
+        client_saves: choices(&d.saves),
+        server_saves: choices(&d.server_saves),
+        lists: choices(&d.modlists),
+        outdated_mods: d.count(|m| matches!(m.status, demo::ModStatus::Update | demo::ModStatus::Missing)),
+        server_update: false,
+        steam_busy: false,
+    }
+}
+
+fn real_model(s: &mut AppState) -> Model {
+    let snapshot: std::sync::Arc<LauncherSnapshot> =
+        s.launcher.as_ref().map(|t| t.handle.snapshot()).unwrap_or_default();
+    record_load(&mut s.dash, &snapshot);
+    let paths = s.store.paths();
+    let config = s.store.config.clone();
+    let server_saves: Vec<Choice> = s
+        .server_saves
+        .list
+        .iter()
+        .map(|n| Choice { label: n.clone(), uri: ProfileRef::new(ProfileKind::Server, n).uri() })
+        .collect();
+    let client_saves: Vec<Choice> = s
+        .client_saves
+        .list
+        .iter()
+        .map(|n| Choice { label: n.clone(), uri: ProfileRef::new(ProfileKind::Client, n).uri() })
+        .collect();
+    let mut lists: Vec<Choice> = s
+        .mod_lists
+        .list
+        .iter()
+        .map(|n| Choice { label: n.clone(), uri: ProfileRef::new(ProfileKind::ModList, n).uri() })
+        .collect();
+    lists.extend(
+        s.sync_lists
+            .list
+            .iter()
+            .map(|n| Choice { label: format!("{n} (Sync)"), uri: ProfileRef::new(ProfileKind::Sync, n).uri() }),
+    );
+    let index_of = |choices: &[Choice], value: &str| choices.iter().position(|c| is_same_reference(&c.uri, value));
+    let count = config.server_instance_count.max(0) as usize;
+    let servers_store: ProfileStore<ServerProfile> = ProfileStore::for_paths(&paths);
+    let now = Utc::now();
+    let mut servers = Vec::with_capacity(count);
+    for instance in 0..count {
+        let snap = snapshot.server(instance as i32);
+        let save_uri = config.instance_profile(instance).to_string();
+        let save_name = servers_store.try_resolve(&save_uri).unwrap_or_default();
+        let info = save_info(&mut s.dash, &servers_store, &save_name);
+        let state = match snap.and_then(|x| x.status.state) {
+            _ if snap.is_some_and(|x| x.status.crashed) => RunState::Crashed,
+            Some(ProcessState::Online) => RunState::Online,
+            Some(ProcessState::New | ProcessState::Running) => RunState::Starting,
+            Some(ProcessState::Stopping) => RunState::Stopping,
+            Some(ProcessState::Crashed | ProcessState::Failed) => RunState::Crashed,
+            _ if snap.is_some_and(|x| x.status.starting) => RunState::Starting,
+            _ => RunState::Stopped,
+        };
+        let status = snap.map(|x| &x.status);
+        let countdown = status.filter(|x| x.countdown_running).map(|x| Countdown {
+            restart: x.countdown_restarts,
+            automatic: x.countdown_automatic,
+            remaining: x.countdown_ends_utc.map_or(Duration::ZERO, |end| (end - now).to_std().unwrap_or_default()),
+        });
+        servers.push(ServerRow {
+            instance,
+            title: status
+                .map(|x| x.server_name.clone())
+                .filter(|n| !n.is_empty())
+                .or_else(|| info.as_ref().map(|i| i.server_name.clone()))
+                .unwrap_or_else(|| save_name.clone()),
+            map: info.as_ref().map(|i| map_name(&s.maps, &i.map)).unwrap_or_default(),
+            state,
+            players: status.map_or(0, |x| x.players),
+            max_players: status.map_or(0, |x| x.max_players),
+            uptime: status
+                .filter(|_| state.running())
+                .and_then(|x| x.started_utc)
+                .and_then(|t| (now - t).to_std().ok()),
+            cpu: s.dash.cpu.get(&(instance as i32)).map(|v| v.iter().copied().collect()).unwrap_or_default(),
+            ram: snap.and_then(|x| x.stats.as_ref()).map(|x| x.memory),
+            ports: info.as_ref().map_or((0, 0, 0), |i| i.ports),
+            countdown,
+            sequence: snap.and_then(|x| x.sequence.as_ref()).map(|q| (q.current, q.total)),
+            update: status.is_some_and(|x| x.update_pending) || snap.is_some_and(|x| x.mod_list_update),
+            paused_until: status.and_then(|x| x.paused_until_utc).filter(|t| *t > now),
+            next_restart: status.and_then(|x| x.next_scheduled_restart_utc),
+            installed: status.is_none_or(|x| x.installed),
+            save: index_of(&server_saves, &save_uri),
+            modlist: index_of(&lists, config.instance_modlist(instance)),
+        });
+    }
+    let client = snapshot.client.as_ref().filter(|c| c.state != ProcessState::Stopped);
+    let client_modlist = index_of(&lists, &config.selected_client_modlist);
+    Model {
+        servers,
+        client: ClientRow {
+            running: client.is_some(),
+            uptime: client.and_then(|c| (now - c.started_utc).to_std().ok()),
+            cpu: s.dash.cpu.get(&-1).map(|v| v.iter().copied().collect()).unwrap_or_default(),
+            ram: s.dash.ram.get(&-1).map(|v| v.iter().copied().collect()).unwrap_or_default(),
+            peak: client.map(|c| c.stats.peak_memory),
+            pid: client.map(|c| c.stats.pid),
+            save: index_of(&client_saves, &config.selected_client_profile),
+            modlist: client_modlist,
+            update: client_modlist
+                .and_then(|i| lists.get(i))
+                .is_some_and(|c| snapshot.mod_lists_with_updates.iter().any(|x| is_same_reference(x, &c.uri))),
+        },
+        client_saves,
+        server_saves,
+        lists,
+        outdated_mods: snapshot.outdated_mods.len(),
+        server_update: snapshot.server_update,
+        steam_busy: !snapshot.can_launch(),
+    }
+}
+
+/// The name of a map path from the map list (`MapField`), else the last part of the path.
+fn map_name(maps: &[trebuchet_data::maps::MapPreset], path: &str) -> String {
+    maps.iter()
+        .find(|m| m.path.eq_ignore_ascii_case(path))
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string())
+}
+
+/// Map, name and ports of a server save, read again every few seconds.
+fn save_info(view: &mut DashView, store: &ProfileStore<ServerProfile>, name: &str) -> Option<SaveInfo> {
+    if name.is_empty() {
+        return None;
+    }
+    if let Some((at, info)) = view.saves.get(name)
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return info.clone();
+    }
+    let info = store.try_load(name).map(|p| SaveInfo {
+        server_name: p.server_name.clone(),
+        map: p.map.clone(),
+        ports: (p.game_client_port, p.source_query_port, p.rcon_port),
+    });
+    view.saves.insert(name.to_string(), (Instant::now(), info.clone()));
+    info
+}
+
+/// Adds the load of the last tick to the sparklines.
+fn record_load(view: &mut DashView, snapshot: &LauncherSnapshot) {
+    if snapshot.ticks == view.seen_tick {
+        return;
+    }
+    view.seen_tick = snapshot.ticks;
+    let push = |map: &mut HashMap<i32, VecDeque<f32>>, key: i32, value: f32| {
+        let history = map.entry(key).or_default();
+        history.push_back(value);
+        while history.len() > HISTORY {
+            history.pop_front();
+        }
+    };
+    for server in &snapshot.servers {
+        match &server.stats {
+            Some(stats) => {
+                push(&mut view.cpu, server.status.instance, stats.cpu_percent as f32);
+                push(&mut view.ram, server.status.instance, stats.memory as f32);
+            }
+            None => {
+                view.cpu.remove(&server.status.instance);
+                view.ram.remove(&server.status.instance);
+            }
+        }
+    }
+    match &snapshot.client {
+        Some(client) => {
+            push(&mut view.cpu, -1, client.stats.cpu_percent as f32);
+            push(&mut view.ram, -1, client.stats.memory as f32);
+        }
+        None => {
+            view.cpu.remove(&-1);
+            view.ram.remove(&-1);
+        }
+    }
+}
+
+// The actions.
+
+fn run(s: &mut AppState, model: &Model, act: Act) {
+    if s.sample {
+        run_sample(s, act);
+        return;
+    }
+    let l = s.lang;
+    let Some(handle) = s.handle() else { return };
+    let kill_warning = s.store.ui.display_warning_on_kill;
+    let i32_of = |i: usize| i as i32;
+    match act {
+        Act::ServerSave(instance, index) => {
+            if let Some(choice) = model.server_saves.get(index) {
+                s.store.config.set_instance_profile(instance, &choice.uri);
+                s.store.changed(File::Config);
+            }
+        }
+        Act::ServerList(instance, index) => {
+            if let Some(choice) = model.lists.get(index) {
+                s.store.config.set_instance_modlist(instance, &choice.uri);
+                s.store.changed(File::Config);
+                spawn_quiet(s, handle, |h| async move { h.check_mod_updates().await.map(drop) });
+            }
+        }
+        Act::ClientSave(index) => {
+            if let Some(choice) = model.client_saves.get(index) {
+                s.store.config.selected_client_profile = choice.uri.clone();
+                s.store.changed(File::Config);
+            }
+        }
+        Act::ClientList(index) => {
+            if let Some(choice) = model.lists.get(index) {
+                s.store.config.selected_client_modlist = choice.uri.clone();
+                s.store.changed(File::Config);
+                spawn_quiet(s, handle, |h| async move { h.check_mod_updates().await.map(drop) });
+            }
+        }
+        Act::Launch(i) => spawn_reported(s, handle, move |h| async move { h.catapult_server(i32_of(i)).await }),
+        Act::LaunchAll => {
+            for row in model.servers.iter().filter(|r| !r.state.running()) {
+                let instance = i32_of(row.instance);
+                spawn_reported(s, handle.clone(), move |h| async move { h.catapult_server(instance).await });
+            }
+        }
+        Act::CloseAll => {
+            for row in model.servers.iter().filter(|r| r.state.running()) {
+                let instance = i32_of(row.instance);
+                spawn_reported(s, handle.clone(), move |h| async move { h.close_server(instance, None).await });
+            }
+        }
+        Act::Close(i) => s.spawn(move |dialogs, _| async move {
+            let Some(delay) = dialogs.delay(DelayRequest::stop(l, i)).await else { return };
+            report(&dialogs, l, handle.close_server_in(i32_of(i), delay, None).await).await;
+        }),
+        Act::Restart(i) => s.spawn(move |dialogs, _| async move {
+            let Some(delay) = dialogs.delay(DelayRequest::restart(l, i)).await else { return };
+            report(&dialogs, l, handle.restart_server_in(i32_of(i), delay, None).await).await;
+        }),
+        Act::Pause(i, countdown) => s.spawn(move |dialogs, _| async move {
+            let Some(pause) = dialogs.delay(DelayRequest::pause(l, i, countdown)).await else { return };
+            let result = if pause.is_zero() {
+                handle.cancel_countdown(i32_of(i), false).await.map(drop)
+            } else {
+                handle.pause_automatic_restarts(i32_of(i), pause, false).await
+            };
+            report(&dialogs, l, result).await;
+        }),
+        Act::Resume(i) => {
+            spawn_reported(s, handle, move |h| async move { h.resume_automatic_restarts(i32_of(i)).await })
+        }
+        Act::Cancel(i) => {
+            spawn_reported(s, handle, move |h| async move { h.cancel_countdown(i32_of(i), false).await.map(drop) })
+        }
+        Act::Postpone(i, restart) => s.spawn(move |dialogs, _| async move {
+            let presets = [5u32, 10, 15, 30, 60];
+            let items: Vec<String> = presets.iter().map(|m| crate::dialogs::format_minutes(l, *m)).collect();
+            let Some(choice) = dialogs.list(l.t("Verschieben", "Postpone"), "", items).await else { return };
+            let delay = Duration::from_secs(u64::from(presets.get(choice).copied().unwrap_or(15)) * 60);
+            let result = if restart {
+                handle.postpone_restart(i32_of(i), delay, false).await.map(drop)
+            } else {
+                handle.postpone_stop(i32_of(i), delay).await.map(drop)
+            };
+            report(&dialogs, l, result).await;
+        }),
+        Act::Kill(i) => s.spawn(move |dialogs, _| async move {
+            if kill_warning && !dialogs.confirm_danger(l.tr("Kill"), l.tr("KillText"), l.tr("Kill")).await {
+                return;
+            }
+            tracing::warn!("Killing server {i}");
+            report(&dialogs, l, handle.kill_server(i32_of(i)).await).await;
+        }),
+        Act::KillAll => {
+            let running: Vec<i32> =
+                model.servers.iter().filter(|r| r.state.running()).map(|r| i32_of(r.instance)).collect();
+            s.spawn(move |dialogs, _| async move {
+                if kill_warning && !dialogs.confirm_danger(l.tr("Kill"), l.tr("KillText"), l.tr("Kill")).await {
+                    return;
+                }
+                for instance in running {
+                    tracing::warn!("Killing server {instance}");
+                    report(&dialogs, l, handle.kill_server(instance).await).await;
+                }
+            });
+        }
+        Act::Verify => s.spawn(move |dialogs, _| async move {
+            if !dialogs.confirm(l.tr("VerifyFiles"), l.tr("VerifyFilesText"), l.tr("VerifyFiles")).await {
+                return;
+            }
+            report(&dialogs, l, handle.verify_files().await.map(drop)).await;
+        }),
+        Act::UpdateMods => spawn_reported(s, handle, |h| async move { h.update_mods(None).await.map(drop) }),
+        Act::UpdateServers => spawn_reported(s, handle, |h| async move { h.update_servers().await.map(drop) }),
+        Act::UpdateInstance(i) => {
+            let ids = instance_mods(s, i);
+            spawn_reported(s, handle, move |h| async move { h.update_mods(Some(ids)).await.map(drop) });
+        }
+        Act::CopyInfo(i) => s.spawn(move |dialogs, _| async move {
+            let template = "Name: {servername}\nIP: {ip}:{game_port}\nQuery: {ip}:{steam_port}";
+            match handle.expand_macros(i32_of(i), template.into(), String::new()).await {
+                Ok(text) => copy_text(&text),
+                Err(e) => dialogs.error(l.tr("CopyConnectionInfo"), e.to_string()).await,
+            }
+        }),
+        Act::ClientKill => s.spawn(move |dialogs, _| async move {
+            if kill_warning && !dialogs.confirm_danger(l.tr("Kill"), l.tr("KillText"), l.tr("Kill")).await {
+                return;
+            }
+            tracing::warn!("Killing client");
+            report(&dialogs, l, handle.kill_client().await).await;
+        }),
+        Act::ClientLaunch(connect) => {
+            let battle_eye = s.client.battleye;
+            let connections = if connect { client_connections(s) } else { Vec::new() };
+            s.spawn(move |dialogs, _| async move {
+                let auto_connect = if connect {
+                    match connections.len() {
+                        0 => {
+                            dialogs
+                                .message(
+                                    l.t("Starten & verbinden", "Launch & connect"),
+                                    l.t(
+                                        "Dieser Speicherstand und diese Mod-Liste haben keine Server-Verbindungen.",
+                                        "This save and this mod list have no server connections.",
+                                    ),
+                                )
+                                .await;
+                            return;
+                        }
+                        1 => connections.first().map(|c| c.uri.clone()),
+                        _ => {
+                            let labels = connections.iter().map(|c| c.label.clone()).collect();
+                            let Some(choice) = dialogs.list(l.t("Verbinden mit", "Connect to"), "", labels).await
+                            else {
+                                return;
+                            };
+                            connections.get(choice).map(|c| c.uri.clone())
+                        }
+                    }
+                } else {
+                    None
+                };
+                report(&dialogs, l, handle.catapult_client(battle_eye, auto_connect).await).await;
+            });
+        }
+    }
+}
+
+/// The server connections of the selected game save and, for a sync list, of the list (`RefreshConnectionList`).
+fn client_connections(s: &AppState) -> Vec<Choice> {
+    let paths = s.store.paths();
+    let mut out = Vec::new();
+    let clients: ProfileStore<ClientProfile> = ProfileStore::for_paths(&paths);
+    if let Some(name) = clients.try_resolve(&s.store.config.selected_client_profile)
+        && let Some(profile) = clients.try_load(&name)
+    {
+        let source = clients.reference(&name);
+        for c in &profile.client_connections {
+            out.push(Choice {
+                label: format!("{} ({})", c.name, s.lang.tr("Save")),
+                uri: trebuchet_data::files::connection_uri(&source, &c.name),
+            });
+        }
+    }
+    let syncs: ProfileStore<trebuchet_data::SyncProfile> = ProfileStore::for_paths(&paths);
+    if let Some(name) = syncs.try_resolve(&s.store.config.selected_client_modlist)
+        && let Some(profile) = syncs.try_load(&name)
+    {
+        let source = syncs.reference(&name);
+        for c in &profile.client_connections {
+            out.push(Choice {
+                label: format!("{} ({})", c.name, s.lang.tr("Sync")),
+                uri: trebuchet_data::files::connection_uri(&source, &c.name),
+            });
+        }
+    }
+    out
+}
+
+/// The workshop mods of the mod list of an instance.
+fn instance_mods(s: &AppState, instance: usize) -> Vec<u64> {
+    let files = trebuchet_data::files::AppFiles::new(&s.store.paths());
+    files
+        .resolve_mod_list(s.store.config.instance_modlist(instance))
+        .map(|reference| files.mods_from_list(&reference))
+        .unwrap_or_default()
+}
+
+/// The clipboard of the window is reached through egui on the UI thread; flows leave the text here.
+fn copy_text(text: &str) {
+    if let Ok(mut pending) = PENDING_COPY.lock() {
+        *pending = Some(text.to_string());
+    }
+}
+
+/// Text a flow wants on the clipboard; the window puts it there in the next frame ([`take_pending_copy`]).
+static PENDING_COPY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The text a flow wants copied, if any.
+pub fn take_pending_copy() -> Option<String> {
+    PENDING_COPY.lock().ok().and_then(|mut x| x.take())
+}
+
+/// A launcher call whose error is shown.
+fn spawn_reported<F, Fut>(s: &AppState, handle: trebuchet_launcher::LauncherHandle, call: F)
+where
+    F: FnOnce(trebuchet_launcher::LauncherHandle) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), trebuchet_launcher::LauncherError>> + Send + 'static,
+{
+    let l = s.lang;
+    s.spawn(move |dialogs, _| async move {
+        report(&dialogs, l, call(handle).await).await;
+    });
+}
+
+/// A launcher call whose error only goes to the log.
+fn spawn_quiet<F, Fut>(s: &AppState, handle: trebuchet_launcher::LauncherHandle, call: F)
+where
+    F: FnOnce(trebuchet_launcher::LauncherHandle) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), trebuchet_launcher::LauncherError>> + Send + 'static,
+{
+    s.spawn(move |_, _| async move {
+        if let Err(e) = call(handle).await {
+            tracing::warn!("{e}");
+        }
+    });
+}
+
+async fn report(dialogs: &crate::dialogs::Dialogs, l: Lang, result: Result<(), trebuchet_launcher::LauncherError>) {
+    if let Err(e) = result {
+        tracing::error!("{e}");
+        dialogs.error(l.tr("Error"), e.to_string()).await;
+    }
+}
+
+/// The buttons with sample data: they change the sample servers, nothing runs.
+fn run_sample(s: &mut AppState, act: Act) {
+    let l = s.lang;
+    match act {
+        Act::Launch(i) => {
+            if let Some(server) = s.demo.servers.get_mut(i) {
+                server.state = ServerState::Starting;
+                server.sequence = Some((1, 4, 0.1));
+            }
+        }
+        Act::LaunchAll => {
+            for server in &mut s.demo.servers {
+                if matches!(server.state, ServerState::Stopped | ServerState::Crashed) {
+                    server.state = ServerState::Starting;
+                    server.sequence = Some((1, 4, 0.1));
+                }
+            }
+        }
+        Act::Kill(i) => {
+            if let Some(server) = s.demo.servers.get_mut(i) {
+                server.state = ServerState::Stopped;
+                server.countdown = None;
+                server.sequence = None;
+            }
+        }
+        Act::Close(instance) | Act::Restart(instance) => {
+            let restart = matches!(act, Act::Restart(_));
+            s.spawn(move |dialogs, events| async move {
+                let request =
+                    if restart { DelayRequest::restart(l, instance) } else { DelayRequest::stop(l, instance) };
+                if let Some(delay) = dialogs.delay(request).await {
+                    let _ = events.send(AppEvent::ServerCountdown { instance, restart, delay });
+                }
+            });
+        }
+        Act::Pause(instance, countdown) => s.spawn(move |dialogs, events| async move {
+            if let Some(pause) = dialogs.delay(DelayRequest::pause(l, instance, countdown)).await {
+                let _ = events.send(AppEvent::ServerPause { instance, pause: (!pause.is_zero()).then_some(pause) });
+            }
+        }),
+        Act::ClientLaunch(_) => s.client.running = true,
+        Act::ClientKill => s.client.running = false,
+        Act::ServerSave(i, index) => {
+            if let Some(server) = s.demo.servers.get_mut(i) {
+                server.save = index;
+            }
+        }
+        Act::ServerList(i, index) => {
+            if let Some(server) = s.demo.servers.get_mut(i) {
+                server.modlist = index;
+            }
+        }
+        Act::ClientSave(index) => s.client.save = index,
+        Act::ClientList(index) => s.client.modlist = index,
+        _ => {}
+    }
 }

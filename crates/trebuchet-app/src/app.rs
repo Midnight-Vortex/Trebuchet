@@ -218,6 +218,15 @@ pub struct AppState {
     pub toolbox: crate::panels::toolbox::ToolboxView,
     /// Preview pictures of the workshop mods (cached on disk).
     pub thumbs: crate::thumbs::Thumbs,
+    /// The launcher (its thread and handle) and the settings it reads; `None` with sample data.
+    pub launcher: Option<trebuchet_launcher::LauncherThread>,
+    launcher_settings: Option<trebuchet_launcher::SettingsStore>,
+    /// The version of the settings the launcher has.
+    pushed_config: u64,
+    /// `KeepSystemAwake` as the launcher has it.
+    pushed_keep_awake: Option<bool>,
+    /// What the dashboard keeps between frames (load history, selections, profile details).
+    pub dash: crate::panels::dashboard::DashView,
     pub console: ConsoleView,
     pub settings: SettingsView,
     pub client: ClientView,
@@ -357,9 +366,7 @@ impl AppState {
                             server.countdown = None;
                         } else {
                             let secs = delay.as_secs() as u32;
-                            let reason = if restart { ("Neustart", "Restart") } else { ("Stopp", "Stop") };
-                            server.countdown =
-                                Some(crate::demo::Countdown { reason, remaining_s: secs, total_s: secs });
+                            server.countdown = Some(crate::demo::Countdown { remaining_s: secs, restart });
                         }
                     }
                 }
@@ -401,6 +408,33 @@ impl AppState {
     /// Server instances of this Trebuchet (`ServerInstanceCount`; sample data: the sample servers).
     pub fn instance_count(&self) -> usize {
         if self.sample { self.demo.servers.len() } else { self.store.config.server_instance_count.max(0) as usize }
+    }
+
+    /// The launcher, when it runs.
+    pub fn handle(&self) -> Option<trebuchet_launcher::LauncherHandle> {
+        self.launcher.as_ref().map(|thread| thread.handle.clone())
+    }
+
+    /// Gives the launcher the settings when they changed, and `KeepSystemAwake`; takes over what runs as the busy
+    /// flag (`TaskBlocker`).
+    fn sync_launcher(&mut self) {
+        let (Some(thread), Some(settings)) = (&self.launcher, &self.launcher_settings) else { return };
+        if self.pushed_config != self.store.config_version {
+            let config = self.store.config.clone();
+            settings.update(|c| *c = config);
+            self.pushed_config = self.store.config_version;
+        }
+        let keep_awake = self.store.ui.keep_system_awake;
+        if self.pushed_keep_awake != Some(keep_awake) {
+            self.pushed_keep_awake = Some(keep_awake);
+            let handle = thread.handle.clone();
+            self.rt.spawn(async move {
+                let _ = handle.set_keep_system_awake(keep_awake).await;
+            });
+        }
+        let snapshot = thread.handle.snapshot();
+        let busy = !snapshot.can_download_mods() || snapshot.anything_running_or_starting;
+        self.busy.store(busy, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Gives the Steam service the download settings when they changed (backend, fallback, path, parallel
@@ -463,6 +497,37 @@ impl AppState {
         if self.store.ui.folded_menu != self.folded {
             self.store.ui.folded_menu = self.folded;
             self.store.changed(File::Ui);
+        }
+    }
+}
+
+/// Starts the launcher thread on the settings of the edition (`SettingsStore` with the settings file) and the shared
+/// Steam service; the first tick attaches to servers and the game that already run.
+fn start_launcher(
+    store: &Store,
+    options: &Options,
+    lang: Lang,
+    steam: std::sync::Arc<trebuchet_steam::Steam>,
+) -> (Option<trebuchet_launcher::LauncherThread>, Option<trebuchet_launcher::SettingsStore>) {
+    let settings = match store.path(File::Config) {
+        Some(path) => trebuchet_launcher::SettingsStore::with_path(store.config.clone(), path),
+        None => trebuchet_launcher::SettingsStore::new(store.config.clone()),
+    };
+    let mut launcher_options = trebuchet_launcher::LauncherOptions::new(options.edition);
+    launcher_options.catapult = options.catapult;
+    launcher_options.experiment = options.experiment || store.ui.experiments;
+    launcher_options.culture = match lang {
+        Lang::De => "de-DE",
+        Lang::Fr => "fr-FR",
+        Lang::En => "en-US",
+    }
+    .to_string();
+    let deps = trebuchet_launcher::LauncherDeps::system(settings.clone(), launcher_options, steam);
+    match trebuchet_launcher::spawn_launcher(deps, true) {
+        Ok(thread) => (Some(thread), Some(settings)),
+        Err(e) => {
+            tracing::error!("the launcher could not start: {e}");
+            (None, None)
         }
     }
 }
@@ -567,6 +632,11 @@ impl AppState {
                 steam,
             )
         };
+        // The launcher, on the settings of the edition and the shared Steam service.
+        let (launcher, launcher_settings) = match (&steam, &startup, options.demo) {
+            (Some(steam), Ok(()), false) => start_launcher(&store, options, lang, steam.clone()),
+            _ => (None, None),
+        };
         // Sample data: the sample mods in the first mod list, described as Steam would.
         let mut mod_lists = mod_lists;
         let mut sync_lists = sync_lists;
@@ -622,6 +692,11 @@ impl AppState {
             details_requested: Default::default(),
             details_loading: false,
             toolbox: Default::default(),
+            launcher,
+            launcher_settings,
+            pushed_config: 0,
+            pushed_keep_awake: None,
+            dash: Default::default(),
             thumbs: crate::thumbs::Thumbs::new(
                 rt.clone(),
                 if options.demo { None } else { crate::thumbs::Thumbs::default_dir() },
@@ -734,8 +809,10 @@ impl eframe::App for TrebuchetApp {
         let p = Palette::current(ui.ctx());
         let state = &mut self.state;
         state.apply_events(ui.ctx());
-        let busy = state.sample && (state.client.running || state.demo.servers.iter().any(|x| x.state.is_active()));
-        state.busy.store(busy, std::sync::atomic::Ordering::Relaxed);
+        if state.sample {
+            let busy = state.client.running || state.demo.servers.iter().any(|x| x.state.is_active());
+            state.busy.store(busy, std::sync::atomic::Ordering::Relaxed);
+        }
         if !state.dialogs.active() {
             shortcuts(ui, state);
         }
@@ -805,6 +882,14 @@ impl eframe::App for TrebuchetApp {
         self.state.dialogs.show(ui, lang);
         self.state.sync_settings();
         self.state.apply_steam_settings();
+        self.state.sync_launcher();
+        if let Some(text) = crate::panels::dashboard::take_pending_copy() {
+            ui.ctx().copy_text(text);
+        }
+        if self.state.launcher.is_some() {
+            // The snapshot changes with every tick (2 s): show it.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(wait) = self.state.store.flush_due() {
             ui.ctx().request_repaint_after(wait);
         }
@@ -814,6 +899,9 @@ impl eframe::App for TrebuchetApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.state.sync_settings();
         self.state.store.flush();
+        if let Some(launcher) = self.state.launcher.take() {
+            launcher.shutdown();
+        }
     }
 }
 

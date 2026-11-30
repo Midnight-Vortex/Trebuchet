@@ -74,7 +74,7 @@ erfüllt sein müssen. Ablauf siehe [`PLAN.md`](PLAN.md#parität-prüfen-ablauf)
 | Server-INI-Einträge (Engine, Game, ServerSettings, DefaultEngine; „True“/„False“) | 🟡 | `trebuchet-ini` (`server`, `server_infos`, `editor`) | Alle Einträge, Lesen der Server-Infos laufender Instanzen, Speichern aus dem Konsolen-Editor (.bak). Aufruf beim Serverstart im Launcher. Wie im Original werden Zeilenumbrüche in Werten nicht gefiltert (prüfen) |
 | Backups (Shutdown-Backup im DSL-Stil, Sequenz-Backup als Zip) | ✅ | `trebuchet-launcher` (`backup`) | DSL-Stil beim Herunterfahren, Zip für Sequenz und Client, Tagesordner-Grenze; Tests |
 | Netzwerk-Helfer (Adapter, Port-Test, Verbindungsinfo kopieren) | 🟡 | `trebuchet-net::network_tools` | Adapter, Port-Test, Text der Verbindungsinfo; Tests. Fehlt: Feld in der GUI |
-| Dashboard-Serverkarten und Download-Freigaben (`TaskBlocker`) | ⬜ | | |
+| Dashboard-Serverkarten und Download-Freigaben (`TaskBlocker`) | 🟡 | `panels/dashboard.rs`, `trebuchet-launcher` (Snapshot) | Karten aus dem Launcher-Zustand (Zustand, Spieler, Laufzeit, CPU/RAM-Verlauf, Countdown mit Abbrechen/Verschieben, Pause mit Fortsetzen, Sequenz, Absturz, Update), Auswahl von Save und Mod-Liste je Instanz und für das Spiel (auch Sync-Listen), Starten/Schließen/Neustart/Pause/Kill mit den Dialogen des Originals, alle starten/schließen/beenden, Dateien prüfen, Mods/Server aktualisieren, Verbindungsinfo kopieren, Spiel starten/verbinden/beenden; Freigaben aus `can_download_mods`/`can_launch`. Fehlt: Prüfung „Steam läuft“ vor dem Spielstart, Test unter Windows |
 
 ## 6. Sequenzen
 

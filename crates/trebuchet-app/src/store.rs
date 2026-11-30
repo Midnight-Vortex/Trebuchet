@@ -50,6 +50,8 @@ pub struct Store {
     pub problems: Vec<String>,
     /// The settings file of the edition existed at the start (otherwise the first launch asks how Trebuchet is used).
     pub config_existed: bool,
+    /// Grows with every change of the edition settings (the launcher gets them again).
+    pub config_version: u64,
 }
 
 impl Store {
@@ -101,6 +103,7 @@ impl Store {
             dirty: [None; 3],
             problems,
             config_existed,
+            config_version: 0,
         }
     }
 
@@ -118,6 +121,7 @@ impl Store {
             dirty: [None; 3],
             problems: Vec::new(),
             config_existed: true,
+            config_version: 0,
         }
     }
 
@@ -168,6 +172,9 @@ impl Store {
 
     /// `file` changed: write it soon.
     pub fn changed(&mut self, file: File) {
+        if matches!(file, File::Config | File::Downloads) {
+            self.config_version += 1;
+        }
         if file == File::Downloads {
             // The number of parallel downloads is `MaxDownloads` of the edition settings, as in the original.
             self.config.max_downloads = self.backend.max_downloads.clamp(1, 16) as i32;

@@ -20,9 +20,9 @@ impl ServerState {
 
 #[derive(Debug, Clone)]
 pub struct Countdown {
-    pub reason: (&'static str, &'static str),
     pub remaining_s: u32,
-    pub total_s: u32,
+    /// A restart (not a stop).
+    pub restart: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -148,7 +148,7 @@ impl Demo {
                     cpu: wave(0.3, 38.0, 12.0),
                     ram_gb: 9.4,
                     ports: (7777, 27015, 25575),
-                    countdown: Some(Countdown { reason: ("Mod-Update", "Mod update"), remaining_s: 760, total_s: 900 }),
+                    countdown: Some(Countdown { remaining_s: 760, restart: true }),
                     sequence: None,
                     update_needed: true,
                     save: 0,
