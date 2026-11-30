@@ -35,7 +35,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: a new stable brings new clippy lints, which would break the build without a change here.
+      - uses: dtolnay/rust-toolchain@1.97
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -55,7 +56,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: a new stable brings new clippy lints, which would break the build without a change here.
+      - uses: dtolnay/rust-toolchain@1.97
       - uses: Swatinem/rust-cache@v2
       - name: Build Trebuchet and Boulder (release)
         run: cargo build --release --locked -p trebuchet-app -p boulder

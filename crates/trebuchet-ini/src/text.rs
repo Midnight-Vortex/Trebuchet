@@ -70,8 +70,7 @@ impl TextEncoding {
         match self {
             Self::Utf8 | Self::Utf8Bom => String::from_utf8_lossy(body).into_owned(),
             Self::Utf16Le | Self::Utf16Be => {
-                let units = body.chunks_exact(2).map(|pair| {
-                    let pair = [pair[0], pair[1]];
+                let units = body.as_chunks::<2>().0.iter().map(|&pair| {
                     if self == Self::Utf16Le { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
                 });
                 let mut text: String =
@@ -83,9 +82,10 @@ impl TextEncoding {
             }
             Self::Utf32Le | Self::Utf32Be => {
                 let mut text: String = body
-                    .chunks_exact(4)
-                    .map(|quad| {
-                        let quad = [quad[0], quad[1], quad[2], quad[3]];
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&quad| {
                         let value =
                             if self == Self::Utf32Le { u32::from_le_bytes(quad) } else { u32::from_be_bytes(quad) };
                         char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER)
