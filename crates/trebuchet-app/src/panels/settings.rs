@@ -1,7 +1,7 @@
 //! Settings (`SettingsPanel` of the original), with the new choice of the download backend.
 
 use crate::app::AppState;
-use crate::i18n::Lang;
+use crate::i18n::{Lang, LangExt};
 use crate::theme::{self, Palette, ThemeMode};
 use crate::widgets::{self, Kind, Tone, button, card, chip, field, segmented, toggle_row};
 use egui::{Align, Layout, RichText, Ui, vec2};
@@ -81,11 +81,11 @@ fn appearance(ui: &mut Ui, s: &mut AppState) {
             }
         });
         field(ui, l.t("Sprache", "Language"), |ui| {
-            let mut selected = if s.lang == Lang::De { 0 } else { 1 };
-            if segmented(ui, "settings-lang", &[("", "Deutsch"), ("", "English"), ("", "Français")], &mut selected)
-                .changed()
-            {
-                s.lang = if selected == 0 { Lang::De } else { Lang::En };
+            const LANGS: [Lang; 3] = [Lang::De, Lang::En, Lang::Fr];
+            let mut selected = LANGS.iter().position(|x| *x == s.lang).unwrap_or(0);
+            let options: Vec<(&str, &str)> = LANGS.iter().map(|x| ("", x.native_name())).collect();
+            if segmented(ui, "settings-lang", &options, &mut selected).changed() {
+                s.lang = LANGS[selected];
             }
         });
         toggle_row(
@@ -131,7 +131,7 @@ fn downloads(ui: &mut Ui, s: &mut AppState) {
         let other = widgets::backend_name(s.backend.primary.other());
         let hint = match l {
             Lang::De => format!("Scheitert der Download, versucht es {other}. Nie nach einem Abbruch."),
-            Lang::En => format!("If a download fails, {other} tries. Never after a cancel."),
+            Lang::En | Lang::Fr => format!("If a download fails, {other} tries. Never after a cancel."),
         };
         toggle_row(ui, l.t("Automatisch umschalten", "Switch automatically"), Some(&hint), &mut s.backend.fallback);
         field(ui, l.t("Pfad zu DepotDownloader", "Path to DepotDownloader"), |ui| {

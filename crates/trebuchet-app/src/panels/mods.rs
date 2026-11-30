@@ -3,7 +3,7 @@
 
 use crate::app::AppState;
 use crate::demo::{self, Mod, ModStatus};
-use crate::i18n::Lang;
+use crate::i18n::{Lang, LangExt};
 use crate::theme::{self, Palette, tint};
 use crate::widgets::{self, Kind, Tone, button, chip, icon_button, search_field, segmented};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -42,7 +42,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 s.demo.count(|m| matches!(m.status, ModStatus::Update | ModStatus::Missing | ModStatus::Corrupted));
             let label = match l {
                 Lang::De => format!("Aktualisieren ({updates})"),
-                Lang::En => format!("Update ({updates})"),
+                Lang::En | Lang::Fr => format!("Update ({updates})"),
             };
             button(ui, Kind::Primary, Some(icon::DOWNLOAD_SIMPLE), &label);
             button(ui, Kind::Secondary, Some(icon::ARROW_CLOCKWISE), l.t("Neu laden", "Refresh"));

@@ -3,6 +3,7 @@
 
 use crate::app::AppState;
 use crate::demo::{Level, Source};
+use crate::i18n::LangExt;
 use crate::theme::{self, Palette, tint};
 use crate::widgets::{self, Kind, Tone, button, icon_button, segmented};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, text::LayoutJob, vec2};

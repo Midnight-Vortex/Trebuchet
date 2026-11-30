@@ -1,9 +1,10 @@
 //! Dashboard: totals, the game client and one card per server instance (`DashboardPanel`, `ServerInstanceDashboard`,
 //! `ClientInstanceDashboard` of the original).
 
-use crate::app::AppState;
+use crate::app::{AppEvent, AppState};
 use crate::demo::{self, Server, ServerState};
-use crate::i18n::Lang;
+use crate::dialogs::DelayRequest;
+use crate::i18n::{Lang, LangExt};
 use crate::theme::{self, Palette};
 use crate::widgets::{
     self, Kind, Tone, button, button_enabled, caps, field, icon_button, pill, stat_tile, status_card,
@@ -43,7 +44,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             s.demo.mods.len().to_string(),
             match l {
                 Lang::De => format!("{updates} Updates · {missing} Probleme"),
-                Lang::En => format!("{updates} updates · {missing} problems"),
+                Lang::En | Lang::Fr => format!("{updates} updates · {missing} problems"),
             },
         ),
         (
@@ -76,7 +77,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let count = s.demo.servers.len();
     let subtitle = match l {
         Lang::De => format!("{count} Instanzen · Daten in %ProgramData%\\totchinuko\\trebuchet"),
-        Lang::En => format!("{count} instances · data in %ProgramData%\\totchinuko\\trebuchet"),
+        Lang::En | Lang::Fr => format!("{count} instances · data in %ProgramData%\\totchinuko\\trebuchet"),
     };
     widgets::section_header(ui, l.t("Server-Instanzen", "Server instances"), Some(&subtitle), |ui| {
         icon_button(ui, icon::CHECK_CIRCLE, l.t("Prüfe Daten", "Verify files"));
@@ -214,6 +215,8 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
     let server: &mut Server = &mut s.demo.servers[index];
     let (tone, pulse) = state_tone(server.state);
     let running = matches!(server.state, ServerState::Online | ServerState::Starting);
+    // Stop, restart and pause ask first (ServerActionDelayDialogue); the flow runs after the card is drawn.
+    let mut ask: Option<Ask> = None;
 
     status_card(ui, tone.color(p), |ui| {
         ui.set_width(ui.available_width());
@@ -298,7 +301,7 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
             ui.add_space(2.0);
             let title = match l {
                 Lang::De => format!("Startsequenz · Schritt {step} von {steps}"),
-                Lang::En => format!("Starting sequence · step {step} of {steps}"),
+                Lang::En | Lang::Fr => format!("Starting sequence · step {step} of {steps}"),
             };
             banner(
                 ui,
@@ -358,24 +361,25 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
             match server.state {
                 ServerState::Online | ServerState::Starting => {
                     if button(ui, Kind::Secondary, Some(icon::STOP), l.t("Schließen", "Close")).clicked() {
-                        server.state = ServerState::Stopped;
-                        server.countdown = None;
-                        server.sequence = None;
+                        ask = Some(Ask::Stop);
                     }
                     if button(ui, Kind::Secondary, Some(icon::ARROW_COUNTER_CLOCKWISE), l.t("Neustart", "Restart"))
                         .clicked()
                     {
-                        server.state = ServerState::Starting;
-                        server.sequence = Some((1, 4, 0.1));
-                        server.countdown = None;
+                        ask = Some(Ask::Restart);
                     }
-                    button_enabled(
+                    if button_enabled(
                         ui,
                         Kind::Ghost,
                         Some(icon::PAUSE),
                         l.t("Pause", "Pause"),
                         server.state == ServerState::Online,
-                    );
+                    )
+                    .on_hover_text(l.tr("PauseRestartsTip"))
+                    .clicked()
+                    {
+                        ask = Some(Ask::Pause(server.countdown.is_some()));
+                    }
                     if button(ui, Kind::Danger, Some(icon::SKULL), "").on_hover_text(l.t("Beenden", "Kill")).clicked() {
                         server.state = ServerState::Stopped;
                         server.countdown = None;
@@ -396,6 +400,38 @@ fn server_card(ui: &mut Ui, s: &mut AppState, index: usize) {
             });
         });
     });
+
+    if let Some(ask) = ask {
+        let instance = index;
+        s.spawn(move |dialogs, events| async move {
+            let event = match ask {
+                Ask::Stop => dialogs
+                    .delay(DelayRequest::stop(l, instance))
+                    .await
+                    .map(|delay| AppEvent::ServerCountdown { instance, restart: false, delay }),
+                Ask::Restart => dialogs
+                    .delay(DelayRequest::restart(l, instance))
+                    .await
+                    .map(|delay| AppEvent::ServerCountdown { instance, restart: true, delay }),
+                Ask::Pause(countdown) => dialogs
+                    .delay(DelayRequest::pause(l, instance, countdown))
+                    .await
+                    .map(|pause| AppEvent::ServerPause { instance, pause: (!pause.is_zero()).then_some(pause) }),
+            };
+            if let Some(event) = event {
+                let _ = events.send(event);
+            }
+        });
+    }
+}
+
+/// Which dialog a server card asks.
+#[derive(Clone, Copy)]
+enum Ask {
+    Stop,
+    Restart,
+    /// Whether a countdown runs (then "only cancel" is offered).
+    Pause(bool),
 }
 
 fn metric(ui: &mut Ui, width: f32, glyph: &str, label: &str, value: &str, extra: impl FnOnce(&mut Ui)) {

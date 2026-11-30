@@ -14,11 +14,15 @@ path = "src/main.rs"
 [dependencies]
 trebuchet-core.workspace = true
 trebuchet-steam.workspace = true
+trebuchet-i18n.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
 image.workspace = true
 anyhow.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

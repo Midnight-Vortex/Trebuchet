@@ -7,6 +7,7 @@ mod mods;
 mod settings;
 
 use crate::app::{AppState, PanelId};
+use crate::i18n::LangExt;
 use crate::widgets::empty_state;
 use egui::Ui;
 

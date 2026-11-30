@@ -410,5 +410,8 @@ pub fn ago(lang: Lang, days: u32) -> String {
         (Lang::En, 0) => "today".into(),
         (Lang::En, 1) => "yesterday".into(),
         (Lang::En, d) => format!("{d} days ago"),
+        (Lang::Fr, 0) => "aujourd'hui".into(),
+        (Lang::Fr, 1) => "hier".into(),
+        (Lang::Fr, d) => format!("il y a {d} jours"),
     }
 }

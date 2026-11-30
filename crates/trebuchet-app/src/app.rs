@@ -6,7 +6,7 @@
 
 use crate::demo::Demo;
 use crate::frame;
-use crate::i18n::Lang;
+use crate::i18n::{Lang, LangExt};
 use crate::panels;
 use crate::theme::{self, Palette, ThemeMode, tint};
 use crate::widgets::{self, Tone, radial_glow, sid, vertical_gradient};
@@ -207,6 +207,63 @@ pub struct AppState {
     pub client: ClientView,
     /// The client installation is valid and its files are managed (`ManageClient`).
     pub client_ready: bool,
+    /// Modal dialogs; flows ask and await the answer.
+    pub dialogs: crate::dialogs::Dialogs,
+    /// Runs the flows (dialogs, launcher calls) off the UI thread.
+    pub rt: tokio::runtime::Handle,
+    /// Results of the flows, applied at the start of the next frame.
+    pub events: (std::sync::mpsc::Sender<AppEvent>, std::sync::mpsc::Receiver<AppEvent>),
+}
+
+/// What a flow reports back to the window.
+#[derive(Debug)]
+pub enum AppEvent {
+    /// A stop or restart was chosen in the delay dialog (sample data until the launcher is connected).
+    ServerCountdown { instance: usize, restart: bool, delay: std::time::Duration },
+    /// The automatic restarts of an instance pause; `None`: only the countdown was cancelled.
+    ServerPause { instance: usize, pause: Option<std::time::Duration> },
+}
+
+impl AppState {
+    /// Runs a flow on the runtime; it may ask dialogs and report through `events`.
+    pub fn spawn<F>(&self, flow: impl FnOnce(crate::dialogs::Dialogs, std::sync::mpsc::Sender<AppEvent>) -> F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let future = flow(self.dialogs.clone(), self.events.0.clone());
+        self.rt.spawn(future);
+    }
+
+    /// Applies what the flows reported.
+    fn apply_events(&mut self) {
+        while let Ok(event) = self.events.1.try_recv() {
+            match event {
+                AppEvent::ServerCountdown { instance, restart, delay } => {
+                    if let Some(server) = self.demo.servers.get_mut(instance) {
+                        if delay.is_zero() {
+                            server.state = if restart {
+                                crate::demo::ServerState::Starting
+                            } else {
+                                crate::demo::ServerState::Stopped
+                            };
+                            server.countdown = None;
+                        } else {
+                            let secs = delay.as_secs() as u32;
+                            let reason = if restart { ("Neustart", "Restart") } else { ("Stopp", "Stop") };
+                            server.countdown =
+                                Some(crate::demo::Countdown { reason, remaining_s: secs, total_s: secs });
+                        }
+                    }
+                }
+                AppEvent::ServerPause { instance, pause } => {
+                    if let Some(server) = self.demo.servers.get_mut(instance) {
+                        server.countdown = None;
+                        let _ = pause;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Start options (`--theme`, `--panel`, `--screenshot` …), see `main.rs`.
@@ -221,9 +278,13 @@ pub struct Options {
     pub scale: f32,
     /// Use the window frame of the system instead of the own title bar.
     pub native_frame: bool,
+    /// `--demo-dialog <kind>`: opens a sample dialog (for screenshots of the design).
+    pub demo_dialog: Option<String>,
 }
 
 pub struct TrebuchetApp {
+    /// Owns the runtime of the flows (dropped last).
+    _rt: tokio::runtime::Runtime,
     state: AppState,
     native_frame: bool,
     applied_theme: Option<ThemeMode>,
@@ -233,7 +294,7 @@ pub struct TrebuchetApp {
 }
 
 impl AppState {
-    pub fn new(options: &Options) -> Self {
+    pub fn new(options: &Options, ctx: egui::Context, rt: tokio::runtime::Handle) -> Self {
         Self {
             lang: options.lang,
             theme: options.theme,
@@ -261,6 +322,9 @@ impl AppState {
             },
             client: ClientView { save: 0, modlist: 0, battleye: false, running: false },
             client_ready: true,
+            dialogs: crate::dialogs::Dialogs::new(ctx),
+            rt,
+            events: std::sync::mpsc::channel(),
         }
     }
 }
@@ -272,8 +336,18 @@ impl TrebuchetApp {
         if options.scale > 0.0 && (options.scale - 1.0).abs() > f32::EPSILON {
             cc.egui_ctx.set_zoom_factor(options.scale);
         }
-        let state = AppState::new(&options);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("trebuchet-flow")
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let state = AppState::new(&options, cc.egui_ctx.clone(), rt.handle().clone());
+        if let Some(kind) = &options.demo_dialog {
+            crate::dialogs::demo(&state, kind);
+        }
         Self {
+            _rt: rt,
             state,
             native_frame: options.native_frame,
             applied_theme: None,
@@ -319,7 +393,10 @@ impl eframe::App for TrebuchetApp {
         }
         let p = Palette::current(ui.ctx());
         let state = &mut self.state;
-        shortcuts(ui, state);
+        state.apply_events();
+        if !state.dialogs.active() {
+            shortcuts(ui, state);
+        }
         let custom_frame = !self.native_frame;
         let window = ui.max_rect();
 
@@ -382,6 +459,8 @@ impl eframe::App for TrebuchetApp {
             frame::controls(ui, window, labels);
             frame::edges(ui, window);
         }
+        let lang = self.state.lang;
+        self.state.dialogs.show(ui, lang);
         self.handle_screenshot(ui);
     }
 }
@@ -736,7 +815,7 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
         ui.horizontal(|ui| {
             let text = match l {
                 Lang::De => format!("{done} von {total} Mods · {speed:.1} MB/s").replace('.', ","),
-                Lang::En => format!("{done} of {total} mods · {speed:.1} MB/s"),
+                Lang::En | Lang::Fr => format!("{done} of {total} mods · {speed:.1} MB/s"),
             };
             ui.label(RichText::new(text).font(theme::regular(11.0)).color(p.text_faint));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -772,15 +851,17 @@ fn topbar(ui: &mut Ui, s: &mut AppState) {
             if widgets::segmented(ui, "theme", &options, &mut selected).changed() {
                 s.theme = if selected == 0 { ThemeMode::Schatten } else { ThemeMode::Licht };
             }
-            let lang = match l {
-                Lang::De => "DE",
-                Lang::En => "EN",
-            };
-            if widgets::button(ui, widgets::Kind::Ghost, Some(icon::TRANSLATE), lang)
+            // Cycles through the languages of the original (de → en → fr).
+            let lang = l.code().to_uppercase();
+            if widgets::button(ui, widgets::Kind::Ghost, Some(icon::TRANSLATE), &lang)
                 .on_hover_text(l.t("Sprache wechseln", "Switch language"))
                 .clicked()
             {
-                s.lang = if l == Lang::De { Lang::En } else { Lang::De };
+                s.lang = match l {
+                    Lang::De => Lang::En,
+                    Lang::En => Lang::Fr,
+                    Lang::Fr => Lang::De,
+                };
             }
         });
     });
@@ -792,7 +873,10 @@ mod tests {
     use super::*;
 
     fn state() -> AppState {
-        AppState::new(&Options::default())
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let state = AppState::new(&Options::default(), egui::Context::default(), rt.handle().clone());
+        std::mem::forget(rt);
+        state
     }
 
     #[test]

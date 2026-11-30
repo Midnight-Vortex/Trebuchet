@@ -9,6 +9,7 @@
 
 mod app;
 mod demo;
+mod dialogs;
 mod frame;
 mod i18n;
 mod logo;
@@ -42,10 +43,11 @@ fn main() -> Result<()> {
                 options.theme =
                     theme::ThemeMode::parse(&value("--theme")?).context("--theme: schatten, licht or system")?
             }
-            "--lang" => options.lang = i18n::Lang::parse(&value("--lang")?).context("--lang: de or en")?,
+            "--lang" => options.lang = i18n::parse(&value("--lang")?).context("--lang: de, en or fr")?,
             "--panel" => options.panel = Some(PanelId::parse(&value("--panel")?).context("--panel: unknown panel")?),
             "--folded" => options.folded = true,
             "--native-frame" => options.native_frame = true,
+            "--demo-dialog" => options.demo_dialog = Some(value("--demo-dialog")?),
             "--screenshot" => options.screenshot = Some(value("--screenshot")?.into()),
             "--scale" => options.scale = value("--scale")?.parse().context("--scale: a number")?,
             "--size" => {
