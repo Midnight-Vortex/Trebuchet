@@ -7,6 +7,7 @@ resolver = "3"
 members = [
     "crates/trebuchet-core",
     "crates/trebuchet-data",
+    "crates/trebuchet-i18n",
     "crates/trebuchet-ini",
     "crates/trebuchet-net",
     "crates/trebuchet-os",
@@ -26,6 +27,7 @@ repository = "https://github.com/Midnight-Vortex/Trebuchet"
 trebuchet-core = { path = "crates/trebuchet-core" }
 trebuchet-steam = { path = "crates/trebuchet-steam" }
 trebuchet-data = { path = "crates/trebuchet-data" }
+trebuchet-i18n = { path = "crates/trebuchet-i18n" }
 trebuchet-ini = { path = "crates/trebuchet-ini" }
 trebuchet-net = { path = "crates/trebuchet-net" }
 trebuchet-os = { path = "crates/trebuchet-os" }

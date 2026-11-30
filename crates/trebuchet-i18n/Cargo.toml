@@ -1,0 +1,14 @@
+[package]
+name = "trebuchet-i18n"
+description = "Texts of Trebuchet in English, German and French (port of Trebuchet/Assets/Resources*.resx)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
