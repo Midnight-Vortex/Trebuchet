@@ -20,7 +20,13 @@ pub struct ItemOutcome {
     pub result: Result<(BackendKind, UgcInstall), BackendError>,
 }
 
+/// Workshop items downloaded at the same time: the requests to Steam, unpacking and the check of the files on disk of
+/// each run on their own task, so several cores share the work (the chunks of each item are fetched in parallel
+/// anyway). The download slots of the settings are split between them.
+pub const PARALLEL_ITEMS: usize = 4;
+
 /// The selected backend with the other one as fallback (`ContentDownloader` of the DepotDownloader fork).
+#[derive(Clone)]
 pub struct ContentDownloader {
     primary: Arc<dyn ContentBackend>,
     secondary: Option<Arc<dyn ContentBackend>>,
@@ -110,29 +116,57 @@ impl ContentDownloader {
     {
         let mut store = layout.load_store();
         let mut seen = HashSet::new();
-        let mut outcomes = Vec::new();
-        for item in items.iter().filter(|i| seen.insert(i.published_file_id)) {
-            let id = item.published_file_id;
-            if ctx.cancel.is_cancelled() {
-                outcomes.push(ItemOutcome { published_file_id: id, result: Err(BackendError::Cancelled) });
-                continue;
+        let queue: Vec<WorkshopItem> = items.iter().filter(|i| seen.insert(i.published_file_id)).copied().collect();
+        let parallel = PARALLEL_ITEMS.min(ctx.max_downloads).min(queue.len()).max(1);
+        let slots = (ctx.max_downloads / parallel).max(1);
+        let mut results: Vec<Option<Result<(BackendKind, UgcInstall), BackendError>>> =
+            queue.iter().map(|_| None).collect();
+        let mut running = tokio::task::JoinSet::new();
+        let mut tasks = std::collections::HashMap::new();
+        let mut next = 0;
+        loop {
+            while running.len() < parallel && next < queue.len() {
+                let (index, item) = (next, queue[next]);
+                next += 1;
+                let id = item.published_file_id;
+                if ctx.cancel.is_cancelled() {
+                    results[index] = Some(Err(BackendError::Cancelled));
+                    continue;
+                }
+                let dir = layout.item_dir(item.consumer_app_id, id);
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    results[index] = Some(Err(e.into()));
+                    continue;
+                }
+                store.mark_ugc_started(id);
+                save(&store);
+                let mut item_ctx = item_ctx(&item, ctx);
+                item_ctx.max_downloads = slots;
+                let this = self.clone();
+                let task = running.spawn(async move { this.download_workshop_item(&item, &dir, &item_ctx).await });
+                tasks.insert(task.id(), index);
             }
-            let dir = layout.item_dir(item.consumer_app_id, id);
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                outcomes.push(ItemOutcome { published_file_id: id, result: Err(e.into()) });
-                continue;
-            }
-            store.mark_ugc_started(id);
-            save(&store);
-            let result = self.download_workshop_item(item, &dir, &item_ctx(item, ctx)).await;
+            let Some(joined) = running.join_next_with_id().await else { break };
+            let (index, result) = match joined {
+                Ok((task, result)) => (tasks[&task], result),
+                Err(e) => (tasks[&e.id()], Err(BackendError::failed(self.primary_kind(), e))),
+            };
+            let id = queue[index].published_file_id;
             if let Ok((kind, install)) = &result {
                 info!("workshop item {id} installed with {kind} (manifest {})", install.manifest_id);
                 store.set_ugc_manifest(id, install.manifest_id);
                 save(&store);
             }
-            outcomes.push(ItemOutcome { published_file_id: id, result });
+            results[index] = Some(result);
         }
-        outcomes
+        queue
+            .iter()
+            .zip(results)
+            .map(|(item, result)| ItemOutcome {
+                published_file_id: item.published_file_id,
+                result: result.unwrap_or(Err(BackendError::Cancelled)),
+            })
+            .collect()
     }
 
     /// Installs or updates an app (the dedicated server), with the fallback.
@@ -250,6 +284,80 @@ mod tests {
         assert_eq!(install.dir, layout.item_dir(440_900, 77));
         assert_eq!((primary.calls(), secondary.calls()), (1, 1));
         assert_eq!(layout.load_store().ugc_status(77, 1234), UgcStatus::UpToDate);
+    }
+
+    /// A backend that takes a while per item and counts how many run at the same time.
+    struct Slow {
+        active: AtomicUsize,
+        peak: AtomicUsize,
+        slots: std::sync::Mutex<Vec<usize>>,
+    }
+
+    #[async_trait]
+    impl ContentBackend for Slow {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Steamroom
+        }
+
+        async fn download_workshop_item(
+            &self,
+            item: &WorkshopItem,
+            dir: &Path,
+            ctx: &JobContext,
+        ) -> Result<UgcInstall, BackendError> {
+            let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            self.slots.lock().unwrap().push(ctx.max_downloads);
+            // Later items finish first: the outcomes still come in the order of the list.
+            tokio::time::sleep(std::time::Duration::from_millis(80 - item.published_file_id % 8 * 10)).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            if item.published_file_id == 5 {
+                return Err(BackendError::failed(BackendKind::Steamroom, "gone from the workshop"));
+            }
+            Ok(UgcInstall {
+                published_file_id: item.published_file_id,
+                consumer_app_id: item.consumer_app_id,
+                manifest_id: item.manifest_id,
+                dir: dir.to_path_buf(),
+            })
+        }
+
+        async fn download_app(&self, _r: &AppRequest, _ctx: &JobContext) -> Result<AppInstall, BackendError> {
+            Ok(AppInstall::default())
+        }
+    }
+
+    // Several mods at the same time, each on its own task; the download slots of the settings are shared.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn workshop_items_download_side_by_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = WorkshopLayout::new(dir.path());
+        let slow = Arc::new(Slow { active: AtomicUsize::new(0), peak: AtomicUsize::new(0), slots: Default::default() });
+        let dl = ContentDownloader::new(slow.clone(), None, false);
+        let items: Vec<WorkshopItem> = (1..=7)
+            .map(|id| WorkshopItem { published_file_id: id, consumer_app_id: 440_900, manifest_id: id * 10 })
+            .collect();
+        let mut context = ctx();
+        context.max_downloads = 8;
+
+        let start = std::time::Instant::now();
+        let out = dl.update_workshop_items(&layout, &items, &context).await;
+        let ids: Vec<u64> = out.iter().map(|o| o.published_file_id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7], "in the order of the list");
+        assert_eq!(slow.peak.load(Ordering::SeqCst), PARALLEL_ITEMS);
+        assert!(slow.slots.lock().unwrap().iter().all(|&slots| slots == 8 / PARALLEL_ITEMS));
+        assert!(start.elapsed() < std::time::Duration::from_millis(7 * 50), "{:?}", start.elapsed());
+        let store = layout.load_store();
+        for o in &out {
+            let expected = if o.published_file_id == 5 { UgcStatus::Corrupted } else { UgcStatus::UpToDate };
+            assert_eq!(store.ugc_status(o.published_file_id, o.published_file_id * 10), expected);
+        }
+
+        // One download slot: one item at a time, as before.
+        slow.peak.store(0, Ordering::SeqCst);
+        context.max_downloads = 1;
+        dl.update_workshop_items(&layout, &items[..3], &context).await;
+        assert_eq!(slow.peak.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -105,7 +105,7 @@ fn body(ui: &mut Ui, s: &mut AppState) {
             search(s, 1);
         }
         if s.workshop.loading {
-            ui.spinner();
+            widgets::spinner(ui, 16.0, Palette::current(ui.ctx()).text_muted);
         }
     });
     ui.add_space(10.0);
@@ -208,7 +208,7 @@ fn result_row(
                 if in_list {
                     widgets::pill(ui, Tone::Success, l.t("In der Liste", "In the list"), false);
                 } else if adding {
-                    ui.spinner();
+                    widgets::spinner(ui, 16.0, Palette::current(ui.ctx()).text_muted);
                 } else if widgets::button(ui, Kind::Secondary, Some(icon::PLUS), l.tr("Add")).clicked() {
                     add = true;
                 }

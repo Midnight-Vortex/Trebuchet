@@ -734,7 +734,7 @@ fn body(ui: &mut Ui, d: &mut Pending, lang: Lang) -> bool {
                 let seg =
                     egui::Rect::from_min_size(rect.min + vec2((width - width * 0.3) * t, 0.0), vec2(width * 0.3, 6.0));
                 ui.painter().rect_filled(seg, CornerRadius::same(3), p.accent);
-                ui.ctx().request_repaint_after(Duration::from_millis(30));
+                widgets::animate(ui.ctx());
             }
             if !detail.is_empty() {
                 ui.add(

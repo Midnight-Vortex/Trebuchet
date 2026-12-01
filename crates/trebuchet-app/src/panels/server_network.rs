@@ -181,7 +181,7 @@ pub fn field(ui: &mut Ui, l: Lang, view: &mut NetworkView, v: &mut ServerProfile
                     action = Some(NetworkAction::CopyConnection);
                 }
                 if view.busy {
-                    ui.spinner();
+                    widgets::spinner(ui, 16.0, Palette::current(ui.ctx()).text_muted);
                 }
             });
             for test in &view.ports {
@@ -244,7 +244,7 @@ pub fn rcon_test(ui: &mut Ui, l: Lang, view: &NetworkView) -> bool {
                 )
                 .clicked();
                 if view.rcon_busy {
-                    ui.spinner();
+                    widgets::spinner(ui, 16.0, Palette::current(ui.ctx()).text_muted);
                 }
             });
             if let Some(text) = &view.rcon {

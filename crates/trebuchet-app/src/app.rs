@@ -675,6 +675,16 @@ impl AppState {
             (Some(steam), Ok(()), false) => start_launcher(&store, options, lang, steam.clone()),
             _ => (None, None),
         };
+        // The window shows a new state of the launcher at once, and draws nothing in between.
+        if let Some(thread) = &launcher {
+            let mut snapshots = thread.handle.subscribe_snapshot();
+            let ctx = ctx.clone();
+            rt.spawn(async move {
+                while snapshots.changed().await.is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        }
         // Sample data: the sample mods in the first mod list, described as Steam would.
         let mut mod_lists = mod_lists;
         let mut sync_lists = sync_lists;
@@ -807,7 +817,7 @@ impl TrebuchetApp {
             cc.egui_ctx.set_zoom_factor(options.scale);
         }
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(worker_threads())
             .thread_name("trebuchet-flow")
             .enable_all()
             .build()
@@ -943,8 +953,9 @@ impl eframe::App for TrebuchetApp {
             ui.ctx().copy_text(text);
         }
         if self.state.launcher.is_some() {
-            // The snapshot changes with every tick (2 s): show it.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            // A new state of the launcher repaints at once (see `AppState::new`); this only moves the clocks on
+            // (uptime, countdowns).
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
         if let Some(wait) = self.state.store.flush_due() {
             ui.ctx().request_repaint_after(wait);
@@ -1029,7 +1040,7 @@ fn sidebar(ui: &mut Ui, s: &mut AppState, folded: bool) {
         let level = download.map(|prog| 0.3 + 0.55 * prog).unwrap_or(0.62);
         crate::logo::flask(ui, 42.0, level, time, download.is_some());
         if download.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+            widgets::animate(ui.ctx());
         }
         if !folded {
             ui.vertical(|ui| {
@@ -1455,6 +1466,12 @@ fn topbar(ui: &mut Ui, s: &mut AppState) {
         });
     });
     ui.add_space(14.0);
+}
+
+/// Threads of the runtime behind the window (Steam downloads, the launcher, the bot, the Mod API, pictures): one
+/// per core, at least 2 and at most 8, so background work spreads over the cores instead of queueing on two.
+fn worker_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, usize::from).clamp(2, 8)
 }
 
 /// Space below the panel on the page.

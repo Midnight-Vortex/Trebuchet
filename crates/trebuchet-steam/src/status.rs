@@ -267,8 +267,16 @@ struct ModTotals {
     finished: u64,
     /// Sum of the totals of every item that started so far.
     known_total: u64,
-    current_total: u64,
-    current_done: u64,
+    /// The items under way (several download at the same time): total and done bytes.
+    active: std::collections::HashMap<u64, (u64, u64)>,
+}
+
+impl ModTotals {
+    /// Progress of the whole update: finished items and what the active ones did.
+    fn global(&self) -> SteamProgress {
+        let done: u64 = self.active.values().map(|&(_, done)| done).sum();
+        SteamProgress { current: self.finished + done, total: self.known_total, published_id: 0 }
+    }
 }
 
 /// Turns the backend events of a mod update into progress per mod (`published_id` set) and for the whole update
@@ -297,29 +305,26 @@ impl ModProgress {
             let mut t = self.totals.lock().unwrap_or_else(PoisonError::into_inner);
             match event {
                 ProgressEvent::Started { total_bytes, .. } => {
+                    // Started again (the fallback after a failure): what the first try counted goes.
+                    if let Some((total, _)) = t.active.insert(published_id, (total_bytes, 0)) {
+                        t.known_total -= total;
+                    }
                     t.known_total += total_bytes;
-                    t.current_total = total_bytes;
-                    t.current_done = 0;
                     (SteamProgress { current: 0, total: total_bytes, published_id }, None)
                 }
                 ProgressEvent::Bytes { done, total } => {
-                    if total != t.current_total {
-                        t.known_total = t.known_total - t.current_total + total;
-                        t.current_total = total;
+                    let (known, _) = t.active.get(&published_id).copied().unwrap_or((0, 0));
+                    if total != known {
+                        t.known_total = t.known_total - known + total;
                     }
-                    t.current_done = done.min(total);
-                    let global =
-                        SteamProgress { current: t.finished + t.current_done, total: t.known_total, published_id: 0 };
-                    (SteamProgress { current: done, total, published_id }, Some(global))
+                    t.active.insert(published_id, (total, done.min(total)));
+                    (SteamProgress { current: done, total, published_id }, Some(t.global()))
                 }
                 ProgressEvent::Percent(pct) => (percent_progress(pct, published_id), None),
                 ProgressEvent::Finished { .. } => {
-                    t.finished += t.current_total;
-                    let item = SteamProgress { current: t.current_total, total: t.current_total, published_id };
-                    t.current_total = 0;
-                    t.current_done = 0;
-                    let global = SteamProgress { current: t.finished, total: t.known_total, published_id: 0 };
-                    (item, Some(global))
+                    let (total, _) = t.active.remove(&published_id).unwrap_or((0, 0));
+                    t.finished += total;
+                    (SteamProgress { current: total, total, published_id }, Some(t.global()))
                 }
                 ProgressEvent::Message(_) => return,
             }
@@ -402,6 +407,21 @@ mod tests {
         assert!(seen.contains(&SteamProgress { current: 100, total: 100, published_id: 0 }));
         assert_eq!(*seen.last().unwrap(), SteamProgress { current: 130, total: 400, published_id: 0 });
         drop(seen);
+
+        // Several mods at the same time: the whole update counts what each of them did.
+        let progress = ModProgress::new(hub.clone());
+        let (c, d) = (progress.item_sink(33), progress.item_sink(44));
+        c(ProgressEvent::Started { label: "C".into(), total_bytes: 100 });
+        d(ProgressEvent::Started { label: "D".into(), total_bytes: 200 });
+        c(ProgressEvent::Bytes { done: 40, total: 100 });
+        d(ProgressEvent::Bytes { done: 50, total: 200 });
+        assert_eq!(hub.last(), SteamProgress { current: 90, total: 300, published_id: 0 });
+        c(ProgressEvent::Finished { label: "C".into() });
+        assert_eq!(hub.last(), SteamProgress { current: 150, total: 300, published_id: 0 });
+        d(ProgressEvent::Started { label: "D".into(), total_bytes: 250 });
+        d(ProgressEvent::Bytes { done: 250, total: 250 });
+        d(ProgressEvent::Finished { label: "D".into() });
+        assert_eq!(hub.last(), SteamProgress { current: 350, total: 350, published_id: 0 });
 
         let app = app_progress_sink(hub.clone());
         app(ProgressEvent::Started { label: "app".into(), total_bytes: 10 });

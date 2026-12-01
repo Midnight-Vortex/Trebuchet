@@ -260,6 +260,33 @@ impl Tone {
     }
 }
 
+/// Asks for the next frame of an animation: about 15 a second while the window has the focus, else one a second
+/// (values still move on, the movement rests), so a window in the background next to a running game costs next to
+/// nothing.
+pub fn animate(ctx: &egui::Context) {
+    let focused = ctx.input(|i| i.focused);
+    ctx.request_repaint_after(std::time::Duration::from_millis(if focused { 66 } else { 1000 }));
+}
+
+/// A turning arc for work under way, at the pace of [`animate`] (egui's spinner draws as often as the screen
+/// refreshes).
+pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let turn = ui.input(|i| i.time) as f32 * std::f32::consts::TAU * 0.8;
+        let radius = size / 2.0 - 1.5;
+        let points: Vec<Pos2> = (0..=24)
+            .map(|i| {
+                let angle = turn + i as f32 / 24.0 * std::f32::consts::TAU * 0.7;
+                rect.center() + vec2(angle.cos(), angle.sin()) * radius
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(points, Stroke::new(2.0, color)));
+        animate(ui.ctx());
+    }
+    response
+}
+
 /// A rounded label with a dot. `pulse` lets the dot breathe (something is in progress).
 pub fn pill(ui: &mut Ui, tone: Tone, text: &str, pulse: bool) -> Response {
     let p = Palette::current(ui.ctx());
@@ -274,7 +301,7 @@ pub fn pill(ui: &mut Ui, tone: Tone, text: &str, pulse: bool) -> Response {
         let t = ui.input(|i| i.time) as f32;
         let wave = (t * 3.0).sin() * 0.5 + 0.5;
         painter.circle_filled(dot, 3.5 + wave * 3.5, tint(color, 0.35 * (1.0 - wave)));
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        animate(ui.ctx());
     }
     painter.circle_filled(dot, 3.5, color);
     painter.galley(pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, color);

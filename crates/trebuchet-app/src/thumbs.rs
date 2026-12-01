@@ -1,18 +1,23 @@
 //! The preview pictures of workshop mods (`PublishedMod.preview_url`), loaded in the background and kept on disk, so
 //! that a mod list shows them at once the next time and Steam is asked only for pictures not seen before.
 //!
-//! The cache is `%LOCALAPPDATA%\totchinuko\trebuchet\mod-previews` (`~/.cache/…` elsewhere): one file per picture,
-//! named after its address (Steam gives a new address when an author changes the picture). Pictures not used for
-//! 120 days are removed at the start. Until a picture is there, the row shows the coloured initial as before.
+//! The cache is `%LOCALAPPDATA%\totchinuko\trebuchet\mod-previews` (`~/.cache/…` elsewhere): one small PNG per
+//! picture, already cut to the size of the row (a few KB instead of the preview of the workshop, often a megabyte or
+//! two), named after its address (Steam gives a new address when an author changes the picture). Pictures not used
+//! for 120 days are removed at the start. Until a picture is there, the row shows the coloured initial as before.
+//!
+//! Reading and decoding run [`PARALLEL`] at a time: a long mod list opened at once decoded every preview in full
+//! size at the same time (and on as many threads).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-/// Side of the stored texture in pixels (twice the size of the row picture, for high DPI screens).
-const SIZE: u32 = 96;
-/// Downloads at the same time.
+/// Side of the stored picture and texture in pixels: the row shows 42 points, so this stays sharp up to about 150 %
+/// display scaling (16 KB per picture in memory).
+const SIZE: u32 = 64;
+/// Downloads, and pictures read and decoded, at the same time.
 const PARALLEL: usize = 4;
 /// A preview larger than this is not loaded.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -35,14 +40,22 @@ pub struct Thumbs {
     client: Option<reqwest::Client>,
     rt: tokio::runtime::Handle,
     permits: Arc<tokio::sync::Semaphore>,
+    /// Reading and decoding (on blocking threads).
+    decodes: Arc<tokio::sync::Semaphore>,
 }
 
 impl Thumbs {
     /// The loader with the cache folder of this PC; `None` keeps nothing on disk (sample data).
     pub fn new(rt: tokio::runtime::Handle, dir: Option<PathBuf>) -> Self {
         let client = reqwest::Client::builder().timeout(TIMEOUT).build().ok();
-        let thumbs =
-            Self { slots: Arc::default(), dir, client, rt, permits: Arc::new(tokio::sync::Semaphore::new(PARALLEL)) };
+        let thumbs = Self {
+            slots: Arc::default(),
+            dir,
+            client,
+            rt,
+            permits: Arc::new(tokio::sync::Semaphore::new(PARALLEL)),
+            decodes: Arc::new(tokio::sync::Semaphore::new(PARALLEL)),
+        };
         if let Some(dir) = thumbs.dir.clone() {
             thumbs.rt.spawn_blocking(move || prune(&dir, KEEP));
         }
@@ -84,27 +97,33 @@ impl Thumbs {
     }
 
     async fn load(&self, ctx: &egui::Context, url: &str) -> Result<egui::TextureHandle, String> {
-        let file = self.dir.as_deref().map(|dir| cache_file(dir, url));
-        let cached = match &file {
-            Some(file) => {
-                let file = file.clone();
-                tokio::task::spawn_blocking(move || std::fs::read(file).ok()).await.ok().flatten()
-            }
-            None => None,
-        };
-        let bytes = match cached {
-            Some(bytes) => bytes,
+        let dir = self.dir.clone();
+        let key = url.to_string();
+        // From the cache: the small picture, else a full preview of an older version (made small and kept so).
+        let cached = self.blocking(move || dir.and_then(|dir| from_cache(&dir, &key))).await?;
+        let image = match cached {
+            Some(image) => image,
             None => {
                 let bytes = self.download(url).await?;
-                if let Some(file) = file {
-                    let data = bytes.clone();
-                    tokio::task::spawn_blocking(move || store(&file, &data)).await.ok();
-                }
-                bytes
+                let dir = self.dir.clone();
+                let key = url.to_string();
+                self.blocking(move || {
+                    let image = decode(&bytes)?;
+                    if let Some(dir) = dir {
+                        store(&cache_file(&dir, &key), &image);
+                    }
+                    Ok::<_, String>(image)
+                })
+                .await??
             }
         };
-        let image = tokio::task::spawn_blocking(move || decode(&bytes)).await.map_err(|e| e.to_string())??;
         Ok(ctx.load_texture(format!("mod-preview-{:016x}", fnv1a(url)), image, egui::TextureOptions::LINEAR))
+    }
+
+    /// Runs `work` on a blocking thread, [`PARALLEL`] at a time.
+    async fn blocking<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+        let _permit = self.decodes.acquire().await.map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -123,16 +142,46 @@ impl Thumbs {
     }
 }
 
-/// The cache file of a picture address.
+/// The cache file of a picture address: the picture cut to [`SIZE`], as PNG.
 fn cache_file(dir: &Path, url: &str) -> PathBuf {
+    dir.join(format!("{:016x}.png", fnv1a(url)))
+}
+
+/// Where versions before 0.10.1 kept the whole preview as it came from Steam.
+fn full_cache_file(dir: &Path, url: &str) -> PathBuf {
     dir.join(format!("{:016x}.img", fnv1a(url)))
 }
 
-/// Writes a picture into the cache (through a temporary file, so a broken write never leaves half a picture).
-fn store(file: &Path, data: &[u8]) {
+/// The picture of `url` from the cache. A whole preview of an older version is made small, kept so and removed.
+fn from_cache(dir: &Path, url: &str) -> Option<egui::ColorImage> {
+    let small = cache_file(dir, url);
+    if let Ok(bytes) = std::fs::read(&small) {
+        match decode(&bytes) {
+            Ok(image) => return Some(image),
+            Err(e) => tracing::debug!("cached mod preview {} unreadable: {e}", small.display()),
+        }
+    }
+    let full = full_cache_file(dir, url);
+    let image = decode(&std::fs::read(&full).ok()?).ok();
+    if let Some(image) = &image {
+        store(&small, image);
+    }
+    let _ = std::fs::remove_file(&full);
+    image
+}
+
+/// Writes a picture into the cache as PNG (through a temporary file, so a broken write never leaves half a picture).
+fn store(file: &Path, image: &egui::ColorImage) {
     let result = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+        let [w, h] = image.size;
+        let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+            .ok_or_else(|| std::io::Error::other("picture of an unexpected size"))?
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(std::io::Error::other)?;
         let temp = file.with_extension("tmp");
-        std::fs::write(&temp, data)?;
+        std::fs::write(&temp, png.into_inner())?;
         std::fs::rename(&temp, file)
     });
     if let Err(e) = result {
@@ -140,10 +189,14 @@ fn store(file: &Path, data: &[u8]) {
     }
 }
 
-/// A picture (JPEG, PNG, GIF or WebP) cut to a square of [`SIZE`] pixels.
+/// A picture (JPEG, PNG, GIF or WebP) cut to a square of [`SIZE`] pixels (one of that size as it is).
 fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
     let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-    let square = image.resize_to_fill(SIZE, SIZE, image::imageops::FilterType::Triangle).into_rgba8();
+    let square = if image.width() == SIZE && image.height() == SIZE {
+        image.into_rgba8()
+    } else {
+        image.resize_to_fill(SIZE, SIZE, image::imageops::FilterType::Triangle).into_rgba8()
+    };
     let (w, h) = square.dimensions();
     Ok(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], square.as_raw()))
 }
@@ -195,7 +248,7 @@ mod tests {
         let a = cache_file(dir.path(), "https://images.steamusercontent.com/ugc/1/A/");
         assert_eq!(a, cache_file(dir.path(), "https://images.steamusercontent.com/ugc/1/A/"));
         assert_ne!(a, cache_file(dir.path(), "https://images.steamusercontent.com/ugc/1/B/"));
-        store(&a, &png(4, 4));
+        store(&a, &decode(&png(4, 4)).unwrap());
         assert!(a.is_file());
         prune(dir.path(), Duration::from_secs(3600));
         assert!(a.is_file(), "a fresh picture stays");
@@ -208,20 +261,34 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let url = "https://example.invalid/preview.png";
-        store(&cache_file(dir.path(), url), &png(20, 20));
+        store(&cache_file(dir.path(), url), &decode(&png(20, 20)).unwrap());
         let thumbs = Thumbs::new(rt.handle().clone(), Some(dir.path().to_path_buf()));
         let ctx = egui::Context::default();
         let texture = rt.block_on(thumbs.load(&ctx, url)).unwrap();
         assert_eq!(texture.size(), [SIZE as usize, SIZE as usize]);
     }
 
+    // Older versions kept the whole preview: it is made small, kept so and the large file goes.
+    #[test]
+    fn a_full_preview_of_an_older_version_is_made_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://images.steamusercontent.com/ugc/2/C/";
+        let full = full_cache_file(dir.path(), url);
+        std::fs::write(&full, png(640, 360)).unwrap();
+        let image = from_cache(dir.path(), url).expect("the old preview");
+        assert_eq!(image.size, [SIZE as usize, SIZE as usize]);
+        assert!(!full.exists(), "the large file is gone");
+        let small = std::fs::read(cache_file(dir.path(), url)).unwrap();
+        assert!(small.len() < 40_000, "{} bytes", small.len());
+        assert_eq!(from_cache(dir.path(), url).unwrap().pixels, image.pixels, "read back as it was");
+    }
+
     #[test]
     fn a_new_picture_is_downloaded_once_and_cached() {
         use std::io::{Read, Write};
-        let body = png(64, 32);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let served = body.clone();
+        let served = png(64, 32);
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 1024];
@@ -242,7 +309,8 @@ mod tests {
         let texture = rt.block_on(thumbs.load(&ctx, &url)).unwrap();
         assert_eq!(texture.size(), [SIZE as usize, SIZE as usize]);
         server.join().unwrap();
-        assert_eq!(std::fs::read(cache_file(dir.path(), &url)).unwrap(), body, "kept for the next start");
+        let kept = from_cache(dir.path(), &url).expect("kept for the next start");
+        assert_eq!(kept.size, [SIZE as usize, SIZE as usize]);
         // The server is gone: the second load comes from the cache.
         assert!(rt.block_on(thumbs.load(&ctx, &url)).is_ok());
     }

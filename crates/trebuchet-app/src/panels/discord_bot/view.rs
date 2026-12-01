@@ -590,7 +590,7 @@ fn check_block(ui: &mut Ui, panel: &mut Panel, env: &Env) {
     }
     if panel.checking {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(14.0).color(p.text_muted));
+            widgets::spinner(ui, 14.0, p.text_muted);
             muted(ui, l.tr("DiscordBotChecking"));
         });
     }

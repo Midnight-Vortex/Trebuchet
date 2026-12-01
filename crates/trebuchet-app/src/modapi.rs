@@ -223,7 +223,7 @@ pub fn card(ui: &mut Ui, s: &mut AppState) {
                     )
                     .clicked();
                     if sending {
-                        ui.spinner();
+                        widgets::spinner(ui, 16.0, Palette::current(ui.ctx()).text_muted);
                     }
                 });
                 if let Some((result, at)) = &last {
