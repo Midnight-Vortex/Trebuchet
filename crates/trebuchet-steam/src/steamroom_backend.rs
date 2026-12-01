@@ -29,6 +29,36 @@ use tracing::{debug, info, warn};
 
 const KIND: BackendKind = BackendKind::Steamroom;
 
+/// The done bytes of a depot from the events of `DepotJob`. Its `DepotProgress` only comes when a whole file is
+/// done, and a mod is mostly one big .pak: the bar stood at 0 % until the end. Every chunk written (fetched, or
+/// reused from the old file) counts at once.
+#[derive(Debug, Default)]
+struct DepotBytes {
+    /// Bytes of the files done, as the last `DepotProgress` said (skipped files that matched count in it).
+    files_done: u64,
+    /// Bytes of the file under way.
+    current_file: u64,
+}
+
+impl DepotBytes {
+    /// The done bytes after `event`, `None` when it changes nothing.
+    fn on_event(&mut self, event: &DownloadEvent) -> Option<u64> {
+        match event {
+            DownloadEvent::DepotProgress { completed_bytes, .. } => {
+                self.files_done = *completed_bytes;
+                self.current_file = 0;
+            }
+            DownloadEvent::FileStarted { .. } => {
+                self.current_file = 0;
+                return None;
+            }
+            DownloadEvent::ChunkCompleted { bytes } => self.current_file += bytes,
+            _ => return None,
+        }
+        Some(self.files_done + self.current_file)
+    }
+}
+
 /// The CDN fetcher, ended by a cancel. `DepotJob` starts every chunk as a task of its own, which dropping the job
 /// does not stop; after a cancel the chunks not fetched yet fail at once instead of still being downloaded.
 struct CancellableFetcher<F> {
@@ -101,6 +131,9 @@ impl SteamroomBackend {
         dir: &Path,
         ctx: &JobContext,
     ) -> Result<UgcInstall, BackendError> {
+        // Shown at once (row and Steam card), while details, key, CDN servers and manifest are fetched; the size
+        // follows with the manifest.
+        ctx.report(ProgressEvent::Started { label: item.published_file_id.to_string(), total_bytes: 0 });
         let details = self
             .session
             .published_file_details(item.consumer_app_id, &[item.published_file_id])
@@ -140,7 +173,10 @@ impl SteamroomBackend {
         let label = if title.is_empty() { item.published_file_id.to_string() } else { title };
         let total = manifest_size(&fetched.manifest);
         ctx.report(ProgressEvent::Started { label: label.clone(), total_bytes: total });
-        let stats = self.run_depot_job(&depot, &fetched, old, dir, ctx, &servers, (0, total)).await?;
+        // A real update (another version was installed): the files differ, hashing them first would only take time
+        // with the bar at 0 %. Their unchanged chunks are still taken from the old file and count in the progress.
+        let verify = old.is_none();
+        let stats = self.run_depot_job(&depot, &fetched, old, dir, ctx, &servers, (0, total), verify).await?;
         if let Some(bytes) = &fetched.bytes
             && let Err(e) = store_cached_manifest(dir, app, manifest_id, bytes)
         {
@@ -212,6 +248,7 @@ impl SteamroomBackend {
         ctx: &JobContext,
         servers: &[CdnServer],
         (done_before, grand_total): (u64, u64),
+        verify: bool,
     ) -> Result<steamroom_client::download::DownloadStats, BackendError> {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut builder = DepotJob::builder()
@@ -219,8 +256,8 @@ impl SteamroomBackend {
             .depot_key(depot.key.clone())
             .install_dir(dir.to_path_buf())
             .max_downloads(ctx.max_downloads.max(1))
-            // Files that already match the manifest are kept: an update only fetches what changed.
-            .verify(true)
+            // With `verify`, files that already match the manifest are kept untouched (they are hashed first).
+            .verify(verify)
             .event_sender(event_tx);
         if let Some(old) = old {
             builder = builder
@@ -231,10 +268,11 @@ impl SteamroomBackend {
 
         let progress_ctx = ctx.clone();
         let forward = tokio::spawn(async move {
+            let mut bytes = DepotBytes::default();
             while let Some(event) = event_rx.recv().await {
-                if let DownloadEvent::DepotProgress { completed_bytes, .. } = event {
-                    progress_ctx
-                        .report(ProgressEvent::Bytes { done: done_before + completed_bytes, total: grand_total })
+                if let Some(done) = bytes.on_event(&event) {
+                    let done = (done_before + done).min(grand_total);
+                    progress_ctx.report(ProgressEvent::Bytes { done, total: grand_total });
                 }
             }
         });
@@ -328,8 +366,9 @@ impl SteamroomBackend {
             // Marked as unfinished right before its files change, like DepotDownloader.
             store.installed_manifest_ids.insert(depot.depot_id, INVALID_MANIFEST_ID);
             save(&store);
-            let stats =
-                self.run_depot_job(depot, &fetched, old.as_ref(), dir, ctx, &servers, (done, grand_total)).await?;
+            let stats = self
+                .run_depot_job(depot, &fetched, old.as_ref(), dir, ctx, &servers, (done, grand_total), true)
+                .await?;
             debug!(
                 "depot {}: {} files written, {} kept, {} removed",
                 depot.depot_id, stats.files_completed, stats.files_skipped, stats.files_removed
@@ -652,6 +691,20 @@ mod tests {
         async fn fetch_chunk(&self, _depot_id: DepotId, _chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
             std::future::pending().await
         }
+    }
+
+    #[test]
+    fn progress_moves_with_every_chunk_not_only_per_file() {
+        let mut bytes = DepotBytes::default();
+        let started = DownloadEvent::FileStarted { filename: "Mod.pak".into() };
+        assert_eq!(bytes.on_event(&started), None);
+        assert_eq!(bytes.on_event(&DownloadEvent::ChunkCompleted { bytes: 100 }), Some(100));
+        assert_eq!(bytes.on_event(&DownloadEvent::ChunkCompleted { bytes: 50 }), Some(150));
+        // The file is done: the job's own count takes over (it holds skipped files too).
+        let done = DownloadEvent::DepotProgress { completed_bytes: 400, total_bytes: 1000 };
+        assert_eq!(bytes.on_event(&done), Some(400));
+        assert_eq!(bytes.on_event(&DownloadEvent::FileStarted { filename: "Other.pak".into() }), None);
+        assert_eq!(bytes.on_event(&DownloadEvent::ChunkCompleted { bytes: 10 }), Some(410));
     }
 
     #[tokio::test]
