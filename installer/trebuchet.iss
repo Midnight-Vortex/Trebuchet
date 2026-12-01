@@ -35,9 +35,21 @@ DefaultGroupName=Trebuchet
 AllowNoIcons=yes
 LicenseFile=..\LICENSE.txt
 OutputDir=..\Deploy
-OutputBaseFilename=trebuchet
+; Not "trebuchet.exe": the setup must not carry the name of the program it installs.
+OutputBaseFilename=Trebuchet-Rust-Setup-{#AppVersion}
 SolidCompression=yes
 WizardStyle=modern
+; Shown in the file properties of the setup (Windows leaves the version empty otherwise).
+VersionInfoVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoDescription={#AppName} Setup
+VersionInfoCompany={#AppPublisher}
+ShowLanguageDialog=auto
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 
 [Dirs]
 ; The install folder and its logs stay writable even when installed to Program Files (debug log, as before).
@@ -63,8 +75,14 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Messages]
-FinishedLabel=Setup has finished installing [name] on your computer.%n%nStart Trebuchet from the Start menu, a desktop shortcut, or the installation folder.
-FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nStart Trebuchet.exe from the installation folder.
+en.FinishedLabel=Setup has finished installing [name] on your computer.%n%nStart Trebuchet from the Start menu, a desktop shortcut, or the installation folder.
+en.FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nStart Trebuchet.exe from the installation folder.
+de.FinishedLabel=[name] wurde auf diesem Computer installiert.%n%nStarten Sie Trebuchet über das Startmenü, eine Desktop-Verknüpfung oder den Installationsordner.
+de.FinishedLabelNoIcons=[name] wurde auf diesem Computer installiert.%n%nStarten Sie Trebuchet.exe aus dem Installationsordner.
+
+[CustomMessages]
+en.RemoveData=Do you want to remove the server and workshop files?
+de.RemoveData=Sollen auch die Server- und Workshop-Dateien entfernt werden?
 
 ; As in the C# setup: Trebuchet is deliberately not launched by Setup. On affected Windows versions, Setup's
 ; RedirectionGuard reaches the launched application and Conan, blocking the Saved junctions (error 448).
@@ -77,7 +95,7 @@ begin
   case CurUninstallStep of
     usPostUninstall:
       begin
-        mres := MsgBox('Do you want to Remove server/workshop files?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2)
+        mres := MsgBox(CustomMessage('RemoveData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2)
         if mres = IDYES then
           DelTree(ExpandConstant('{commonappdata}\totchinuko\trebuchet'), True, True, True);
       end;
