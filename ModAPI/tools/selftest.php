@@ -159,6 +159,7 @@ $bad = [
     'name of 65 characters' => with(payload($server, $listA), 'Name', str_repeat('n', 65)),
     'name with a line break' => with(payload($server, $listA), 'Name', "a\nb"),
     'title of 129 characters' => with(payload($server, $listA), 'Mods', [['Id' => '1', 'Title' => str_repeat('t', 129), 'TimeUpdated' => 0, 'NeedsUpdate' => false]]),
+    'picture that is no text' => with(payload($server, $listA), 'Mods', [['Id' => '1', 'Title' => 't', 'TimeUpdated' => 0, 'NeedsUpdate' => false, 'Preview' => 5]]),
     'time that is no UTC time' => with(payload($server, $listA), 'Status.StartedUtc', 'yesterday'),
     'missing status' => with(payload($server, $listA), 'Status', '__unset__'),
 ];
@@ -234,6 +235,18 @@ list($code) = push($base, $key, $tricky);
 list(, , $text) = get($base, $server, $browser);
 check($code === 200 && strpos($text, '<b>x</b>') === false && strpos($text, '&lt;b&gt;x&lt;/b&gt; &amp; &quot;q&quot;') !== false, 'titles are escaped on the page');
 check(strpos($text, 'geheim-selftest') === false, 'the password is never on the page');
+$steam = 'https://images.steamusercontent.com/ugc/1/SELFTEST/';
+list($code) = push($base, $key, with(payload($server, $listB), 'Mods.0.Preview', $steam));
+list(, , $text) = get($base, $server);
+$data = json_decode($text, true);
+list(, , $page) = get($base, $server, $browser);
+check($code === 200 && isset($data['Mods'][0]['Preview']) && $data['Mods'][0]['Preview'] === $steam, 'a picture on Steam is kept');
+check(strpos($page, '<img class="thumb" src="' . $steam . '?imw=128&amp;imh=128') !== false, 'the page shows it, scaled by Steam');
+list($code) = push($base, $key, with(payload($server, $listB), 'Mods.0.Preview', 'https://example.com/selftest.png'));
+list(, , $text) = get($base, $server);
+$data = json_decode($text, true);
+list(, , $page) = get($base, $server, $browser);
+check($code === 200 && isset($data['Mods'][0]['Preview']) && $data['Mods'][0]['Preview'] === '' && strpos($page, '<img class="thumb"') === false, 'a picture elsewhere is dropped, the push still counts');
 list($code) = push($base, $key, payload($server, $listB));
 check($code === 200, 'back to the plain state');
 list($code, , $text) = get($base, 'selftest-never-pushed', $browser);

@@ -72,6 +72,7 @@ function modapi_config()
         'logo_url' => '',
         'extra_css' => '',
         'show_address' => true,
+        'show_thumbnails' => true,
     ], $loaded);
     // Valid entries go to keys; what is wrong is kept as a short code for the setup page (never a value of config.php).
     $keys = [];
@@ -94,7 +95,7 @@ function modapi_config()
         $problems[] = 'not_array';
         error_log('ModAPI: keys in config.php is not a list');
     }
-    $known = ['keys', 'data_dir', 'stale_after', 'max_body', 'max_mods', 'language', 'timezone', 'page_title', 'logo_url', 'extra_css', 'show_address'];
+    $known = ['keys', 'data_dir', 'stale_after', 'max_body', 'max_mods', 'language', 'timezone', 'page_title', 'logo_url', 'extra_css', 'show_address', 'show_thumbnails'];
     foreach (array_keys($loaded) as $name) {
         if (!in_array($name, $known, true)) {
             // Most likely a server entry written next to keys instead of inside it.
@@ -113,6 +114,7 @@ function modapi_config()
     $config['logo_url'] = modapi_link($config['logo_url']);
     $config['extra_css'] = modapi_link($config['extra_css']);
     $config['show_address'] = (bool)$config['show_address'];
+    $config['show_thumbnails'] = (bool)$config['show_thumbnails'];
     return $config;
 }
 
@@ -250,6 +252,23 @@ function modapi_host($value)
     }
     $label = '[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?';
     return preg_match('/^' . $label . '(\.' . $label . ')*$/', $value) ? $value : false;
+}
+
+/**
+ * The workshop picture of a mod when it is an https address on Steam's image servers (images.steamusercontent.com,
+ * steamuserimages-a.akamaihd.net, *.steamstatic.com), otherwise empty: the status page loads only from there.
+ */
+function modapi_preview($value)
+{
+    if (!is_string($value) || strlen($value) > 512
+        || !preg_match('#^https://([a-z0-9.-]+)/[A-Za-z0-9/._~%+=-]*(\?[A-Za-z0-9._~%+=&-]*)?$#', $value, $m)) {
+        return '';
+    }
+    $host = $m[1];
+    $steam = $host === 'steamuserimages-a.akamaihd.net'
+        || preg_match('/(^|\.)steamusercontent\.com$/', $host)
+        || preg_match('/\.steamstatic\.com$/', $host);
+    return $steam ? $value : '';
 }
 
 /** The server whose key was sent in X-ModAPI-Key, null when none matches. Every stored hash is compared. */

@@ -6,7 +6,8 @@ namespace TrebuchetLib.ModApi;
 
 public sealed record ModApiConnection(string IpAddress, int Port, string Password);
 
-public sealed record ModApiMod(string Id, string Title, ulong TimeUpdated, bool NeedsUpdate);
+/// <summary>A mod of the list. Preview: the https address of its workshop picture (empty when unknown).</summary>
+public sealed record ModApiMod(string Id, string Title, ulong TimeUpdated, bool NeedsUpdate, string Preview);
 
 public sealed record ModApiStatus(
     string State,
@@ -74,7 +75,8 @@ public static class ModApiPayloadBuilder
             .Where(x => order.ContainsKey(x.id))
             .GroupBy(x => x.id).Select(x => x.First())
             .OrderBy(x => order[x.id])
-            .Select(x => new ModApiMod(x.id, ModApiRules.Clean(x.mod.Title, ModApiRules.MaxTitleLength), x.mod.TimeUpdated, x.mod.NeedsUpdate))
+            .Select(x => new ModApiMod(x.id, ModApiRules.Clean(x.mod.Title, ModApiRules.MaxTitleLength), x.mod.TimeUpdated, x.mod.NeedsUpdate,
+                ModApiRules.CleanPreview(x.mod.PreviewUrl)))
             .ToList();
 
         var name = ModApiRules.Clean(statusName, ModApiRules.MaxNameLength);

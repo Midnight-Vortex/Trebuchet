@@ -108,10 +108,13 @@ foreach ($modsIn as $mod) {
     $title = modapi_text(modapi_field($mod, 'Title', false) ?? '', 128);
     $updated = modapi_int(modapi_field($mod, 'TimeUpdated', false) ?? 0, 0, PHP_INT_MAX);
     $needs = modapi_field($mod, 'NeedsUpdate', false) ?? false;
-    if (!is_string($modId) || !preg_match(MODAPI_MOD_PATTERN, $modId) || $title === false || $updated === false || !is_bool($needs)) {
+    // The workshop picture: only kept from Steam's image servers, anything else is dropped without failing the push.
+    $preview = modapi_field($mod, 'Preview', false) ?? '';
+    if (!is_string($modId) || !preg_match(MODAPI_MOD_PATTERN, $modId) || $title === false || $updated === false || !is_bool($needs)
+        || !is_string($preview) || strlen($preview) > 512) {
         modapi_bad('invalid mod');
     }
-    $mods[] = ['Id' => $modId, 'Title' => $title, 'TimeUpdated' => $updated, 'NeedsUpdate' => $needs];
+    $mods[] = ['Id' => $modId, 'Title' => $title, 'TimeUpdated' => $updated, 'NeedsUpdate' => $needs, 'Preview' => modapi_preview($preview)];
 }
 
 $statusIn = modapi_field($in, 'Status');

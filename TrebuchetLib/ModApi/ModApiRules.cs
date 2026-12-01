@@ -16,6 +16,7 @@ public static partial class ModApiRules
     public const int MaxTitleLength = 128;
     public const int MaxPasswordLength = 64;
     public const int MaxHostLength = 253;
+    public const int MaxPreviewLength = 512;
 
     [GeneratedRegex("^[a-z0-9_-]{1,32}$", RegexOptions.CultureInvariant)]
     private static partial Regex ServerIdPattern();
@@ -94,6 +95,18 @@ public static partial class ModApiRules
             builder.Append(value.ToString());
         }
         return builder.ToString().Trim();
+    }
+
+    /// <summary>
+    /// The workshop picture of a mod for the status page: an https address without user name or password, at most
+    /// <see cref="MaxPreviewLength"/> characters, otherwise empty. Which hosts it may come from decides push.php.
+    /// </summary>
+    public static string CleanPreview(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var parsed)
+            || parsed.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(parsed.UserInfo)) return string.Empty;
+        var text = parsed.AbsoluteUri;
+        return text.Length <= MaxPreviewLength ? text : string.Empty;
     }
 
     /// <summary>UTC as the API wants it: 2026-11-30T18:00:00Z. A time without kind counts as UTC.</summary>

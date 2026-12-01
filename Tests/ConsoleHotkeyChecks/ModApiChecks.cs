@@ -115,6 +115,12 @@ static class ModApiChecks
             "The password goes along with the option");
         Check(payload.Mods.Select(x => x.Id).SequenceEqual(["2886779102", "1159180273"]) && payload.Mods[1].NeedsUpdate && payload.Mods[1].Title == "Second mod",
             "Mod versions only of the list, in its order, titles cleaned");
+        Check(payload.Mods[1].Preview == "https://x/p.png" && payload.Mods[0].Preview == string.Empty, "The workshop picture goes along, none stays empty");
+        Check(ModApiRules.CleanPreview("http://images.steamusercontent.com/ugc/1/A/") == string.Empty
+              && ModApiRules.CleanPreview("https://user:pw@images.steamusercontent.com/ugc/1/A/") == string.Empty
+              && ModApiRules.CleanPreview("https://images.steamusercontent.com/ugc/" + new string('a', 600)) == string.Empty
+              && ModApiRules.CleanPreview(" https://images.steamusercontent.com/ugc/1/A/ ") == "https://images.steamusercontent.com/ugc/1/A/",
+            "Pictures only over https, without credentials, not too long");
         Check(payload.Status.State == "Online" && payload.Status.Pending == "Restart" && payload.Status.Countdown, "Enum names as text");
         Check(payload.Status.StartedUtc == "2026-11-30T17:00:00Z" && payload.Status.PendingAtUtc == "2026-11-30T22:00:00Z"
               && payload.Status.PausedUntilUtc is null && payload.SentUtc == "2026-11-30T18:00:00Z", "Times as UTC ISO 8601");
@@ -327,6 +333,7 @@ static class ModApiChecks
         File.Copy(Path.Combine(api, "index.php"), Path.Combine(web, "index.php"));
         File.Copy(Path.Combine(api, "push.php"), Path.Combine(web, "push.php"));
         File.Copy(Path.Combine(api, "inc", "common.php"), Path.Combine(web, "inc", "common.php"));
+        File.Copy(Path.Combine(api, "inc", "page.php"), Path.Combine(web, "inc", "page.php"));
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Key)));
         File.WriteAllText(Path.Combine(web, "config.php"),
             "<?php return ['keys' => ['e2e' => '" + hash + "'], 'data_dir' => '" + data.Replace('\\', '/') + "'];");

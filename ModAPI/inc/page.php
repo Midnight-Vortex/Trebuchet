@@ -356,6 +356,16 @@ function modapi_page_server($config, $server, $data, $stale, $status, $method, $
         }
     }
     $modlist = isset($data['Modlist']) && is_array($data['Modlist']) ? $data['Modlist'] : [];
+    // Workshop pictures straight from Steam: only when switched on and Trebuchet sent at least one (older ones send none).
+    $thumbs = false;
+    if ($config['show_thumbnails']) {
+        foreach ($known as $mod) {
+            if (isset($mod['Preview']) && modapi_preview($mod['Preview']) !== '') {
+                $thumbs = true;
+                break;
+            }
+        }
+    }
     $rows = '';
     $outdated = 0;
     foreach ($modlist as $index => $id) {
@@ -369,8 +379,17 @@ function modapi_page_server($config, $server, $data, $stale, $status, $method, $
         $updated = $mod !== null && !empty($mod['TimeUpdated']) ? modapi_when($config, $t, (int)$mod['TimeUpdated']) : '–';
         $link = '<a href="https://steamcommunity.com/sharedfiles/filedetails/?id=' . modapi_h($id) . '" target="_blank" rel="noopener noreferrer">'
             . modapi_h($title !== '' ? $title : sprintf($t['no_title'], $id)) . '</a>';
-        $rows .= '<tr' . ($needs ? ' class="needs"' : '') . '><td class="num">' . ($index + 1) . '</td><td>' . $link
-            . ($title !== '' ? '<span class="id">' . modapi_h($id) . '</span>' : '') . '</td><td class="when">' . modapi_h($updated)
+        $cell = $link . ($title !== '' ? '<span class="id">' . modapi_h($id) . '</span>' : '');
+        if ($thumbs) {
+            $preview = $mod !== null && isset($mod['Preview']) ? modapi_preview($mod['Preview']) : '';
+            // Steam scales the picture itself (128 px for sharp screens, shown at 64 px), so only a few KB travel.
+            $picture = $preview === '' ? '<span class="thumb none" aria-hidden="true"></span>'
+                : '<img class="thumb" src="' . modapi_h(strpos($preview, '?') === false ? $preview . '?imw=128&imh=128&ima=fit&impolicy=Letterbox&imcolor=%23000000&letterbox=false' : $preview)
+                . '" width="64" height="64" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">';
+            $cell = '<div class="mod">' . $picture . '<div>' . $cell . '</div></div>';
+        }
+        $rows .= '<tr' . ($needs ? ' class="needs"' : '') . '><td class="num">' . ($index + 1) . '</td><td>' . $cell
+            . '</td><td class="when">' . modapi_h($updated)
             . ($needs ? '<span class="badge">' . modapi_h($t['badge']) . '</span>' : '') . '</td></tr>';
     }
     $mods = '<section class="panel"><div class="panel-head"><h2>' . modapi_h($t['mods']) . '</h2><p>' . modapi_h(sprintf($t['mods_sub'], count($modlist))) . '</p></div>';
@@ -378,7 +397,7 @@ function modapi_page_server($config, $server, $data, $stale, $status, $method, $
         $mods .= '<p class="notice">' . modapi_h($outdated === 1 ? $t['needs_update_one'] : sprintf($t['needs_update'], $outdated)) . '</p>';
     }
     if ($rows !== '') {
-        $mods .= '<div class="table-wrap"><table><thead><tr><th scope="col">#</th><th scope="col">' . modapi_h($t['col_mod']) . '</th><th scope="col">'
+        $mods .= '<div class="table-wrap"><table' . ($thumbs ? ' class="thumbs"' : '') . '><thead><tr><th scope="col">#</th><th scope="col">' . modapi_h($t['col_mod']) . '</th><th scope="col">'
             . modapi_h($t['col_updated']) . '</th></tr></thead><tbody>' . $rows . '</tbody></table></div>';
     } else {
         $mods .= '<p class="muted">' . modapi_h($t['no_mods']) . '</p>';
@@ -447,7 +466,10 @@ function modapi_page_css()
         . 'th{text-align:left;font-family:var(--f-dark);font-weight:500;font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--gold);padding:8px 10px;border-bottom:1px solid var(--hair)}'
         . 'td{padding:9px 10px;border-bottom:1px solid var(--hair-soft);vertical-align:top}tbody tr:hover{background:rgba(217,164,58,.05)}'
         . 'td.num{width:3em;color:var(--asche);font-variant-numeric:tabular-nums}td.when{white-space:nowrap;color:var(--asche);font-variant-numeric:tabular-nums}'
-        . 'tr.needs td.when{color:var(--perl)}'
+        . 'tr.needs td.when{color:var(--perl)}table.thumbs td{vertical-align:middle}'
+        . '.mod{display:flex;align-items:center;gap:14px}.mod>div{min-width:0}'
+        . '.thumb{flex:none;display:block;width:64px;height:64px;object-fit:cover;background:#000;border:1px solid var(--hair-soft)}'
+        . '.thumb.none{background:rgba(217,164,58,.05)}tr.needs .thumb{border-color:var(--ember)}'
         . 'a{color:var(--gold-hell);text-decoration:none;border-bottom:1px dotted var(--gold-d)}a:hover{color:#fff3c4;border-bottom-color:var(--gold-hell)}'
         . 'a:focus-visible{outline:2px solid var(--gold);outline-offset:3px}'
         . '.id{display:block;font-size:13px;color:var(--asche);font-variant-numeric:tabular-nums}'

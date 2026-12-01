@@ -75,7 +75,8 @@ Headers: `X-ModAPI-Key: <key>` (not `Authorization`, which PHP under CGI/FastCGI
   "Connection": { "IpAddress": "54.38.92.192", "Port": 7777, "Password": "" },
   "Modlist": ["2886779102", "880454836"],
   "LocalMods": 0,
-  "Mods": [ { "Id": "2886779102", "Title": "…", "TimeUpdated": 1764500000, "NeedsUpdate": false } ],
+  "Mods": [ { "Id": "2886779102", "Title": "…", "TimeUpdated": 1764500000, "NeedsUpdate": false,
+              "Preview": "https://images.steamusercontent.com/ugc/…/" } ],
   "Status": { "State": "Online", "Players": 12, "MaxPlayers": 40, "StartedUtc": "2026-11-30T17:00:00Z",
               "Pending": "Restart", "PendingAtUtc": "2026-11-30T22:00:00Z", "PausedUntilUtc": null, "Countdown": false },
   "SentUtc": "2026-11-30T18:00:00Z"
@@ -84,7 +85,7 @@ Headers: `X-ModAPI-Key: <key>` (not `Authorization`, which PHP under CGI/FastCGI
 
 Answers: `200 {"ok":true}`, `400 {"error":"<short reason>"}` (the input is never echoed), `401` wrong or missing key (or a key of another server ID), `405` not POST, `413` larger than `max_body`, `500` storage not writable or `config.php` missing.
 
-Rules: `Server` must be the ID of the key; `Modlist` only Workshop IDs (`^[0-9]{1,20}$`) as text, in server order; `State` ∈ Stopped, Starting, Online, Stopping, Crashed; `Pending` ∈ None, Restart, Stop, Update; times UTC (`…Z`) or null; Name ≤ 64, Title ≤ 128 characters; `IpAddress` an IP or host name (or empty: then no connection is published); Port 1–65535.
+Rules: `Server` must be the ID of the key; `Modlist` only Workshop IDs (`^[0-9]{1,20}$`) as text, in server order; `Preview` (optional, at most 512 characters) is the workshop picture of the mod and is kept only when it is an https address on Steam's image servers (`images.steamusercontent.com`, `steamuserimages-a.akamaihd.net`, `*.steamstatic.com`), otherwise it is stored empty without failing the push; `State` ∈ Stopped, Starting, Online, Stopping, Crashed; `Pending` ∈ None, Restart, Stop, Update; times UTC (`…Z`) or null; Name ≤ 64, Title ≤ 128 characters; `IpAddress` an IP or host name (or empty: then no connection is published); Port 1–65535.
 
 ### GET index.php?server=sul
 
@@ -110,7 +111,7 @@ Rules: `Server` must be the ID of the key; `Modlist` only Workshop IDs (`^[0-9]{
 
 ### Status page
 
-The same address opened in a browser shows a status page instead of the JSON: the state of the server (players, uptime, planned restart, countdown, address), the mod list in server order with links to the workshop, the date of each mod's workshop version and a mark on mods the server has not updated yet, and when Trebuchet last reported. With several servers and no `server` in the address it shows all of them to choose from.
+The same address opened in a browser shows a status page instead of the JSON: the state of the server (players, uptime, planned restart, countdown, address), the mod list in server order with the workshop picture of each mod (64×64) and links to the workshop, the date of each mod's workshop version and a mark on mods the server has not updated yet, and when Trebuchet last reported. With several servers and no `server` in the address it shows all of them to choose from.
 
 - Which one is sent: a request whose `Accept` header names `text/html` (every browser) gets the page, everything else the JSON. `?format=json` or `?format=html` decides explicitly. Launchers (Slingshot, Trebuchet's sync) send no `text/html` and keep getting JSON.
 - As long as `config.php` has no valid entry under `keys`, the page says why: the line is still commented out, the key
@@ -118,8 +119,8 @@ The same address opened in a browser shows a status page instead of the JSON: th
   the entry stands outside of `'keys' => [ ... ]`. It never shows a value of `config.php`. An edited `config.php` counts
   at once, also where OPcache keeps compiled files (the API invalidates it when it changed). If an upload of the other
   files seems to change nothing, OPcache of the host may hold them: restart PHP in the hosting panel.
-- The page refreshes itself every minute, runs no script and loads nothing from other hosts unless `logo_url` or `extra_css` say so. It never shows the server password.
-- Settings in `config.php`: `language` (`de`, `en`), `timezone`, `page_title`, `logo_url`, `extra_css` (for example the stylesheet of your site that brings the fonts Cinzel and EB Garamond; without it the page uses Palatino or Georgia), `show_address`.
+- The page refreshes itself every minute and runs no script. From other hosts it loads only the mod pictures, straight from Steam's image servers (scaled down by Steam, a few KB each), and what `logo_url` or `extra_css` name. Each visitor's browser thus contacts Steam (its IP address goes there, no referrer): mention it in the privacy notice of your site, or switch the pictures off with `show_thumbnails`. Older Trebuchet versions send no pictures; the page then shows none. It never shows the server password.
+- Settings in `config.php`: `language` (`de`, `en`), `timezone`, `page_title`, `logo_url`, `extra_css` (for example the stylesheet of your site that brings the fonts Cinzel and EB Garamond; without it the page uses Palatino or Georgia), `show_address`, `show_thumbnails` (`true` by default; `false`: no mod pictures, nothing is loaded from Steam).
 
 ## Test with curl
 
