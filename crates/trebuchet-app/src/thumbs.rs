@@ -6,8 +6,8 @@
 //! two), named after its address (Steam gives a new address when an author changes the picture). Pictures not used
 //! for 120 days are removed at the start. Until a picture is there, the row shows the coloured initial as before.
 //!
-//! Reading and decoding run [`PARALLEL`] at a time: a long mod list opened at once decoded every preview in full
-//! size at the same time (and on as many threads).
+//! Reading and decoding run one per core, 4 to 8 at a time ([`decoders`]): a long mod list opened at once decoded
+//! every preview in full size at the same time (and on as many threads).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime};
 /// Side of the stored picture and texture in pixels: the row shows 42 points, so this stays sharp up to about 150 %
 /// display scaling (16 KB per picture in memory).
 const SIZE: u32 = 64;
-/// Downloads, and pictures read and decoded, at the same time.
-const PARALLEL: usize = 4;
+/// Pictures downloaded at the same time.
+const DOWNLOADS: usize = 6;
 /// A preview larger than this is not loaded.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -40,7 +40,7 @@ pub struct Thumbs {
     client: Option<reqwest::Client>,
     rt: tokio::runtime::Handle,
     permits: Arc<tokio::sync::Semaphore>,
-    /// Reading and decoding (on blocking threads).
+    /// Reading and decoding (on blocking threads), [`decoders`] at a time.
     decodes: Arc<tokio::sync::Semaphore>,
 }
 
@@ -53,8 +53,8 @@ impl Thumbs {
             dir,
             client,
             rt,
-            permits: Arc::new(tokio::sync::Semaphore::new(PARALLEL)),
-            decodes: Arc::new(tokio::sync::Semaphore::new(PARALLEL)),
+            permits: Arc::new(tokio::sync::Semaphore::new(DOWNLOADS)),
+            decodes: Arc::new(tokio::sync::Semaphore::new(decoders())),
         };
         if let Some(dir) = thumbs.dir.clone() {
             thumbs.rt.spawn_blocking(move || prune(&dir, KEEP));
@@ -120,7 +120,7 @@ impl Thumbs {
         Ok(ctx.load_texture(format!("mod-preview-{:016x}", fnv1a(url)), image, egui::TextureOptions::LINEAR))
     }
 
-    /// Runs `work` on a blocking thread, [`PARALLEL`] at a time.
+    /// Runs `work` on a blocking thread, [`decoders`] at a time.
     async fn blocking<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
         let _permit = self.decodes.acquire().await.map_err(|e| e.to_string())?;
         tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())
@@ -140,6 +140,12 @@ impl Thumbs {
         }
         Ok(bytes.to_vec())
     }
+}
+
+/// Pictures read and decoded at the same time: one per core, at least 4 and at most 8 (a whole workshop preview takes
+/// 10 to 15 MB while it is decoded; from the cache of small pictures it is a few KB).
+fn decoders() -> usize {
+    std::thread::available_parallelism().map_or(4, usize::from).clamp(4, 8)
 }
 
 /// The cache file of a picture address: the picture cut to [`SIZE`], as PNG.
