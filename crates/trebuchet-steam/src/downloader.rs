@@ -154,10 +154,20 @@ impl ContentDownloader {
                 Err(e) => (tasks[&e.id()], Err(BackendError::failed(self.primary_kind(), e))),
             };
             let id = queue[index].published_file_id;
+            let mut result = result;
             if let Ok((kind, install)) = &result {
                 info!("workshop item {id} installed with {kind} (manifest {})", install.manifest_id);
                 store.set_ugc_manifest(id, install.manifest_id);
-                save(&store);
+                // Not recorded means not installed: the next check would still see the old version (or the mark of
+                // the started download), so the mod is reported as failed with the reason.
+                if let Err(e) = store.save() {
+                    warn!("cannot save {}: {e}", store.path().display());
+                    // Back to "started, not finished" in memory as well, so a later save (of the next mod) does
+                    // not record this version after all: the mod shows as damaged and is fetched again.
+                    store.mark_ugc_started(id);
+                    let reason = format!("installed, but {} could not be saved: {e}", store.path().display());
+                    result = Err(BackendError::failed(*kind, reason));
+                }
             }
             // Only now is the outcome final (recorded, or failed after the fallback): the row stops showing it.
             if let Some(item_ctx) = contexts.remove(&index) {
@@ -290,6 +300,79 @@ mod tests {
         assert_eq!(install.dir, layout.item_dir(440_900, 77));
         assert_eq!((primary.calls(), secondary.calls()), (1, 1));
         assert_eq!(layout.load_store().ugc_status(77, 1234), UgcStatus::UpToDate);
+    }
+
+    #[tokio::test]
+    async fn a_mod_that_cannot_be_recorded_is_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = WorkshopLayout::new(dir.path());
+        // A folder where depot.config belongs: the file cannot be written.
+        std::fs::create_dir_all(layout.load_store().path()).unwrap();
+        let dl = ContentDownloader::new(Fake::ok(BackendKind::Steamroom), None, false);
+        let ended = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut ctx = ctx();
+        let seen = ended.clone();
+        ctx.progress = Some(Arc::new(move |event| {
+            if let ProgressEvent::Ended { installed } = event {
+                seen.lock().unwrap().push(installed);
+            }
+        }));
+        let out = dl.update_workshop_items(&layout, &[ITEM], &ctx).await;
+        let error = out[0].result.as_ref().unwrap_err().to_string();
+        assert!(error.contains("could not be saved"), "{error}");
+        assert_eq!(*ended.lock().unwrap(), vec![false]);
+    }
+
+    /// Installs every item; the second one also clears what blocked `depot.config` (a passing failure).
+    struct Unblocking(std::path::PathBuf);
+
+    #[async_trait]
+    impl ContentBackend for Unblocking {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Steamroom
+        }
+
+        async fn download_workshop_item(
+            &self,
+            item: &WorkshopItem,
+            dir: &Path,
+            _ctx: &JobContext,
+        ) -> Result<UgcInstall, BackendError> {
+            if item.published_file_id == 2 {
+                std::fs::remove_dir_all(&self.0).unwrap();
+            }
+            Ok(UgcInstall {
+                published_file_id: item.published_file_id,
+                consumer_app_id: item.consumer_app_id,
+                manifest_id: item.manifest_id,
+                dir: dir.to_path_buf(),
+            })
+        }
+
+        async fn download_app(&self, _r: &AppRequest, _ctx: &JobContext) -> Result<AppInstall, BackendError> {
+            Ok(AppInstall::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_record_is_not_saved_later_with_the_next_mod() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = WorkshopLayout::new(dir.path());
+        let blocker = layout.load_store().path().to_path_buf();
+        std::fs::create_dir_all(&blocker).unwrap();
+        let dl = ContentDownloader::new(Arc::new(Unblocking(blocker)), None, false);
+        let mut ctx = ctx();
+        // One after the other: the first is recorded while the file is blocked, the second after it is free.
+        ctx.max_downloads = 1;
+        let first = WorkshopItem { published_file_id: 1, ..ITEM };
+        let second = WorkshopItem { published_file_id: 2, ..ITEM };
+        let out = dl.update_workshop_items(&layout, &[first, second], &ctx).await;
+        assert!(out[0].result.is_err());
+        assert!(out[1].result.is_ok());
+        let store = layout.load_store();
+        // The first mod was not recorded as installed by the save of the second: it counts as damaged.
+        assert_eq!(store.ugc_status(1, ITEM.manifest_id), UgcStatus::Corrupted);
+        assert_eq!(store.ugc_status(2, ITEM.manifest_id), UgcStatus::UpToDate);
     }
 
     /// A backend that counts how many items run at the same time. With `gate`, the first [`PARALLEL_ITEMS`] items

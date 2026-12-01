@@ -129,6 +129,10 @@ pub enum ProgressEvent {
     Ended {
         installed: bool,
     },
+    /// Bytes that came over the network (one chunk), for the speed; chunks reused from disk are not in it.
+    Downloaded {
+        bytes: u64,
+    },
 }
 
 pub type ProgressSink = Arc<dyn Fn(ProgressEvent) + Send + Sync>;

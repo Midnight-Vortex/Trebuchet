@@ -115,6 +115,8 @@ impl Drop for AbortOnDrop {
 struct CancellableFetcher<F> {
     inner: F,
     cancel: CancellationToken,
+    /// Told the size of every chunk that came from the CDN.
+    on_fetched: Box<dyn Fn(u64) + Send + Sync>,
 }
 
 impl<F: ChunkFetcher> ChunkFetcher for CancellableFetcher<F> {
@@ -123,11 +125,15 @@ impl<F: ChunkFetcher> ChunkFetcher for CancellableFetcher<F> {
         if self.cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        tokio::select! {
+        let chunk = tokio::select! {
             biased;
-            () = self.cancel.cancelled() => Err("cancelled".into()),
+            () = self.cancel.cancelled() => return Err("cancelled".into()),
             chunk = self.inner.fetch_chunk(depot_id, chunk_id) => chunk,
+        };
+        if let Ok(bytes) = &chunk {
+            (self.on_fetched)(bytes.len() as u64);
         }
+        chunk
     }
 }
 
@@ -348,9 +354,23 @@ impl SteamroomBackend {
 
         let pool = CdnServerPool::new(servers.to_vec());
         let cdn = CdnClient::new().map_err(failed)?;
+        // A token of this attempt only, cancelled however it ends (failure, cancel, or dropped from outside): the
+        // chunk tasks the job started on their own stop fetching, so a failed attempt does not go on downloading
+        // beside the fallback or the next mod. A cancel of the whole operation reaches it as well.
+        let attempt = ctx.cancel.child_token();
+        let _stop_chunks = attempt.clone().drop_guard();
+        let network = ctx.clone();
+        let this_attempt = attempt.clone();
         let fetcher = Arc::new(CancellableFetcher {
             inner: CdnChunkFetcher::new(cdn, pool, fetched.auth_token.clone()),
-            cancel: ctx.cancel.clone(),
+            cancel: attempt,
+            // Only what comes over the network counts for the speed (chunks taken from the old file do not). A chunk
+            // task still running after its attempt ended reports nothing more.
+            on_fetched: Box::new(move |bytes| {
+                if !this_attempt.is_cancelled() {
+                    network.report(ProgressEvent::Downloaded { bytes });
+                }
+            }),
         });
         let result = {
             let download = job.download(&fetched.manifest, fetcher);
@@ -823,10 +843,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_ended_attempt_stops_its_chunks_but_not_the_operation() {
+        let operation = CancellationToken::new();
+        let attempt = operation.child_token();
+        let fetcher =
+            CancellableFetcher { inner: Counting::default(), cancel: attempt.clone(), on_fetched: Box::new(|_| {}) };
+        {
+            let _stop_chunks = attempt.drop_guard();
+            assert!(fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await.is_ok());
+        }
+        // The attempt failed or returned: its detached chunk tasks get no more chunks...
+        assert!(fetcher.fetch_chunk(DepotId(1), &ChunkId([2; 20])).await.is_err());
+        assert_eq!(fetcher.inner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // ...while the operation (the fallback, the other mods) goes on.
+        assert!(!operation.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn fetched_chunks_are_counted_for_the_speed() {
+        let seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink = seen.clone();
+        let fetcher = CancellableFetcher {
+            inner: Counting::default(),
+            cancel: CancellationToken::new(),
+            on_fetched: Box::new(move |bytes| {
+                sink.fetch_add(bytes, std::sync::atomic::Ordering::SeqCst);
+            }),
+        };
+        fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await.unwrap();
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), b"chunk".len() as u64);
+    }
+
+    #[tokio::test]
     async fn after_a_cancel_the_cdn_is_not_asked() {
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let fetcher = CancellableFetcher { inner: Counting::default(), cancel };
+        let fetcher = CancellableFetcher { inner: Counting::default(), cancel, on_fetched: Box::new(|_| {}) };
         assert!(fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await.is_err());
         assert_eq!(fetcher.inner.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
@@ -846,7 +898,8 @@ mod tests {
     #[tokio::test]
     async fn a_cancel_ends_chunks_that_are_still_fetched() {
         let cancel = CancellationToken::new();
-        let fetcher = Arc::new(CancellableFetcher { inner: Hanging, cancel: cancel.clone() });
+        let fetcher =
+            Arc::new(CancellableFetcher { inner: Hanging, cancel: cancel.clone(), on_fetched: Box::new(|_| {}) });
         let pending = {
             let fetcher = fetcher.clone();
             tokio::spawn(async move { fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await })

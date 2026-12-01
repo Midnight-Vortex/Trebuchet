@@ -313,7 +313,10 @@ fn context(cancel: CancellationToken, settings: &BackendSettings) -> JobContext 
         ProgressEvent::Started { label, total_bytes } => tracing::info!("{label}: {total_bytes} bytes"),
         ProgressEvent::Finished { label } => tracing::info!("{label}: done"),
         ProgressEvent::Message(line) => tracing::debug!("{line}"),
-        ProgressEvent::Bytes { .. } | ProgressEvent::Percent(_) | ProgressEvent::Ended { .. } => {}
+        ProgressEvent::Bytes { .. }
+        | ProgressEvent::Percent(_)
+        | ProgressEvent::Ended { .. }
+        | ProgressEvent::Downloaded { .. } => {}
     }));
     ctx
 }

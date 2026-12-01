@@ -164,6 +164,8 @@ struct HubState {
     /// What the running operation did so far, for the GUI (see [`ProgressView`]).
     view: ProgressView,
     speed: SpeedState,
+    /// Number of the running operation: reports of an older one (a chunk task that outlived it) are dropped.
+    operation: u64,
 }
 
 /// How long the speed is measured before it is shown again.
@@ -171,11 +173,16 @@ const SPEED_WINDOW: Duration = Duration::from_secs(1);
 /// Without new bytes for this long the speed shows 0 (a stalled download kept its last rate before).
 const SPEED_STALE: Duration = Duration::from_secs(3);
 
+/// The speed is the bytes that came over the network ([`ProgressEvent::Downloaded`]), not the done bytes: those
+/// also hold chunks copied from the old file and files kept after the check, which would show a download rate that
+/// never went over the line.
 #[derive(Debug, Default)]
 struct SpeedState {
-    /// Start of the window the speed is measured over: when, and the done bytes then.
+    /// Bytes from the network since the operation began (only goes up).
+    network: u64,
+    /// Start of the window the speed is measured over: when, and the network bytes then.
     from: Option<(Instant, u64)>,
-    /// When the done bytes last went up.
+    /// When bytes last came in.
     advanced_at: Option<Instant>,
 }
 
@@ -235,30 +242,24 @@ impl ProgressView {
 
     /// Records one report. A whole of 0/0 is a value like any other (the last sized mod may have failed); only
     /// [`ProgressHub::begin_operation`] clears the view.
-    fn record(&mut self, progress: SteamProgress, speed: &mut SpeedState, now: Instant) {
+    fn record(&mut self, progress: SteamProgress) {
         if progress.is_file() {
             self.items.insert(progress.published_id, progress);
-            return;
+        } else {
+            self.global = progress;
         }
-        if progress.current > self.global.current || speed.advanced_at.is_none() {
-            speed.advanced_at = Some(now);
-        }
-        // Fewer bytes than before (a failed mod left the count): the measurement starts again from here, else the
-        // bytes up to the old count would not count as progress.
-        if speed.from.is_some_and(|(_, bytes)| progress.current < bytes) {
-            speed.from = Some((now, progress.current));
-        }
-        self.global = progress;
-        match speed.from {
-            Some((from, bytes)) if now.duration_since(from) >= SPEED_WINDOW => {
-                let seconds = now.duration_since(from).as_secs_f64();
-                let rate = progress.current.saturating_sub(bytes) as f64 / seconds;
-                // Smoothed, so the number does not jump with every chunk.
-                self.bytes_per_second = Some(self.bytes_per_second.map_or(rate, |old| old * 0.5 + rate * 0.5));
-                speed.from = Some((now, progress.current));
-            }
-            Some(_) => {}
-            None => speed.from = Some((now, progress.current)),
+    }
+
+    /// `bytes` came over the network: the speed over the last second, smoothed so it does not jump with every chunk.
+    fn downloaded(&mut self, bytes: u64, speed: &mut SpeedState, now: Instant) {
+        // The window starts with the first chunk, before it is counted.
+        let from = *speed.from.get_or_insert((now, speed.network));
+        speed.network += bytes;
+        speed.advanced_at = Some(now);
+        if now.duration_since(from.0) >= SPEED_WINDOW {
+            let rate = (speed.network - from.1) as f64 / now.duration_since(from.0).as_secs_f64();
+            self.bytes_per_second = Some(self.bytes_per_second.map_or(rate, |old| old * 0.5 + rate * 0.5));
+            speed.from = Some((now, speed.network));
         }
     }
 
@@ -322,16 +323,28 @@ impl ProgressHub {
     fn record(&self, progress: SteamProgress) -> Option<SteamProgressSink> {
         let mut state = self.lock();
         state.last = progress;
-        let HubState { view, speed, .. } = &mut *state;
-        view.record(progress, speed, Instant::now());
+        state.view.record(progress);
         state.temporary.clone().or_else(|| state.main.clone())
     }
 
-    /// A new download starts: the view of the one before goes (mods, outcomes, speed).
-    pub fn begin_operation(&self) {
+    /// `bytes` came over the network (one chunk from the CDN) in `operation`: counted for the speed, unless a newer
+    /// operation began meanwhile.
+    pub fn add_downloaded(&self, operation: u64, bytes: u64) {
+        let mut state = self.lock();
+        if state.operation != operation {
+            return;
+        }
+        let HubState { view, speed, .. } = &mut *state;
+        view.downloaded(bytes, speed, Instant::now());
+    }
+
+    /// A new download starts: the view of the one before goes (mods, outcomes, speed). Returns its number.
+    pub fn begin_operation(&self) -> u64 {
         let mut state = self.lock();
         state.view = ProgressView::default();
         state.speed = SpeedState::default();
+        state.operation += 1;
+        state.operation
     }
 
     /// The last reported value (`Progress.GetProgressAsync`).
@@ -383,7 +396,7 @@ fn percent_progress(pct: f32, published_id: u64) -> SteamProgress {
 }
 
 /// Turns the backend events of a server (app) download into global progress.
-pub fn app_progress_sink(hub: Arc<ProgressHub>) -> ProgressSink {
+pub fn app_progress_sink(hub: Arc<ProgressHub>, operation: u64) -> ProgressSink {
     let total = Arc::new(Mutex::new(0u64));
     Arc::new(move |event| {
         let progress = match event {
@@ -396,6 +409,10 @@ pub fn app_progress_sink(hub: Arc<ProgressHub>) -> ProgressSink {
             ProgressEvent::Finished { .. } => {
                 let total = *total.lock().unwrap_or_else(PoisonError::into_inner);
                 SteamProgress { current: total, total, published_id: 0 }
+            }
+            ProgressEvent::Downloaded { bytes } => {
+                hub.add_downloaded(operation, bytes);
+                return;
             }
             ProgressEvent::Message(_) | ProgressEvent::Ended { .. } => return,
         };
@@ -427,14 +444,15 @@ impl ModTotals {
 pub struct ModProgress {
     hub: Arc<ProgressHub>,
     totals: Arc<Mutex<ModTotals>>,
+    operation: u64,
 }
 
 impl ModProgress {
     /// Starts a mod update on `hub` (reports `Progress.Empty` like `DownloadSteam3Async`).
     pub fn new(hub: Arc<ProgressHub>) -> Self {
-        hub.begin_operation();
+        let operation = hub.begin_operation();
         hub.report(SteamProgress::EMPTY);
-        Self { hub, totals: Arc::default() }
+        Self { hub, totals: Arc::default(), operation }
     }
 
     /// Sink for the download of one item.
@@ -480,6 +498,10 @@ impl ModProgress {
                     });
                     self.hub.end_item(published_id, installed);
                     (None, global)
+                }
+                ProgressEvent::Downloaded { bytes } => {
+                    self.hub.add_downloaded(self.operation, bytes);
+                    return;
                 }
                 ProgressEvent::Message(_) => return,
             };
@@ -560,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_mod_leaves_the_whole_at_once_and_the_speed_goes_on() {
+    fn a_failed_mod_leaves_the_whole_at_once() {
         let hub = Arc::new(ProgressHub::new());
         let mods = ModProgress::new(hub.clone());
         hub.set_mods_total(2);
@@ -573,16 +595,35 @@ mod tests {
         failing(ProgressEvent::Ended { installed: false });
         // Published right away, without waiting for the other mod.
         assert_eq!(hub.view().global, SteamProgress { current: 100, total: 1000, published_id: 0 });
+    }
 
-        // The speed after such a drop measures from the new count.
+    #[test]
+    fn bytes_of_an_ended_operation_do_not_count_in_the_next() {
+        let hub = ProgressHub::new();
+        let old = hub.begin_operation();
+        let new = hub.begin_operation();
+        // A chunk task of the old operation reports late: dropped. The window of the new one starts with its own.
+        hub.add_downloaded(old, 1_000_000);
+        assert_eq!(hub.lock().speed.network, 0);
+        hub.add_downloaded(new, 10);
+        assert_eq!(hub.lock().speed.network, 10);
+    }
+
+    #[test]
+    fn only_bytes_from_the_network_make_the_speed() {
+        let hub = Arc::new(ProgressHub::new());
+        let mods = ModProgress::new(hub.clone());
+        let one = mods.item_sink(1);
+        one(ProgressEvent::Started { label: String::new(), total_bytes: 1_000_000 });
+        // Chunks copied from the old file move the bar, not the speed.
+        one(ProgressEvent::Bytes { done: 900_000, total: 1_000_000 });
+        assert_eq!(hub.view().bytes_per_second, None);
         let mut view = ProgressView::default();
         let mut speed = SpeedState::default();
         let start = Instant::now();
-        let at = |bytes| SteamProgress { current: bytes, total: 10_000, published_id: 0 };
-        view.record(at(900), &mut speed, start);
-        view.record(at(100), &mut speed, start + Duration::from_millis(100));
-        view.record(at(600), &mut speed, start + Duration::from_millis(1100));
-        assert_eq!(view.bytes_per_second, Some(500.0));
+        view.downloaded(100, &mut speed, start);
+        view.downloaded(100, &mut speed, start + Duration::from_secs(1));
+        assert_eq!(view.bytes_per_second, Some(200.0));
     }
 
     #[test]
@@ -625,10 +666,9 @@ mod tests {
         let mut view = ProgressView::default();
         let mut speed = SpeedState::default();
         let start = Instant::now();
-        let at = |bytes| SteamProgress { current: bytes, total: 10_000_000, published_id: 0 };
-        view.record(at(0), &mut speed, start);
-        view.record(at(1_000_000), &mut speed, start + Duration::from_secs(1));
-        assert_eq!(view.at(&speed, start + Duration::from_secs(2)).bytes_per_second, Some(1_000_000.0));
+        view.downloaded(1_000_000, &mut speed, start);
+        view.downloaded(1_000_000, &mut speed, start + Duration::from_secs(1));
+        assert_eq!(view.at(&speed, start + Duration::from_secs(2)).bytes_per_second, Some(2_000_000.0));
         assert_eq!(view.at(&speed, start + Duration::from_secs(5)).bytes_per_second, Some(0.0));
     }
 
@@ -637,12 +677,11 @@ mod tests {
         let mut view = ProgressView::default();
         let mut speed = SpeedState::default();
         let start = Instant::now();
-        let at = |bytes| SteamProgress { current: bytes, total: 10_000_000, published_id: 0 };
-        view.record(at(0), &mut speed, start);
-        view.record(at(1_000_000), &mut speed, start + Duration::from_millis(500));
+        view.downloaded(1_000_000, &mut speed, start);
+        view.downloaded(1_000_000, &mut speed, start + Duration::from_millis(500));
         assert_eq!(view.bytes_per_second, None);
-        view.record(at(2_000_000), &mut speed, start + Duration::from_secs(1));
-        assert_eq!(view.bytes_per_second, Some(2_000_000.0));
+        view.downloaded(1_000_000, &mut speed, start + Duration::from_secs(1));
+        assert_eq!(view.bytes_per_second, Some(3_000_000.0));
     }
 
     #[test]
@@ -728,7 +767,7 @@ mod tests {
         d(ProgressEvent::Finished { label: "D".into() });
         assert_eq!(hub.last(), SteamProgress { current: 350, total: 350, published_id: 0 });
 
-        let app = app_progress_sink(hub.clone());
+        let app = app_progress_sink(hub.clone(), hub.begin_operation());
         app(ProgressEvent::Started { label: "app".into(), total_bytes: 10 });
         app(ProgressEvent::Percent(50.0));
         assert_eq!(hub.last(), SteamProgress { current: 5000, total: 10_000, published_id: 0 });
