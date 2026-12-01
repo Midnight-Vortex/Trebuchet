@@ -446,6 +446,8 @@ struct FakeSteamState {
     mod_updates: Vec<Vec<u64>>,
     server_updates: usize,
     update_fixes_mods: bool,
+    /// Mods whose download fails.
+    mod_update_failures: Vec<u64>,
     detail_requests: usize,
 }
 
@@ -512,6 +514,11 @@ impl FakeSteam {
         self.state().update_fixes_mods = fixes;
     }
 
+    /// Mods whose download fails (they stay outdated).
+    pub fn set_mod_update_failures(&self, ids: &[u64]) {
+        self.state().mod_update_failures = ids.to_vec();
+    }
+
     pub fn mod_updates(&self) -> Vec<Vec<u64>> {
         self.state().mod_updates.clone()
     }
@@ -544,15 +551,24 @@ impl SteamService for FakeSteam {
         state.details.iter().filter(|m| ids.contains(&m.published_file_id)).cloned().collect()
     }
 
-    async fn update_mods(&self, ids: &[u64]) -> Result<(), String> {
+    async fn update_mods(&self, ids: &[u64]) -> Result<Vec<crate::platform::ModUpdateFailure>, String> {
         let mut state = self.state();
         state.mod_updates.push(ids.to_vec());
         if state.update_fixes_mods {
-            for detail in state.details.iter_mut().filter(|m| ids.contains(&m.published_file_id)) {
+            let failures = state.mod_update_failures.clone();
+            for detail in state
+                .details
+                .iter_mut()
+                .filter(|m| ids.contains(&m.published_file_id) && !failures.contains(&m.published_file_id))
+            {
                 detail.status.status = trebuchet_steam::UgcStatus::UpToDate;
             }
         }
-        Ok(())
+        Ok(ids
+            .iter()
+            .filter(|id| state.mod_update_failures.contains(id))
+            .map(|&id| crate::platform::ModUpdateFailure { id, reason: "CDN refused".into() })
+            .collect())
     }
 
     async fn steam_build_id(&self) -> Result<u32, String> {

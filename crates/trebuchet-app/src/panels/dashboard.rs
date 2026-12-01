@@ -1173,7 +1173,12 @@ fn run(s: &mut AppState, model: &Model, act: Act) {
             }
             report(&dialogs, l, handle.verify_files().await.map(drop)).await;
         }),
-        Act::UpdateMods => spawn_reported(s, handle, |h| async move { h.update_mods(None).await.map(drop) }),
+        Act::UpdateMods => {
+            // Every mod of every mod list and sync list (the original only took the lists of the instances and the
+            // game).
+            let ids = trebuchet_data::files::AppFiles::new(&s.store.paths()).mods_of_every_list();
+            update_mods_reported(s, handle, ids);
+        }
         Act::UpdateServers => spawn_reported(s, handle, |h| async move { h.update_servers().await.map(drop) }),
         Act::UpdateClientMods => {
             let files = trebuchet_data::files::AppFiles::new(&s.store.paths());
@@ -1181,11 +1186,11 @@ fn run(s: &mut AppState, model: &Model, act: Act) {
                 .resolve_mod_list(&s.store.config.selected_client_modlist)
                 .map(|reference| files.mods_from_list(&reference))
                 .unwrap_or_default();
-            spawn_reported(s, handle, move |h| async move { h.update_mods(Some(ids)).await.map(drop) });
+            update_mods_reported(s, handle, ids);
         }
         Act::UpdateInstance(i) => {
             let ids = instance_mods(s, i);
-            spawn_reported(s, handle, move |h| async move { h.update_mods(Some(ids)).await.map(drop) });
+            update_mods_reported(s, handle, ids);
         }
         Act::CopyInfo(i) => s.spawn(move |dialogs, _| async move {
             match handle.connection_info(i32_of(i), None).await {
@@ -1343,6 +1348,34 @@ where
     s.spawn(move |_, _| async move {
         if let Err(e) = call(handle).await {
             tracing::warn!("{e}");
+        }
+    });
+}
+
+/// Updates the mods `ids` through the launcher, then says what waits or failed (the original only logged it, a click
+/// could look as if nothing happened) and reads the details again, so the mod lists show the new state.
+fn update_mods_reported(s: &AppState, handle: trebuchet_launcher::LauncherHandle, ids: Vec<u64>) {
+    let l = s.lang;
+    let steam = s.steam.clone();
+    let titles: HashMap<u64, String> =
+        ids.iter().filter_map(|id| s.mod_details.get(id).map(|d| (*id, d.title.clone()))).collect();
+    s.spawn(move |dialogs, events| async move {
+        let result = handle.update_mods_report(Some(ids.clone())).await;
+        if let Some(steam) = steam {
+            let details = steam.request_mod_details(&ids, true).await;
+            let _ = events.send(crate::app::AppEvent::ModDetails(details));
+            let _ = events.send(crate::app::AppEvent::ModsChanged);
+        }
+        match result {
+            Err(e) => report(&dialogs, l, Err(e)).await,
+            Ok(done) => {
+                let (problem, text) = super::mods::update_summary(l, &done, &titles);
+                if problem {
+                    dialogs.error(l.tr("UpdateMods"), text).await;
+                } else {
+                    dialogs.message(l.tr("UpdateMods"), text).await;
+                }
+            }
         }
     });
 }

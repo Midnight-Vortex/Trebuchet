@@ -6,6 +6,7 @@
 use super::Launcher;
 use super::status::UpdateCheck;
 use crate::clock::span;
+use crate::platform::ModUpdateFailure;
 use crate::schedule::update_countdown;
 use crate::scripts::{SCRIPT_TIMEOUT, run_script};
 use crate::snapshot::LauncherEvent;
@@ -18,6 +19,30 @@ use trebuchet_data::ProfileRef;
 use trebuchet_data::config::auto_update_status;
 use trebuchet_data::files::parse_mod_list_ref;
 use trebuchet_data::modlist::resolve_mod_path;
+
+/// What an update of mods did (`UpdateMods`), for the window: what was installed, what waits and what failed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModUpdateReport {
+    /// The mods asked for (each once).
+    pub requested: Vec<u64>,
+    /// Installed or already current.
+    pub updated: Vec<u64>,
+    /// Used by a running server: updated when it restarts.
+    pub skipped_running: Vec<u64>,
+    /// Their files are open in the running game: updated once it closes.
+    pub skipped_client: Vec<u64>,
+    /// Not installed, with the reason.
+    pub failed: Vec<ModUpdateFailure>,
+    /// The update could not run at all (Steam busy or not reachable, cancelled).
+    pub error: Option<String>,
+}
+
+impl ModUpdateReport {
+    /// The update ran (some mods may still have failed or wait); false only when it could not run at all.
+    pub fn ran(&self) -> bool {
+        self.error.is_none()
+    }
+}
 use trebuchet_steam::{PublishedMod, SteamStatus, UgcStatus};
 
 /// A failed check (Steam unreachable) is retried after this delay (`UpdateCheckRetryDelay`).
@@ -108,6 +133,11 @@ impl Launcher {
 
     /// `UpdateMods()`: every mod of the mod lists chosen for the instances and the client.
     pub async fn update_all_mods(self: &Rc<Self>) -> bool {
+        self.update_all_mods_report().await.ran()
+    }
+
+    /// [`Launcher::update_all_mods`] with what it did.
+    pub async fn update_all_mods_report(self: &Rc<Self>) -> ModUpdateReport {
         self.state.borrow_mut().mod_lists_need_update.clear();
         let files = self.files();
         let mut lists: Vec<ProfileRef> = Vec::new();
@@ -119,31 +149,36 @@ impl Launcher {
         if let Some(list) = parse_mod_list_ref(&self.config(|c| c.selected_client_modlist.clone())) {
             lists.push(list);
         }
-        if lists.is_empty() {
-            return true;
-        }
         let mods: Vec<u64> = lists.iter().flat_map(|list| files.files.mods_from_list(list)).collect();
-        self.update_mods(mods).await
+        self.update_mods_report(mods).await
     }
 
     /// `UpdateMods(mods)`: mods of running servers are left for their restart; mods the game client keeps open
     /// wait; the update scripts run around the download; mods that stay outdated are not tried again until the
-    /// outdated set changes.
+    /// outdated set changes. False when the update could not run.
     pub async fn update_mods(self: &Rc<Self>, mods: Vec<u64>) -> bool {
+        self.update_mods_report(mods).await.ran()
+    }
+
+    /// [`Launcher::update_mods`] with what it did: the window shows what was left for later or failed (the original
+    /// only logged it, so a click could look as if nothing happened).
+    pub async fn update_mods_report(self: &Rc<Self>, mods: Vec<u64>) -> ModUpdateReport {
+        let mut seen = HashSet::new();
+        let mods: Vec<u64> = mods.into_iter().filter(|id| seen.insert(*id)).collect();
+        let mut report = ModUpdateReport { requested: mods.clone(), ..ModUpdateReport::default() };
         let in_use = self.mods_of_running_servers();
         let (skipped, mods): (Vec<u64>, Vec<u64>) = mods.into_iter().partition(|id| in_use.contains(id));
         if !skipped.is_empty() {
             info!("Mods {} are used by a running server, they are updated when it restarts", join_ids(&skipped));
-            if mods.is_empty() {
-                return true;
-            }
+            report.skipped_running = skipped;
         }
         if mods.is_empty() {
-            return true;
+            return report;
         }
         if self.is_client_running() && !self.can_replace_mod_files(&mods) {
             info!("Mods are not updated now, their files are in use by the game client");
-            return true;
+            report.skipped_client = mods;
+            return report;
         }
         self.wait_for_steam_idle().await;
         info!("Updating mods {}", join_ids(&mods));
@@ -151,12 +186,16 @@ impl Launcher {
         run_script(&before, "", "Before update", SCRIPT_TIMEOUT).await;
         let updated = self.deps.steam.update_mods(&mods).await;
         run_script(&after, "", "After update", SCRIPT_TIMEOUT).await;
-        if let Err(e) = updated {
-            error!("Failed to update mods: {e}");
-            return false;
-        }
+        let failures = match updated {
+            Ok(failures) => failures,
+            Err(e) => {
+                error!("Failed to update mods: {e}");
+                report.error = Some(e);
+                return report;
+            }
+        };
         self.check_mod_updates().await;
-        let failed: Vec<PublishedMod> = self
+        let still_outdated: Vec<PublishedMod> = self
             .state
             .borrow()
             .mods_need_update
@@ -164,14 +203,32 @@ impl Launcher {
             .filter(|m| mods.contains(&m.published_file_id))
             .cloned()
             .collect();
-        if !failed.is_empty() {
+        if !still_outdated.is_empty() {
             warn!(
                 "Mods could not be updated: {}",
-                failed.iter().map(|m| format!("{} ({})", m.title, m.published_file_id)).collect::<Vec<_>>().join(", ")
+                still_outdated
+                    .iter()
+                    .map(|m| format!("{} ({})", m.title, m.published_file_id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
-            self.state.borrow_mut().failed_mod_updates.extend(failed.iter().map(|m| m.published_file_id));
+            self.state.borrow_mut().failed_mod_updates.extend(still_outdated.iter().map(|m| m.published_file_id));
         }
-        true
+        // Failed downloads with their reason; a mod Steam installed that still counts as outdated as well.
+        report.failed = failures;
+        for m in still_outdated {
+            if !report.failed.iter().any(|f| f.id == m.published_file_id) {
+                report.failed.push(ModUpdateFailure {
+                    id: m.published_file_id,
+                    reason: "still outdated after the download".into(),
+                });
+            }
+        }
+        for failure in &report.failed {
+            warn!("Mod {} was not updated: {}", failure.id, failure.reason);
+        }
+        report.updated = mods.into_iter().filter(|id| !report.failed.iter().any(|f| f.id == *id)).collect();
+        report
     }
 
     /// `UpdateServers`: instance 0 from Steam and the copies, only while no server runs or starts.

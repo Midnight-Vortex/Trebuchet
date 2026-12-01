@@ -16,6 +16,13 @@ use trebuchet_os::process::{
 };
 use trebuchet_steam::{PublishedMod, SteamProgress, SteamStatus, WorkshopChange};
 
+/// A mod Steam could not install, and why (the error of the last backend tried).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModUpdateFailure {
+    pub id: u64,
+    pub reason: String,
+}
+
 /// A process to start (`ProcessStartInfo` with `UseShellExecute = false`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -80,8 +87,9 @@ pub trait SteamService: Send + Sync {
     fn progress(&self) -> SteamProgress;
     /// Details of the mods; empty when the Web API did not answer.
     async fn request_mod_details(&self, ids: &[u64], fresh: bool) -> Vec<PublishedMod>;
-    /// Installs or updates mods (`Steam.UpdateMods`).
-    async fn update_mods(&self, ids: &[u64]) -> Result<(), String>;
+    /// Installs or updates mods (`Steam.UpdateMods`); the mods that failed, with the reason. `Err` when the update
+    /// as a whole could not run (Steam busy, cancelled).
+    async fn update_mods(&self, ids: &[u64]) -> Result<Vec<ModUpdateFailure>, String>;
     /// The build of the server on Steam, 0 without an answer (`GetSteamBuildId`).
     async fn steam_build_id(&self) -> Result<u32, String>;
     /// Installed server instances (`GetInstalledInstances`).

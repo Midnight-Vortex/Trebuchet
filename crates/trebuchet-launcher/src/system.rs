@@ -210,8 +210,15 @@ impl SteamService for SteamAdapter {
         self.0.request_mod_details(ids, fresh).await
     }
 
-    async fn update_mods(&self, ids: &[u64]) -> Result<(), String> {
-        self.0.update_mods(ids).await.map(|_| ()).map_err(|error| error.to_string())
+    async fn update_mods(&self, ids: &[u64]) -> Result<Vec<crate::platform::ModUpdateFailure>, String> {
+        let outcomes = self.0.update_mods(ids).await.map_err(|error| error.to_string())?;
+        Ok(outcomes
+            .into_iter()
+            .filter_map(|outcome| {
+                let reason = outcome.result.err()?.to_string();
+                Some(crate::platform::ModUpdateFailure { id: outcome.published_file_id, reason })
+            })
+            .collect())
     }
 
     async fn steam_build_id(&self) -> Result<u32, String> {

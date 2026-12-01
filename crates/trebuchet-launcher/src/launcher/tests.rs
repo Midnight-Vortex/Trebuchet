@@ -1041,6 +1041,32 @@ async fn mods_of_running_servers_are_left_for_their_restart() {
     .await;
 }
 
+// The report says what waits and what failed, so the window can show it (a click looked like nothing happened).
+#[tokio::test(start_paused = true)]
+async fn a_mod_update_reports_what_waits_and_what_failed() {
+    local(async {
+        let h = Harness::new(2, auto_update_status::NEVER);
+        h.mod_list("Mods", &[111]);
+        h.mod_list("Other", &[222, 333, 444]);
+        h.steam.set_mods(&[(111, "Busy", false), (222, "Fine", false), (333, "Broken", false), (444, "Done", true)]);
+        h.steam.set_mod_update_failures(&[333]);
+        h.save(0, "A", |_| {});
+        h.select(0, "A", "Mods");
+        h.start(0).await;
+
+        let report = h.launcher.update_mods_report(vec![111, 222, 333, 444, 222]).await;
+        assert!(report.ran());
+        assert_eq!(report.requested, [111, 222, 333, 444], "each mod once");
+        assert_eq!(report.skipped_running, [111], "left for the restart of the server");
+        assert_eq!(h.steam.mod_updates(), [vec![222, 333, 444]]);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!((report.failed[0].id, report.failed[0].reason.as_str()), (333, "CDN refused"));
+        assert_eq!(report.updated, [222, 444]);
+        assert!(report.skipped_client.is_empty() && report.error.is_none());
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn stopping_sequence_with_webhook_rest_and_wait_offline() {
     local(async {

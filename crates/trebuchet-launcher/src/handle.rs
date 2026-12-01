@@ -327,10 +327,15 @@ impl LauncherHandle {
 
     /// `UpdateMods(ids)`, or `UpdateMods()` (every mod of the selected lists) for `None`.
     pub async fn update_mods(&self, ids: Option<Vec<u64>>) -> Result<bool, LauncherError> {
+        self.update_mods_report(ids).await.map(|report| report.ran())
+    }
+
+    /// [`LauncherHandle::update_mods`] with what it did (installed, left for later, failed with the reason).
+    pub async fn update_mods_report(&self, ids: Option<Vec<u64>>) -> Result<crate::ModUpdateReport, LauncherError> {
         self.call(move |l| async move {
             match ids {
-                Some(ids) => l.update_mods(ids).await,
-                None => l.update_all_mods().await,
+                Some(ids) => l.update_mods_report(ids).await,
+                None => l.update_all_mods_report().await,
             }
         })
         .await

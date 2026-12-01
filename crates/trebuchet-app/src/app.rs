@@ -765,7 +765,7 @@ impl AppState {
             maps,
             migration: None,
             migration_loading: false,
-            dialogs: crate::dialogs::Dialogs::new(ctx),
+            dialogs: crate::dialogs::Dialogs::new(ctx.clone()),
             rt,
             events: std::sync::mpsc::channel(),
             busy: Default::default(),
@@ -795,6 +795,26 @@ impl AppState {
         }
         if state.catapult {
             tracing::info!("--catapult: every server instance that is not running starts at the first tick");
+        }
+        // What the launcher checks (every update check and after each update of mods) is what the mod lists show.
+        if let Some(thread) = &state.launcher {
+            let mut launcher_events = thread.handle.subscribe_events();
+            let (events, ctx) = (state.events.0.clone(), ctx.clone());
+            state.rt.spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    match launcher_events.recv().await {
+                        Ok(trebuchet_launcher::LauncherEvent::ModVersionsChecked(mods)) => {
+                            if events.send(AppEvent::ModDetails(mods.to_vec())).is_err() {
+                                break;
+                            }
+                            ctx.request_repaint();
+                        }
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            });
         }
         if let Err(message) = startup {
             tracing::error!("{message}");
@@ -1569,6 +1589,21 @@ mod tests {
             tab += 1;
         }
         assert!(tab > 3, "log tabs and INI files");
+        drop(rt);
+    }
+
+    // The mod list scrolls by itself: the page keeps the list, the buttons and the search in place.
+    #[test]
+    fn the_mods_page_keeps_its_header_in_place() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut s = AppState::new(&Options { demo: true, ..Default::default() }, ctx.clone(), rt.handle().clone());
+        s.panel = PanelId::Mods;
+        let (page, window) = scrolled_page(&mut s, &ctx, 700.0, &[]);
+        assert!(page <= window, "the page fits the window: {page} in {window}");
+        let (scrolled, _) = scrolled_page(&mut s, &ctx, 700.0, &[400.0; 5]);
+        assert!(scrolled <= page, "{scrolled} after scrolling, {page} before");
         drop(rt);
     }
 

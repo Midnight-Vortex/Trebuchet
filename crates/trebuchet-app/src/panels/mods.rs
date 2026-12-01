@@ -110,20 +110,31 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     });
     ui.add_space(10.0);
     let (can_download, progress) = download_state(s);
-    match mod_list::show(
-        ui,
-        l,
-        &mut entries,
-        &mut s.mods_view,
-        &mod_list::Sources {
-            details: &s.mod_details,
-            workshop: &workshop,
-            thumbs: &s.thumbs,
-            editable: true,
-            can_download,
-            progress,
-        },
-    ) {
+    // The rows scroll by themselves down to the bottom of the window: the list, the buttons, the search and the
+    // counts above stay in place.
+    let height = (s.page_bottom - crate::app::PAGE_MARGIN_BOTTOM as f32 - ui.cursor().top()).max(MIN_LIST_HEIGHT);
+    let action = egui::ScrollArea::vertical()
+        .id_salt("mod-list-rows")
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            mod_list::show(
+                ui,
+                l,
+                &mut entries,
+                &mut s.mods_view,
+                &mod_list::Sources {
+                    details: &s.mod_details,
+                    workshop: &workshop,
+                    thumbs: &s.thumbs,
+                    editable: true,
+                    can_download,
+                    progress,
+                },
+            )
+        })
+        .inner;
+    match action {
         Some(ListAction::Changed) => {
             if let Some(profile) = s.mod_lists.profile.as_mut() {
                 profile.modlist = entries;
@@ -134,6 +145,9 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         None => {}
     }
 }
+
+/// The rows keep at least this height in a low window (the page scrolls then).
+const MIN_LIST_HEIGHT: f32 = 240.0;
 
 /// Asks Steam for the details of the workshop mods of `entries` that are not known yet (all of them with `fresh`).
 pub fn ensure_details(s: &mut AppState, entries: &[String], fresh: bool) {
@@ -181,28 +195,99 @@ pub fn update_mods(s: &mut AppState, ids: Vec<u64>) {
         return;
     }
     let l = s.lang;
+    let titles: std::collections::HashMap<u64, String> =
+        ids.iter().filter_map(|id| s.mod_details.get(id).map(|d| (*id, d.title.clone()))).collect();
     s.spawn(move |dialogs, events| async move {
         tracing::info!("Updating mods");
         let result = run_with_progress(&dialogs, l, &steam, &ids).await;
-        if let Err(e) = result {
-            tracing::error!("Failed: {e}");
-            dialogs.error(l.tr("UpdateMods"), e).await;
-        }
         let details = steam.request_mod_details(&ids, true).await;
         let _ = events.send(AppEvent::ModDetails(details));
         let _ = events.send(AppEvent::ModsChanged);
+        match result {
+            Err(e) => {
+                tracing::error!("Failed: {e}");
+                dialogs.error(l.tr("UpdateMods"), e).await;
+            }
+            Ok(failed) => {
+                let done = trebuchet_launcher::ModUpdateReport { requested: ids, failed, ..Default::default() };
+                let (problem, text) = update_summary(l, &done, &titles);
+                if problem {
+                    dialogs.error(l.tr("UpdateMods"), text).await;
+                }
+            }
+        }
     });
 }
 
+/// Downloads with the progress dialog; the mods that failed, with the reason.
 async fn run_with_progress(
     dialogs: &crate::dialogs::Dialogs,
     l: Lang,
     steam: &Arc<Steam>,
     ids: &[u64],
-) -> Result<(), String> {
-    let result =
+) -> Result<Vec<trebuchet_launcher::ModUpdateFailure>, String> {
+    let outcomes =
         crate::operations::with_steam_progress(dialogs, l.tr("UpdateMods"), steam, steam.update_mods(ids)).await;
-    result.map(|_| ()).map_err(|e| e.to_string())
+    let outcomes = outcomes.map_err(|e| e.to_string())?;
+    Ok(outcomes
+        .into_iter()
+        .filter_map(|o| {
+            let reason = o.result.err()?.to_string();
+            Some(trebuchet_launcher::ModUpdateFailure { id: o.published_file_id, reason })
+        })
+        .collect())
+}
+
+/// What an update of mods did, as text: what failed (with the reason), what waits for a server restart or for the
+/// game to close, else that the mods are current. `true` when something went wrong.
+pub fn update_summary(
+    l: Lang,
+    done: &trebuchet_launcher::ModUpdateReport,
+    titles: &std::collections::HashMap<u64, String>,
+) -> (bool, String) {
+    let name = |id: u64| match titles.get(&id).filter(|t| !t.is_empty()) {
+        Some(title) => format!("{title} ({id})"),
+        None => id.to_string(),
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(error) = &done.error {
+        parts.push(format!("{} {error}", l.t("Das Update konnte nicht laufen:", "The update could not run:")));
+    }
+    if !done.failed.is_empty() {
+        let lines: Vec<String> = done.failed.iter().map(|f| format!("• {}: {}", name(f.id), f.reason)).collect();
+        parts.push(format!("{}\n{}", l.t("Nicht aktualisiert:", "Not updated:"), lines.join("\n")));
+    }
+    if !done.skipped_running.is_empty() {
+        let lines: Vec<String> = done.skipped_running.iter().map(|&id| format!("• {}", name(id))).collect();
+        parts.push(format!(
+            "{}\n{}",
+            l.t(
+                "Von einem laufenden Server benutzt, sie werden bei seinem nächsten Neustart aktualisiert:",
+                "Used by a running server, they are updated at its next restart:"
+            ),
+            lines.join("\n")
+        ));
+    }
+    if !done.skipped_client.is_empty() {
+        parts.push(
+            l.t(
+                "Das Spiel hat die Dateien der Mods offen: sie werden aktualisiert, sobald es beendet ist.",
+                "The game keeps the files of the mods open: they are updated once it is closed.",
+            )
+            .to_string(),
+        );
+    }
+    let problem = done.error.is_some() || !done.failed.is_empty();
+    if parts.is_empty() {
+        let n = done.requested.len();
+        parts.push(match n {
+            0 => l.t("Die Listen enthalten keine Workshop-Mods.", "The lists hold no workshop mods.").to_string(),
+            _ => l
+                .t("{n} Mods geprüft: alle sind auf dem neuesten Stand.", "{n} mods checked: all of them are current.")
+                .replace("{n}", &n.to_string()),
+        });
+    }
+    (problem, parts.join("\n\n"))
 }
 
 /// `OnEditModListAsText`: the list as text (one mod per line, paths where they are known); a text that cannot be read

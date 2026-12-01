@@ -44,7 +44,8 @@ mod testing;
 
 pub use bot::LauncherBotActions;
 pub use handle::{LauncherHandle, LauncherThread, spawn_launcher};
-pub use launcher::{Launcher, LauncherDeps, LauncherError, LauncherOptions, UpdateCheck};
+pub use launcher::{Launcher, LauncherDeps, LauncherError, LauncherOptions, ModUpdateReport, UpdateCheck};
+pub use platform::ModUpdateFailure;
 pub use settings::SettingsStore;
 pub use snapshot::{ClientSnapshot, LauncherEvent, LauncherSnapshot, ServerSnapshot, ServerStatus};
 pub use state::{ProcessState, SequenceProgress};

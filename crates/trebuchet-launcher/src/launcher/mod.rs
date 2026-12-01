@@ -20,6 +20,7 @@ mod updates;
 
 pub use start::{FoundServer, MOD_LIST_FILE_PREFIX, StartedProcess, is_auto_connect_valid};
 pub use status::UpdateCheck;
+pub use updates::ModUpdateReport;
 
 use crate::clock::{Clock, span};
 use crate::guards::{CrashRestartGuard, ServerUpdateTracker};

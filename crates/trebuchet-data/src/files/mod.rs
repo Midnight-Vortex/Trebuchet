@@ -128,6 +128,14 @@ impl AppFiles {
         self.mod_list_entries(reference).map(|entries| mods_from_list(&entries)).unwrap_or_default()
     }
 
+    /// The workshop IDs of every mod list and sync list, each once, in the order of the lists ("Update all mods").
+    pub fn mods_of_every_list(&self) -> Vec<u64> {
+        let lists = self.mods.list().into_iter().map(|name| self.mods.reference(&name));
+        let syncs = self.sync.list().into_iter().map(|name| self.sync.reference(&name));
+        let mut seen = std::collections::HashSet::new();
+        lists.chain(syncs).flat_map(|list| self.mods_from_list(&list)).filter(|id| seen.insert(*id)).collect()
+    }
+
     /// Port of `GetConnections` of client save and sync list references.
     pub fn connections(&self, reference: &ProfileRef) -> Result<Vec<ClientConnection>, JsonFileError> {
         Ok(match reference.kind {
@@ -214,6 +222,10 @@ mod tests {
         assert_eq!(files.mods_from_list(&alpha), [1, 2]);
         assert_eq!(files.mod_list_entries(&ProfileRef::new(ProfileKind::ModList, "Gone")), None);
         assert_eq!(files.resolve_mod_list_selection(None).unwrap(), alpha);
+
+        // "Update all mods": every mod list and sync list, each mod once.
+        files.mods.save("Beta", &ModListProfile { modlist: vec!["7".into(), "1".into(), "9".into()] }).unwrap();
+        assert_eq!(files.mods_of_every_list(), [1, 2, 7, 9]);
     }
 
     #[test]
