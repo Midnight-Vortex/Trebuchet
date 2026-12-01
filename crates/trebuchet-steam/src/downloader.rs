@@ -1,8 +1,8 @@
 //! Runs the selected backend and, if allowed, the other one when it fails.
 
 use crate::backend::{
-    AppInstall, AppRequest, BackendError, BackendKind, BackendSettings, ContentBackend, JobContext, UgcInstall,
-    WorkshopItem,
+    AppInstall, AppRequest, BackendError, BackendKind, BackendSettings, ContentBackend, JobContext, ProgressEvent,
+    UgcInstall, WorkshopItem,
 };
 use crate::depotdownloader::DepotDownloaderBackend;
 use crate::layout::WorkshopLayout;
@@ -123,6 +123,7 @@ impl ContentDownloader {
             queue.iter().map(|_| None).collect();
         let mut running = tokio::task::JoinSet::new();
         let mut tasks = std::collections::HashMap::new();
+        let mut contexts = std::collections::HashMap::new();
         let mut next = 0;
         loop {
             while running.len() < parallel && next < queue.len() {
@@ -142,6 +143,7 @@ impl ContentDownloader {
                 save(&store);
                 let mut item_ctx = item_ctx(&item, ctx);
                 item_ctx.max_downloads = slots;
+                contexts.insert(index, item_ctx.clone());
                 let this = self.clone();
                 let task = running.spawn(async move { this.download_workshop_item(&item, &dir, &item_ctx).await });
                 tasks.insert(task.id(), index);
@@ -156,6 +158,10 @@ impl ContentDownloader {
                 info!("workshop item {id} installed with {kind} (manifest {})", install.manifest_id);
                 store.set_ugc_manifest(id, install.manifest_id);
                 save(&store);
+            }
+            // Only now is the outcome final (recorded, or failed after the fallback): the row stops showing it.
+            if let Some(item_ctx) = contexts.remove(&index) {
+                item_ctx.report(ProgressEvent::Ended { installed: result.is_ok() });
             }
             results[index] = Some(result);
         }

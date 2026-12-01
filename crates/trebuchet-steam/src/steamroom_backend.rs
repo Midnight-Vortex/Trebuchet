@@ -28,6 +28,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const KIND: BackendKind = BackendKind::Steamroom;
+/// How often the progress of a depot is reported at most (the window repaints four times a second).
+const REPORT_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The done bytes of a depot from the events of `DepotJob`. Its `DepotProgress` only comes when a whole file is
 /// done, and a mod is mostly one big .pak: the bar stood at 0 % until the end. Every chunk written (fetched, or
@@ -59,6 +61,55 @@ impl DepotBytes {
     }
 }
 
+/// Sends the done bytes of the events of a `DepotJob` to `report`. One report per chunk would be thousands for a
+/// big pak: the first goes out at once, then at most one every `every`. A count held back is sent when its time
+/// comes even if no further chunk arrives (a stall), and the last one when the job ends.
+async fn forward_progress(
+    mut events: tokio::sync::mpsc::UnboundedReceiver<DownloadEvent>,
+    every: std::time::Duration,
+    report: impl Fn(u64),
+) {
+    let mut bytes = DepotBytes::default();
+    let mut sent_at: Option<tokio::time::Instant> = None;
+    let mut pending: Option<u64> = None;
+    loop {
+        let event = match (pending, sent_at) {
+            (Some(done), Some(at)) => tokio::select! {
+                event = events.recv() => event,
+                () = tokio::time::sleep_until(at + every) => {
+                    report(done);
+                    sent_at = Some(tokio::time::Instant::now());
+                    pending = None;
+                    continue;
+                }
+            },
+            _ => events.recv().await,
+        };
+        let Some(event) = event else { break };
+        if let Some(done) = bytes.on_event(&event) {
+            if sent_at.is_none_or(|at| at.elapsed() >= every) {
+                report(done);
+                sent_at = Some(tokio::time::Instant::now());
+                pending = None;
+            } else {
+                pending = Some(done);
+            }
+        }
+    }
+    if let Some(done) = pending {
+        report(done);
+    }
+}
+
+/// A task that ends when its handle is dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The CDN fetcher, ended by a cancel. `DepotJob` starts every chunk as a task of its own, which dropping the job
 /// does not stop; after a cancel the chunks not fetched yet fail at once instead of still being downloaded.
 struct CancellableFetcher<F> {
@@ -68,10 +119,30 @@ struct CancellableFetcher<F> {
 
 impl<F: ChunkFetcher> ChunkFetcher for CancellableFetcher<F> {
     async fn fetch_chunk(&self, depot_id: DepotId, chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
+        // Cancelled before: the CDN is not asked at all.
+        if self.cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
         tokio::select! {
+            biased;
             () = self.cancel.cancelled() => Err("cancelled".into()),
             chunk = self.inner.fetch_chunk(depot_id, chunk_id) => chunk,
         }
+    }
+}
+
+/// `work`, ended by a cancel at any await (Steam requests of the preparation can stall too).
+async fn cancellable<T>(
+    ctx: &JobContext,
+    work: impl std::future::Future<Output = Result<T, BackendError>>,
+) -> Result<T, BackendError> {
+    if ctx.cancel.is_cancelled() {
+        return Err(BackendError::Cancelled);
+    }
+    tokio::select! {
+        biased;
+        () = ctx.cancel.cancelled() => Err(BackendError::Cancelled),
+        result = work => result,
     }
 }
 /// CDN servers asked for per job.
@@ -134,14 +205,15 @@ impl SteamroomBackend {
         // Shown at once (row and Steam card), while details, key, CDN servers and manifest are fetched; the size
         // follows with the manifest.
         ctx.report(ProgressEvent::Started { label: item.published_file_id.to_string(), total_bytes: 0 });
-        let details = self
-            .session
-            .published_file_details(item.consumer_app_id, &[item.published_file_id])
-            .await
-            .map_err(from_cm)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| failed(format!("workshop item {} is unknown", item.published_file_id)))?;
+        // The Steam requests of the preparation end with a cancel too (they can stall); the download handles its own
+        // cancel, which also waits for its progress forwarding to stop.
+        let details = cancellable(ctx, async {
+            self.session.published_file_details(item.consumer_app_id, &[item.published_file_id]).await.map_err(from_cm)
+        })
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| failed(format!("workshop item {} is unknown", item.published_file_id)))?;
 
         let manifest_id = details.hcontent_file.unwrap_or(0);
         if manifest_id == 0 {
@@ -153,8 +225,8 @@ impl SteamroomBackend {
         let title = details.title.unwrap_or_default();
         debug!("workshop item {} \"{title}\": manifest {manifest_id}", item.published_file_id);
 
-        let depot_key = self.session.depot_key(app, app).await.map_err(from_cm)?;
-        let servers = self.cdn_servers().await?;
+        let depot_key = cancellable(ctx, async { self.session.depot_key(app, app).await.map_err(from_cm) }).await?;
+        let servers = cancellable(ctx, self.cdn_servers()).await?;
         // The manifest of the installed version is kept in the folder of the item (each item has its own): files the
         // update no longer has are deleted, unchanged ones are kept.
         let old = load_installed_manifest(dir, app, &depot_key);
@@ -165,7 +237,7 @@ impl SteamroomBackend {
             }
             _ => {
                 let cdn = CdnClient::new().map_err(failed)?;
-                self.fetch_manifest(&cdn, &servers, &depot, false).await?
+                cancellable(ctx, self.fetch_manifest(&cdn, &servers, &depot, false)).await?
             }
         };
         let old = old.as_ref().filter(|(installed, _)| *installed != manifest_id).map(|(_, manifest)| manifest);
@@ -250,7 +322,7 @@ impl SteamroomBackend {
         (done_before, grand_total): (u64, u64),
         verify: bool,
     ) -> Result<steamroom_client::download::DownloadStats, BackendError> {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut builder = DepotJob::builder()
             .depot_id(DepotId(depot.depot_id))
             .depot_key(depot.key.clone())
@@ -267,15 +339,12 @@ impl SteamroomBackend {
         let job = builder.build().map_err(failed)?;
 
         let progress_ctx = ctx.clone();
-        let forward = tokio::spawn(async move {
-            let mut bytes = DepotBytes::default();
-            while let Some(event) = event_rx.recv().await {
-                if let Some(done) = bytes.on_event(&event) {
-                    let done = (done_before + done).min(grand_total);
-                    progress_ctx.report(ProgressEvent::Bytes { done, total: grand_total });
-                }
-            }
-        });
+        // Aborted when dropped: also when a cancel drops this whole job from outside (see `cancellable`), so no
+        // progress of it arrives after the operation ended.
+        let mut forward = AbortOnDrop(tokio::spawn(forward_progress(event_rx, REPORT_EVERY, move |done| {
+            let done = (done_before + done).min(grand_total);
+            progress_ctx.report(ProgressEvent::Bytes { done, total: grand_total });
+        })));
 
         let pool = CdnServerPool::new(servers.to_vec());
         let cdn = CdnClient::new().map_err(failed)?;
@@ -287,19 +356,23 @@ impl SteamroomBackend {
             let download = job.download(&fetched.manifest, fetcher);
             tokio::pin!(download);
             tokio::select! {
+                biased;
+                () = ctx.cancel.cancelled() => None,
                 result = &mut download => Some(result),
-                _ = ctx.cancel.cancelled() => None,
             }
         };
-        // The job owns the sender: dropping it ends the forwarding task. After a cancel the chunk tasks the job
-        // started on their own still hold copies of it until they end, so the forwarding is stopped instead of
-        // waited for (it waited for the whole file before).
+        // The job owns the sender: dropping it ends the forwarding task. After a cancel or a failure the chunk tasks
+        // the job started on their own can still hold copies of it until they end, so the forwarding is stopped
+        // instead of waited for (it waited for the whole file before); only a finished job flushes its last count.
+        // Awaiting the aborted task makes sure no report of it comes after this returns.
         drop(job);
         if result.is_none() {
             info!("Download cancelled");
-            forward.abort();
         }
-        let _ = forward.await;
+        if !matches!(result, Some(Ok(_))) {
+            forward.0.abort();
+        }
+        let _ = (&mut forward.0).await;
         match result {
             None => Err(BackendError::Cancelled),
             Some(Err(e)) => Err(failed(e)),
@@ -311,7 +384,7 @@ impl SteamroomBackend {
     /// Windows, their manifests, one verifying `DepotJob` per depot. The installed manifests are recorded in
     /// `<install dir>/.DepotDownloader/depot.config` like DepotDownloader does, so both backends agree on them.
     async fn app(&self, request: &AppRequest, ctx: &JobContext) -> Result<AppInstall, BackendError> {
-        let plan = plan_app_download(self.session.as_ref(), request, &DepotFilter::windows()).await?;
+        let plan = cancellable(ctx, plan_app_download(self.session.as_ref(), request, &DepotFilter::windows())).await?;
         let dir = &request.install_dir;
         let store_path = dir.join(CONFIG_DIR).join(DEPOT_CONFIG);
         let mut store = {
@@ -319,7 +392,7 @@ impl SteamroomBackend {
             blocking(move || std::fs::create_dir_all(&dir).map(|()| DepotConfigStore::load(store_path))).await?
         };
 
-        let servers = self.cdn_servers().await?;
+        let servers = cancellable(ctx, self.cdn_servers()).await?;
         let cdn = CdnClient::new().map_err(failed)?;
         let mut work = Vec::new();
         for depot in &plan.depots {
@@ -340,7 +413,7 @@ impl SteamroomBackend {
                     info!("Already have manifest {} for depot {}.", depot.manifest_id, depot.depot_id);
                     FetchedManifest { manifest: old.clone(), bytes: None, auth_token: None }
                 }
-                _ => self.fetch_manifest(&cdn, &servers, depot, true).await?,
+                _ => cancellable(ctx, self.fetch_manifest(&cdn, &servers, depot, true)).await?,
             };
             let fetched = if !request.validate && installed == Some(depot.manifest_id) {
                 match keep_if_present(dir.clone(), depot, fetched).await? {
@@ -705,6 +778,69 @@ mod tests {
         assert_eq!(bytes.on_event(&done), Some(400));
         assert_eq!(bytes.on_event(&DownloadEvent::FileStarted { filename: "Other.pak".into() }), None);
         assert_eq!(bytes.on_event(&DownloadEvent::ChunkCompleted { bytes: 10 }), Some(410));
+    }
+
+    /// Counts the chunks it was asked for.
+    #[derive(Default)]
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl ChunkFetcher for Counting {
+        async fn fetch_chunk(&self, _depot_id: DepotId, _chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(bytes::Bytes::from_static(b"chunk"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_back_count_is_sent_although_no_further_chunk_comes() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let every = std::time::Duration::from_millis(50);
+        let _forward =
+            AbortOnDrop(tokio::spawn(forward_progress(rx, every, move |done| sink.lock().unwrap().push(done))));
+        tx.send(DownloadEvent::ChunkCompleted { bytes: 10 }).unwrap();
+        tx.send(DownloadEvent::ChunkCompleted { bytes: 5 }).unwrap();
+        // The channel stays open (the next chunk stalls): the second count still arrives.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(*seen.lock().unwrap(), vec![10, 15]);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_job_reports_nothing_more() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let forward = AbortOnDrop(tokio::spawn(forward_progress(rx, std::time::Duration::ZERO, move |done| {
+            sink.lock().unwrap().push(done)
+        })));
+        drop(forward);
+        tokio::task::yield_now().await;
+        // A chunk task of the job still sends: nobody reports it.
+        let _ = tx.send(DownloadEvent::ChunkCompleted { bytes: 10 });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn after_a_cancel_the_cdn_is_not_asked() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let fetcher = CancellableFetcher { inner: Counting::default(), cancel };
+        assert!(fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await.is_err());
+        assert_eq!(fetcher.inner.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_a_stalled_preparation() {
+        let ctx = JobContext::new(CancellationToken::new());
+        let cancel = ctx.cancel.clone();
+        let stalled = std::future::pending::<Result<(), BackendError>>();
+        let run = tokio::spawn(async move { cancellable(&ctx, stalled).await });
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), run).await.unwrap().unwrap();
+        assert!(matches!(result, Err(BackendError::Cancelled)));
     }
 
     #[tokio::test]

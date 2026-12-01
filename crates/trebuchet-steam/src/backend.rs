@@ -124,6 +124,11 @@ pub enum ProgressEvent {
     Finished {
         label: String,
     },
+    /// The outcome of a workshop item is final: installed and recorded in `depot.config`, or failed (after the
+    /// fallback too). Sent by the downloader, not by a backend.
+    Ended {
+        installed: bool,
+    },
 }
 
 pub type ProgressSink = Arc<dyn Fn(ProgressEvent) + Send + Sync>;

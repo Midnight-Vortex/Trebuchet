@@ -4,7 +4,7 @@
 //! `DepotDownloader/Progress.cs` and `TrebuchetLib/Services/Progress.cs` (with `SetTemporaryProgress`/`RestoreProgress`).
 
 use crate::backend::{ProgressEvent, ProgressSink};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -163,12 +163,21 @@ struct HubState {
     last: SteamProgress,
     /// What the running operation did so far, for the GUI (see [`ProgressView`]).
     view: ProgressView,
-    /// Start of the window the speed is measured over: when, and the done bytes then.
-    speed_from: Option<(Instant, u64)>,
+    speed: SpeedState,
 }
 
 /// How long the speed is measured before it is shown again.
 const SPEED_WINDOW: Duration = Duration::from_secs(1);
+/// Without new bytes for this long the speed shows 0 (a stalled download kept its last rate before).
+const SPEED_STALE: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Default)]
+struct SpeedState {
+    /// Start of the window the speed is measured over: when, and the done bytes then.
+    from: Option<(Instant, u64)>,
+    /// When the done bytes last went up.
+    advanced_at: Option<Instant>,
+}
 
 /// Everything the GUI shows of the running download (the Steam card and the rows of the mod lists, like the old
 /// Trebuchet did): the whole download, each mod, how many mods and the speed. Cleared when an operation starts.
@@ -178,48 +187,89 @@ pub struct ProgressView {
     pub global: SteamProgress,
     /// Each workshop item of a mod update that reported progress, by id.
     pub items: HashMap<u64, SteamProgress>,
+    /// The items that finished (installed and recorded), not only reached their size.
+    pub finished: HashSet<u64>,
+    /// The items that failed (after the fallback too): no longer under way, not done.
+    pub failed: HashSet<u64>,
     /// How many mods the update downloads (0 for a server update).
     pub mods_total: usize,
-    /// Bytes per second over the last second, `None` until measured.
+    /// Bytes per second over the last second, `None` until measured, 0 after a few seconds without new bytes.
     pub bytes_per_second: Option<f64>,
 }
+
+/// The part an item under way shows at most: the rest comes when it is installed and recorded.
+const UNDER_WAY_MAX: f64 = 0.99;
 
 impl ProgressView {
     /// The mods that are done.
     pub fn mods_done(&self) -> usize {
-        self.items.values().filter(|p| p.total > 0 && p.current >= p.total).count()
+        self.finished.len()
+    }
+
+    fn ended(&self, id: u64) -> bool {
+        self.finished.contains(&id) || self.failed.contains(&id)
+    }
+
+    /// The part of an item under way (all bytes there still waits for the install).
+    fn under_way(progress: &SteamProgress) -> f64 {
+        progress.fraction().unwrap_or(0.0).min(UNDER_WAY_MAX)
     }
 
     /// The mods under way with their done part (a mod without a known size yet counts as 0).
     pub fn active_items(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
-        self.items
-            .iter()
-            .filter(|(_, p)| p.total == 0 || p.current < p.total)
-            .map(|(&id, p)| (id, p.fraction().unwrap_or(0.0) as f32))
+        self.items.iter().filter(|(id, _)| !self.ended(**id)).map(|(&id, p)| (id, Self::under_way(p) as f32))
     }
 
-    fn record(&mut self, progress: SteamProgress, speed_from: &mut Option<(Instant, u64)>, now: Instant) {
-        if progress == SteamProgress::EMPTY {
-            *self = Self::default();
-            *speed_from = None;
-            return;
+    /// The done part of the whole operation. A mod update counts every mod alike (an ended one as whole, one under
+    /// way by its part, one not started yet as 0): the bar cannot reach 100 % while mods still wait or install,
+    /// and it does not jump back when the size of a later mod becomes known. A server update counts its bytes.
+    pub fn fraction(&self) -> f32 {
+        if self.mods_total == 0 {
+            return self.global.fraction().unwrap_or(0.0) as f32;
         }
+        let under_way: f64 =
+            self.items.iter().filter(|(id, _)| !self.ended(**id)).map(|(_, p)| Self::under_way(p)).sum();
+        let ended = self.finished.union(&self.failed).count() as f64;
+        ((ended + under_way) / self.mods_total as f64).clamp(0.0, 1.0) as f32
+    }
+
+    /// Records one report. A whole of 0/0 is a value like any other (the last sized mod may have failed); only
+    /// [`ProgressHub::begin_operation`] clears the view.
+    fn record(&mut self, progress: SteamProgress, speed: &mut SpeedState, now: Instant) {
         if progress.is_file() {
             self.items.insert(progress.published_id, progress);
             return;
         }
+        if progress.current > self.global.current || speed.advanced_at.is_none() {
+            speed.advanced_at = Some(now);
+        }
+        // Fewer bytes than before (a failed mod left the count): the measurement starts again from here, else the
+        // bytes up to the old count would not count as progress.
+        if speed.from.is_some_and(|(_, bytes)| progress.current < bytes) {
+            speed.from = Some((now, progress.current));
+        }
         self.global = progress;
-        match *speed_from {
+        match speed.from {
             Some((from, bytes)) if now.duration_since(from) >= SPEED_WINDOW => {
                 let seconds = now.duration_since(from).as_secs_f64();
                 let rate = progress.current.saturating_sub(bytes) as f64 / seconds;
                 // Smoothed, so the number does not jump with every chunk.
                 self.bytes_per_second = Some(self.bytes_per_second.map_or(rate, |old| old * 0.5 + rate * 0.5));
-                *speed_from = Some((now, progress.current));
+                speed.from = Some((now, progress.current));
             }
             Some(_) => {}
-            None => *speed_from = Some((now, progress.current)),
+            None => speed.from = Some((now, progress.current)),
         }
+    }
+
+    /// The view as shown at `now`: a speed with no new bytes for a while is 0.
+    fn at(&self, speed: &SpeedState, now: Instant) -> Self {
+        let mut view = self.clone();
+        let stale = speed.advanced_at.is_some_and(|at| now.duration_since(at) >= SPEED_STALE);
+        if stale && view.bytes_per_second.is_some() {
+            view.bytes_per_second = Some(0.0);
+        }
+        view
     }
 }
 
@@ -263,16 +313,25 @@ impl ProgressHub {
 
     /// Reports one value. The sink is called outside the lock, so it may report again.
     pub fn report(&self, progress: SteamProgress) {
-        let sink = {
-            let mut state = self.lock();
-            state.last = progress;
-            let HubState { view, speed_from, .. } = &mut *state;
-            view.record(progress, speed_from, Instant::now());
-            state.temporary.clone().or_else(|| state.main.clone())
-        };
-        if let Some(sink) = sink {
+        if let Some(sink) = self.record(progress) {
             sink(progress);
         }
+    }
+
+    /// Records one value (last value and view) and returns the sink to call with it, outside every lock.
+    fn record(&self, progress: SteamProgress) -> Option<SteamProgressSink> {
+        let mut state = self.lock();
+        state.last = progress;
+        let HubState { view, speed, .. } = &mut *state;
+        view.record(progress, speed, Instant::now());
+        state.temporary.clone().or_else(|| state.main.clone())
+    }
+
+    /// A new download starts: the view of the one before goes (mods, outcomes, speed).
+    pub fn begin_operation(&self) {
+        let mut state = self.lock();
+        state.view = ProgressView::default();
+        state.speed = SpeedState::default();
     }
 
     /// The last reported value (`Progress.GetProgressAsync`).
@@ -282,7 +341,16 @@ impl ProgressHub {
 
     /// What the running download did so far (every mod, the whole download, the speed).
     pub fn view(&self) -> ProgressView {
-        self.lock().view.clone()
+        let state = self.lock();
+        state.view.at(&state.speed, Instant::now())
+    }
+
+    /// The outcome of a workshop item is final: installed and recorded (counted as done) or failed. Either way its
+    /// row stops showing progress.
+    pub fn end_item(&self, published_id: u64, installed: bool) {
+        let mut state = self.lock();
+        let set = if installed { &mut state.view.finished } else { &mut state.view.failed };
+        set.insert(published_id);
     }
 
     /// How many mods the update that starts downloads (after [`ModProgress::new`], which clears the view).
@@ -329,7 +397,7 @@ pub fn app_progress_sink(hub: Arc<ProgressHub>) -> ProgressSink {
                 let total = *total.lock().unwrap_or_else(PoisonError::into_inner);
                 SteamProgress { current: total, total, published_id: 0 }
             }
-            ProgressEvent::Message(_) => return,
+            ProgressEvent::Message(_) | ProgressEvent::Ended { .. } => return,
         };
         hub.report(progress);
     })
@@ -364,6 +432,7 @@ pub struct ModProgress {
 impl ModProgress {
     /// Starts a mod update on `hub` (reports `Progress.Empty` like `DownloadSteam3Async`).
     pub fn new(hub: Arc<ProgressHub>) -> Self {
+        hub.begin_operation();
         hub.report(SteamProgress::EMPTY);
         Self { hub, totals: Arc::default() }
     }
@@ -375,16 +444,19 @@ impl ModProgress {
     }
 
     fn on_event(&self, published_id: u64, event: ProgressEvent) {
-        let (item, global) = {
+        // The totals and the view change in the same order for every mod (the view is recorded while the totals are
+        // still locked), so a mod running side by side cannot publish an older whole after a newer one. The sinks
+        // are called after both locks.
+        let notify = {
             let mut t = self.totals.lock().unwrap_or_else(PoisonError::into_inner);
-            match event {
+            let (item, global) = match event {
                 ProgressEvent::Started { total_bytes, .. } => {
                     // Started again (the fallback after a failure): what the first try counted goes.
                     if let Some((total, _)) = t.active.insert(published_id, (total_bytes, 0)) {
                         t.known_total -= total;
                     }
                     t.known_total += total_bytes;
-                    (SteamProgress { current: 0, total: total_bytes, published_id }, None)
+                    (Some(SteamProgress { current: 0, total: total_bytes, published_id }), None)
                 }
                 ProgressEvent::Bytes { done, total } => {
                     let (known, _) = t.active.get(&published_id).copied().unwrap_or((0, 0));
@@ -392,20 +464,35 @@ impl ModProgress {
                         t.known_total = t.known_total - known + total;
                     }
                     t.active.insert(published_id, (total, done.min(total)));
-                    (SteamProgress { current: done, total, published_id }, Some(t.global()))
+                    (Some(SteamProgress { current: done, total, published_id }), Some(t.global()))
                 }
-                ProgressEvent::Percent(pct) => (percent_progress(pct, published_id), None),
+                ProgressEvent::Percent(pct) => (Some(percent_progress(pct, published_id)), None),
                 ProgressEvent::Finished { .. } => {
                     let (total, _) = t.active.remove(&published_id).unwrap_or((0, 0));
                     t.finished += total;
-                    (SteamProgress { current: total, total, published_id }, Some(t.global()))
+                    (Some(SteamProgress { current: total, total, published_id }), Some(t.global()))
+                }
+                ProgressEvent::Ended { installed } => {
+                    // A failed item no longer counts in the bytes of the whole update: the new whole goes out at once.
+                    let global = (!installed).then(|| t.active.remove(&published_id)).flatten().map(|(total, _)| {
+                        t.known_total -= total;
+                        t.global()
+                    });
+                    self.hub.end_item(published_id, installed);
+                    (None, global)
                 }
                 ProgressEvent::Message(_) => return,
+            };
+            let mut notify = Vec::with_capacity(2);
+            for progress in item.into_iter().chain(global) {
+                if let Some(sink) = self.hub.record(progress) {
+                    notify.push((sink, progress));
+                }
             }
+            notify
         };
-        self.hub.report(item);
-        if let Some(global) = global {
-            self.hub.report(global);
+        for (sink, progress) in notify {
+            sink(progress);
         }
     }
 }
@@ -432,6 +519,7 @@ mod tests {
         assert_eq!(view.global, SteamProgress { current: 80, total: 400, published_id: 0 });
         assert_eq!((view.mods_done(), view.mods_total), (0, 3));
         one(ProgressEvent::Finished { label: String::new() });
+        one(ProgressEvent::Ended { installed: true });
         let view = hub.view();
         assert_eq!(view.mods_done(), 1);
         assert_eq!(view.active_items().map(|(id, _)| id).collect::<Vec<_>>(), vec![2]);
@@ -441,15 +529,119 @@ mod tests {
     }
 
     #[test]
-    fn the_speed_is_measured_over_a_second() {
+    fn the_bar_counts_every_mod_and_done_means_finished() {
+        let hub = Arc::new(ProgressHub::new());
+        let mods = ModProgress::new(hub.clone());
+        hub.set_mods_total(4);
+        let (small, big, empty) = (mods.item_sink(1), mods.item_sink(2), mods.item_sink(3));
+        small(ProgressEvent::Started { label: String::new(), total_bytes: 10 });
+        small(ProgressEvent::Bytes { done: 10, total: 10 });
+        small(ProgressEvent::Finished { label: String::new() });
+        // All bytes are there and the backend is done, but the install is not recorded yet: under way, not done.
+        assert_eq!(hub.view().mods_done(), 0);
+        assert_eq!(hub.view().active_items().count(), 1);
+        small(ProgressEvent::Ended { installed: true });
+        // One of four mods: a quarter, although the only known bytes are all done.
+        assert_eq!(hub.view().fraction(), 0.25);
+        big(ProgressEvent::Started { label: String::new(), total_bytes: 1000 });
+        big(ProgressEvent::Bytes { done: 500, total: 1000 });
+        assert_eq!(hub.view().fraction(), 1.5 / 4.0);
+        // A mod without bytes counts once it is installed.
+        empty(ProgressEvent::Started { label: String::new(), total_bytes: 0 });
+        empty(ProgressEvent::Ended { installed: true });
+        assert_eq!(hub.view().mods_done(), 2);
+        assert_eq!(hub.view().fraction(), 2.5 / 4.0);
+        // A failed mod is no longer under way and not done; the bar counts it as settled.
+        big(ProgressEvent::Ended { installed: false });
+        let view = hub.view();
+        assert_eq!(view.active_items().count(), 0);
+        assert_eq!(view.mods_done(), 2);
+        assert_eq!(view.fraction(), 0.75);
+    }
+
+    #[test]
+    fn a_failed_mod_leaves_the_whole_at_once_and_the_speed_goes_on() {
+        let hub = Arc::new(ProgressHub::new());
+        let mods = ModProgress::new(hub.clone());
+        hub.set_mods_total(2);
+        let (failing, going) = (mods.item_sink(1), mods.item_sink(2));
+        failing(ProgressEvent::Started { label: String::new(), total_bytes: 1000 });
+        going(ProgressEvent::Started { label: String::new(), total_bytes: 1000 });
+        failing(ProgressEvent::Bytes { done: 800, total: 1000 });
+        going(ProgressEvent::Bytes { done: 100, total: 1000 });
+        assert_eq!(hub.view().global, SteamProgress { current: 900, total: 2000, published_id: 0 });
+        failing(ProgressEvent::Ended { installed: false });
+        // Published right away, without waiting for the other mod.
+        assert_eq!(hub.view().global, SteamProgress { current: 100, total: 1000, published_id: 0 });
+
+        // The speed after such a drop measures from the new count.
         let mut view = ProgressView::default();
-        let mut from = None;
+        let mut speed = SpeedState::default();
+        let start = Instant::now();
+        let at = |bytes| SteamProgress { current: bytes, total: 10_000, published_id: 0 };
+        view.record(at(900), &mut speed, start);
+        view.record(at(100), &mut speed, start + Duration::from_millis(100));
+        view.record(at(600), &mut speed, start + Duration::from_millis(1100));
+        assert_eq!(view.bytes_per_second, Some(500.0));
+    }
+
+    #[test]
+    fn a_whole_of_nothing_does_not_clear_the_view() {
+        let hub = Arc::new(ProgressHub::new());
+        let mods = ModProgress::new(hub.clone());
+        hub.set_mods_total(2);
+        let (failing, preparing) = (mods.item_sink(1), mods.item_sink(2));
+        failing(ProgressEvent::Started { label: String::new(), total_bytes: 500 });
+        failing(ProgressEvent::Bytes { done: 100, total: 500 });
+        // The second mod still fetches its manifest: no size yet.
+        preparing(ProgressEvent::Started { label: String::new(), total_bytes: 0 });
+        failing(ProgressEvent::Ended { installed: false });
+        // The whole is now 0/0, which must not look like the start of a new operation.
+        let view = hub.view();
+        assert_eq!(view.global, SteamProgress { current: 0, total: 0, published_id: 0 });
+        assert_eq!(view.mods_total, 2);
+        assert!(view.failed.contains(&1));
+        assert_eq!(view.active_items().map(|(id, _)| id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(view.fraction(), 0.5);
+    }
+
+    #[test]
+    fn a_single_mod_reaches_100_percent_only_when_installed() {
+        let hub = Arc::new(ProgressHub::new());
+        let mods = ModProgress::new(hub.clone());
+        hub.set_mods_total(1);
+        let one = mods.item_sink(1);
+        one(ProgressEvent::Started { label: String::new(), total_bytes: 100 });
+        one(ProgressEvent::Bytes { done: 100, total: 100 });
+        one(ProgressEvent::Finished { label: String::new() });
+        assert!(hub.view().fraction() < 1.0);
+        assert!(hub.view().active_items().all(|(_, part)| part < 1.0));
+        one(ProgressEvent::Ended { installed: true });
+        assert_eq!(hub.view().fraction(), 1.0);
+    }
+
+    #[test]
+    fn a_stalled_download_shows_no_speed() {
+        let mut view = ProgressView::default();
+        let mut speed = SpeedState::default();
         let start = Instant::now();
         let at = |bytes| SteamProgress { current: bytes, total: 10_000_000, published_id: 0 };
-        view.record(at(0), &mut from, start);
-        view.record(at(1_000_000), &mut from, start + Duration::from_millis(500));
+        view.record(at(0), &mut speed, start);
+        view.record(at(1_000_000), &mut speed, start + Duration::from_secs(1));
+        assert_eq!(view.at(&speed, start + Duration::from_secs(2)).bytes_per_second, Some(1_000_000.0));
+        assert_eq!(view.at(&speed, start + Duration::from_secs(5)).bytes_per_second, Some(0.0));
+    }
+
+    #[test]
+    fn the_speed_is_measured_over_a_second() {
+        let mut view = ProgressView::default();
+        let mut speed = SpeedState::default();
+        let start = Instant::now();
+        let at = |bytes| SteamProgress { current: bytes, total: 10_000_000, published_id: 0 };
+        view.record(at(0), &mut speed, start);
+        view.record(at(1_000_000), &mut speed, start + Duration::from_millis(500));
         assert_eq!(view.bytes_per_second, None);
-        view.record(at(2_000_000), &mut from, start + Duration::from_secs(1));
+        view.record(at(2_000_000), &mut speed, start + Duration::from_secs(1));
         assert_eq!(view.bytes_per_second, Some(2_000_000.0));
     }
 

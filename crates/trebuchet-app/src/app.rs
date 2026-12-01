@@ -1041,7 +1041,7 @@ impl AppState {
             let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
             let items = (view.mods_total > 0).then(|| (count(view.mods_done()), count(view.mods_total)));
             let speed = view.bytes_per_second.map(|b| (b / 1_000_000.0) as f32);
-            (title, view.global.fraction().unwrap_or(0.0) as f32, items, speed)
+            (title, view.fraction(), items, speed)
         });
         SteamInfo { connected: steam.is_connected(), download }
     }

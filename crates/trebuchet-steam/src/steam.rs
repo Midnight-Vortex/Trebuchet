@@ -454,6 +454,7 @@ impl Steam {
         };
         let mut ctx = self.job_context(cancel);
         // A new download: the mods of an earlier update leave the view.
+        self.progress.begin_operation();
         self.progress.report(SteamProgress::EMPTY);
         ctx.progress = Some(app_progress_sink(self.progress.clone()));
         match self.downloader().download_app(&request, &ctx).await {
