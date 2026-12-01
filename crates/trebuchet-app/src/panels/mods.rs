@@ -129,7 +129,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                     thumbs: &s.thumbs,
                     editable: true,
                     can_download,
-                    progress,
+                    progress: &progress,
                 },
             )
         })
@@ -177,13 +177,15 @@ pub fn ensure_details(s: &mut AppState, entries: &[String], fresh: bool) {
 }
 
 /// Whether mods may be downloaded now (`CanDownloadMods`: Steam is there, no game, server or download runs) and the
-/// mod Steam downloads now with its done part.
-pub fn download_state(s: &AppState) -> (bool, Option<(u64, f32)>) {
-    let Some(steam) = &s.steam else { return (false, None) };
+/// mods Steam downloads now with their done part (several at the same time; each row shows its own).
+pub fn download_state(s: &AppState) -> (bool, std::collections::HashMap<u64, f32>) {
+    let Some(steam) = &s.steam else { return (false, Default::default()) };
     let can = !s.busy.load(std::sync::atomic::Ordering::Relaxed);
-    let last = steam.progress().last();
-    let progress = (steam.status() != trebuchet_steam::SteamStatus::StandBy && last.published_id != 0)
-        .then(|| (last.published_id, last.fraction().unwrap_or(0.0) as f32));
+    let progress = if steam.status() == trebuchet_steam::SteamStatus::StandBy {
+        Default::default()
+    } else {
+        steam.progress().view().active_items().collect()
+    };
     (can, progress)
 }
 

@@ -117,7 +117,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             thumbs: &s.thumbs,
             editable: false,
             can_download,
-            progress,
+            progress: &progress,
         },
     ) {
         super::mods::update_mods(s, ids);

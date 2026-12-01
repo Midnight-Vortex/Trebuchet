@@ -980,6 +980,10 @@ impl eframe::App for TrebuchetApp {
         if let Some(wait) = self.state.store.flush_due() {
             ui.ctx().request_repaint_after(wait);
         }
+        // While Steam downloads, the progress moves on live (Steam card, mod list rows), not only with the clock.
+        if self.state.steam.as_ref().is_some_and(|s| s.status() != trebuchet_steam::SteamStatus::StandBy) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
         self.handle_screenshot(ui);
     }
 
@@ -1017,18 +1021,27 @@ impl AppState {
         }
         let Some(steam) = &self.steam else { return SteamInfo { connected: false, download: None } };
         let status = steam.status();
-        let progress = steam.progress().last();
+        let view = steam.progress().view();
         let download = (status != trebuchet_steam::SteamStatus::StandBy).then(|| {
+            let active: Vec<u64> = view.active_items().map(|(id, _)| id).collect();
             let title = match status {
                 trebuchet_steam::SteamStatus::UpdatingServers => l.t("Server-Update", "Server update").to_string(),
-                _ if progress.published_id != 0 => self
+                // One mod under way: its name; several: how many (they download side by side).
+                _ if active.len() == 1 => self
                     .mod_details
-                    .get(&progress.published_id)
+                    .get(&active[0])
                     .map(|d| d.title.clone())
-                    .unwrap_or_else(|| format!("Mod {}", progress.published_id)),
+                    .unwrap_or_else(|| format!("Mod {}", active[0])),
+                _ if active.len() > 1 => match l {
+                    Lang::De => format!("{} Mods werden geladen", active.len()),
+                    Lang::En | Lang::Fr => format!("Downloading {} mods", active.len()),
+                },
                 _ => l.t("Mods werden geladen", "Downloading mods").to_string(),
             };
-            (title, progress.fraction().unwrap_or(0.0) as f32, None, None)
+            let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+            let items = (view.mods_total > 0).then(|| (count(view.mods_done()), count(view.mods_total)));
+            let speed = view.bytes_per_second.map(|b| (b / 1_000_000.0) as f32);
+            (title, view.global.fraction().unwrap_or(0.0) as f32, items, speed)
         });
         SteamInfo { connected: steam.is_connected(), download }
     }

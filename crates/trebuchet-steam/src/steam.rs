@@ -13,7 +13,9 @@ use crate::instances::{InstanceError, InstanceFs, InstancePaths, ServerInstances
 use crate::layout::WorkshopLayout;
 use crate::mod_details::{self, IncompatibleMods, ModDetails, PublishedMod, UgcFileStatus, WorkshopChange};
 use crate::session::SteamroomSession;
-use crate::status::{ModProgress, OperationGate, ProgressHub, StatusError, SteamStatus, app_progress_sink};
+use crate::status::{
+    ModProgress, OperationGate, ProgressHub, StatusError, SteamProgress, SteamStatus, app_progress_sink,
+};
 use crate::storage::{self, RemovedMods};
 use crate::webapi::SteamWebApi;
 use crate::workshop_search::{self, WorkshopSearchPage, WorkshopSearchRequest};
@@ -329,6 +331,7 @@ impl Steam {
         };
         let ctx = self.job_context(guard.token());
         let mod_progress = ModProgress::new(self.progress.clone());
+        self.progress.set_mods_total(items.len());
         let outcomes = self
             .downloader()
             .update_workshop_items_with(&self.layout, &items, &ctx, |item, ctx| {
@@ -450,6 +453,8 @@ impl Steam {
             validate: self.settings().verify_all,
         };
         let mut ctx = self.job_context(cancel);
+        // A new download: the mods of an earlier update leave the view.
+        self.progress.report(SteamProgress::EMPTY);
         ctx.progress = Some(app_progress_sink(self.progress.clone()));
         match self.downloader().download_app(&request, &ctx).await {
             Ok((kind, install)) => {

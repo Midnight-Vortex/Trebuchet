@@ -45,7 +45,7 @@ pub use instances::{InstanceError, InstanceFs, InstancePaths, ServerInstances};
 pub use layout::WorkshopLayout;
 pub use mod_details::{IncompatibleMods, ModDetails, PublishedMod, UgcFileStatus, WorkshopChange};
 pub use session::SteamroomSession;
-pub use status::{OperationGate, ProgressHub, StatusError, SteamProgress, SteamStatus};
+pub use status::{OperationGate, ProgressHub, ProgressView, StatusError, SteamProgress, SteamStatus};
 pub use steam::{Steam, SteamError, SteamParts, SteamSettings};
 pub use storage::RemovedMods;
 pub use webapi::{PublishedFile, SteamWebApi, WebApiError};

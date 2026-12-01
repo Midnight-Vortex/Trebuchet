@@ -278,8 +278,8 @@ pub struct Sources<'a> {
     pub editable: bool,
     /// Downloads are allowed (`CanDownloadMods`): the update button of a row.
     pub can_download: bool,
-    /// The mod Steam downloads now, with the done part.
-    pub progress: Option<(u64, f32)>,
+    /// The mods Steam downloads now, with their done part (several at the same time).
+    pub progress: &'a HashMap<u64, f32>,
 }
 
 /// Search, sort, direction and reset of the view (`ModListView.axaml`, top row).
@@ -403,7 +403,7 @@ pub fn show(
                 let local = view.local.get(&entry).and_then(Option::as_ref).cloned();
                 let state = entry_state(id, d, local.as_ref());
                 let picture = d.and_then(|d| thumbs.get(ui.ctx(), &d.preview_url));
-                let downloading = progress.filter(|(p, _)| id == Some(*p)).map(|(_, done)| done);
+                let downloading = id.and_then(|id| progress.get(&id).copied());
                 let row_data = Row {
                     index: i,
                     entry: &entry,

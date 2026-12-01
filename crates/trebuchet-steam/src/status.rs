@@ -4,7 +4,9 @@
 //! `DepotDownloader/Progress.cs` and `TrebuchetLib/Services/Progress.cs` (with `SetTemporaryProgress`/`RestoreProgress`).
 
 use crate::backend::{ProgressEvent, ProgressSink};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -159,6 +161,66 @@ struct HubState {
     main: Option<SteamProgressSink>,
     temporary: Option<SteamProgressSink>,
     last: SteamProgress,
+    /// What the running operation did so far, for the GUI (see [`ProgressView`]).
+    view: ProgressView,
+    /// Start of the window the speed is measured over: when, and the done bytes then.
+    speed_from: Option<(Instant, u64)>,
+}
+
+/// How long the speed is measured before it is shown again.
+const SPEED_WINDOW: Duration = Duration::from_secs(1);
+
+/// Everything the GUI shows of the running download (the Steam card and the rows of the mod lists, like the old
+/// Trebuchet did): the whole download, each mod, how many mods and the speed. Cleared when an operation starts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProgressView {
+    /// The whole download (`published_id` 0).
+    pub global: SteamProgress,
+    /// Each workshop item of a mod update that reported progress, by id.
+    pub items: HashMap<u64, SteamProgress>,
+    /// How many mods the update downloads (0 for a server update).
+    pub mods_total: usize,
+    /// Bytes per second over the last second, `None` until measured.
+    pub bytes_per_second: Option<f64>,
+}
+
+impl ProgressView {
+    /// The mods that are done.
+    pub fn mods_done(&self) -> usize {
+        self.items.values().filter(|p| p.total > 0 && p.current >= p.total).count()
+    }
+
+    /// The mods under way with their done part (a mod without a known size yet counts as 0).
+    pub fn active_items(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
+        self.items
+            .iter()
+            .filter(|(_, p)| p.total == 0 || p.current < p.total)
+            .map(|(&id, p)| (id, p.fraction().unwrap_or(0.0) as f32))
+    }
+
+    fn record(&mut self, progress: SteamProgress, speed_from: &mut Option<(Instant, u64)>, now: Instant) {
+        if progress == SteamProgress::EMPTY {
+            *self = Self::default();
+            *speed_from = None;
+            return;
+        }
+        if progress.is_file() {
+            self.items.insert(progress.published_id, progress);
+            return;
+        }
+        self.global = progress;
+        match *speed_from {
+            Some((from, bytes)) if now.duration_since(from) >= SPEED_WINDOW => {
+                let seconds = now.duration_since(from).as_secs_f64();
+                let rate = progress.current.saturating_sub(bytes) as f64 / seconds;
+                // Smoothed, so the number does not jump with every chunk.
+                self.bytes_per_second = Some(self.bytes_per_second.map_or(rate, |old| old * 0.5 + rate * 0.5));
+                *speed_from = Some((now, progress.current));
+            }
+            Some(_) => {}
+            None => *speed_from = Some((now, progress.current)),
+        }
+    }
 }
 
 /// Where download progress goes (`TrebuchetLib/Services/Progress.cs` and `Steam.SetTemporaryProgress`).
@@ -204,6 +266,8 @@ impl ProgressHub {
         let sink = {
             let mut state = self.lock();
             state.last = progress;
+            let HubState { view, speed_from, .. } = &mut *state;
+            view.record(progress, speed_from, Instant::now());
             state.temporary.clone().or_else(|| state.main.clone())
         };
         if let Some(sink) = sink {
@@ -214,6 +278,16 @@ impl ProgressHub {
     /// The last reported value (`Progress.GetProgressAsync`).
     pub fn last(&self) -> SteamProgress {
         self.lock().last
+    }
+
+    /// What the running download did so far (every mod, the whole download, the speed).
+    pub fn view(&self) -> ProgressView {
+        self.lock().view.clone()
+    }
+
+    /// How many mods the update that starts downloads (after [`ModProgress::new`], which clears the view).
+    pub fn set_mods_total(&self, count: usize) {
+        self.lock().view.mods_total = count;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
@@ -339,6 +413,45 @@ impl ModProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_keeps_every_mod_of_a_side_by_side_update() {
+        let hub = Arc::new(ProgressHub::new());
+        let mods = ModProgress::new(hub.clone());
+        hub.set_mods_total(3);
+        let (one, two) = (mods.item_sink(1), mods.item_sink(2));
+        one(ProgressEvent::Started { label: String::new(), total_bytes: 100 });
+        two(ProgressEvent::Started { label: String::new(), total_bytes: 300 });
+        one(ProgressEvent::Bytes { done: 50, total: 100 });
+        two(ProgressEvent::Bytes { done: 30, total: 300 });
+        let view = hub.view();
+        // Both rows have their own part, although the last report was the whole update.
+        let mut active: Vec<(u64, f32)> = view.active_items().collect();
+        active.sort_by_key(|(id, _)| *id);
+        assert_eq!(active, vec![(1, 0.5), (2, 0.1)]);
+        assert_eq!(view.global, SteamProgress { current: 80, total: 400, published_id: 0 });
+        assert_eq!((view.mods_done(), view.mods_total), (0, 3));
+        one(ProgressEvent::Finished { label: String::new() });
+        let view = hub.view();
+        assert_eq!(view.mods_done(), 1);
+        assert_eq!(view.active_items().map(|(id, _)| id).collect::<Vec<_>>(), vec![2]);
+        // The next operation starts empty.
+        let _next = ModProgress::new(hub.clone());
+        assert_eq!(hub.view(), ProgressView::default());
+    }
+
+    #[test]
+    fn the_speed_is_measured_over_a_second() {
+        let mut view = ProgressView::default();
+        let mut from = None;
+        let start = Instant::now();
+        let at = |bytes| SteamProgress { current: bytes, total: 10_000_000, published_id: 0 };
+        view.record(at(0), &mut from, start);
+        view.record(at(1_000_000), &mut from, start + Duration::from_millis(500));
+        assert_eq!(view.bytes_per_second, None);
+        view.record(at(2_000_000), &mut from, start + Duration::from_secs(1));
+        assert_eq!(view.bytes_per_second, Some(2_000_000.0));
+    }
 
     #[test]
     fn one_operation_at_a_time() {
