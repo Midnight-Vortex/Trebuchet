@@ -220,7 +220,13 @@ mod tests {
     async fn programs_wait_time_out_and_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let fail = script(dir.path(), "fail.sh", "exit 2");
-        let spec = |path: &Path| ProgramSpec { filename: path.to_string_lossy().into_owned(), ..Default::default() };
+        // Through the shell: executing a script that was just written can fail with "text file busy" while other
+        // tests start processes at the same time (a forked child still holds the write handle).
+        let spec = |path: &Path| ProgramSpec {
+            filename: "/bin/sh".into(),
+            arguments: format!("\"{}\"", path.display()),
+            ..Default::default()
+        };
         let never = CancellationToken::new();
         assert_eq!(execute_program(&spec(&fail), true, false, SCRIPT_TIMEOUT, &never).await, Ok(()));
         assert!(matches!(
@@ -240,7 +246,17 @@ mod tests {
             Err(ProgramError::Cancelled)
         );
         assert!(matches!(
-            execute_program(&spec(&dir.path().join("missing")), true, false, SCRIPT_TIMEOUT, &never).await,
+            execute_program(
+                &ProgramSpec {
+                    filename: dir.path().join("missing").to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+                true,
+                false,
+                SCRIPT_TIMEOUT,
+                &never
+            )
+            .await,
             Err(ProgramError::Start(_))
         ));
     }

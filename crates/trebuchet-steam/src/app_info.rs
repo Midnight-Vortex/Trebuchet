@@ -185,10 +185,7 @@ fn config_matches(config: &KeyValue, filter: &DepotFilter) -> bool {
     {
         return false;
     }
-    if !filter.low_violence && child(config, "lowviolence").is_some_and(as_bool) {
-        return false;
-    }
-    true
+    filter.low_violence || !child(config, "lowviolence").is_some_and(as_bool)
 }
 
 /// Child by name, case-insensitive like SteamKit's `KeyValue[string]`.

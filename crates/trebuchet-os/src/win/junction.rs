@@ -189,7 +189,7 @@ fn parse_mount_point(data: &[u8]) -> Option<PathBuf> {
     let offset = usize::from(u16_at(8)?);
     let length = usize::from(u16_at(10)?);
     let bytes = data.get(HEADER_LEN + offset..HEADER_LEN + offset + length)?;
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
     let text = OsString::from_wide(&units);
     let prefix: Vec<u16> = NON_INTERPRETED_PREFIX.encode_utf16().collect();
     if units.starts_with(&prefix) {
