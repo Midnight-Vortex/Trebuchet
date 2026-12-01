@@ -1118,8 +1118,9 @@ Source: `TrebuchetLib/ModApi/*`, `Trebuchet/App.axaml.cs` (`ConfigureModApi`), `
 - **Payload v1** (POST JSON, header `X-ModAPI-Key`): `Version`, `Server`, `Name` (status name, else server name of the
   save, else the ID), `Connection{IpAddress, Port, Password}` (an invalid host is sent empty; password only with the
   option), `Modlist` (workshop IDs as text in server order, paths of workshop items become IDs, doubles dropped),
-  `LocalMods` (count of other entries), `Mods[{Id, Title, TimeUpdated, NeedsUpdate}]` (last checked versions, only of
-  the list, in its order), `Status{State, Players, MaxPlayers, StartedUtc, Pending, PendingAtUtc, PausedUntilUtc,
+  `LocalMods` (count of other entries), `Mods[{Id, Title, TimeUpdated, NeedsUpdate, Preview}]` (last checked versions,
+  only of the list, in its order; `Preview` is the workshop picture as an https address without credentials, at most
+  512 characters, else empty; push.php keeps it only from Steam's image servers; older push.php ignore it), `Status{State, Players, MaxPlayers, StartedUtc, Pending, PendingAtUtc, PausedUntilUtc,
   Countdown}` (stopped when unknown), `SentUtc`. Times `yyyy-MM-ddTHH:mm:ssZ`.
 - **Publisher:** first push 5 s after start; status changes and checked mod versions are collected for 3 s; a push
   every 60 s otherwise; failures wait 1, 2, 4, 8, then 10 minutes, and a change does not shorten that wait; new

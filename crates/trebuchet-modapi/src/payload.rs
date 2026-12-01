@@ -25,6 +25,8 @@ pub struct ModApiMod {
     pub title: String,
     pub time_updated: u64,
     pub needs_update: bool,
+    /// The workshop picture for the status page ([`rules::clean_preview`]; empty when there is none).
+    pub preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -115,9 +117,16 @@ pub fn build(input: &BuildInput<'_>) -> Option<ModApiPayload> {
             && taken.insert(version.id)
         {
             let title = rules::clean(&version.title, rules::MAX_TITLE_LENGTH);
+            let preview = rules::clean_preview(&version.preview_url);
             mods.push((
                 index,
-                ModApiMod { id, title, time_updated: version.time_updated, needs_update: version.needs_update },
+                ModApiMod {
+                    id,
+                    title,
+                    time_updated: version.time_updated,
+                    needs_update: version.needs_update,
+                    preview,
+                },
             ));
         }
     }
@@ -242,7 +251,11 @@ pub(crate) mod tests {
             title: title.into(),
             time_updated,
             content_id: 1,
-            preview_url: String::new(),
+            preview_url: if id == 2_886_779_102 {
+                "https://images.steamusercontent.com/ugc/1/A/".into()
+            } else {
+                "http://example.com/p.png".into()
+            },
             needs_update,
         };
         vec![
@@ -287,6 +300,8 @@ pub(crate) mod tests {
         assert_eq!(value["Connection"]["Port"], 7777);
         assert!(value["Modlist"][0].is_string() && value["Status"]["PausedUntilUtc"].is_null(), "{json}");
         assert_eq!(value["Mods"][0]["TimeUpdated"], 1_764_500_000);
+        assert_eq!(value["Mods"][0]["Preview"], "https://images.steamusercontent.com/ugc/1/A/", "the workshop picture");
+        assert_eq!(value["Mods"][1]["Preview"], "", "none over http: it stays empty");
         assert_eq!(value["LocalMods"], 1);
         assert!(!json.contains("MyMods") && !json.contains("steamapps") && !json.contains("geheim"), "{json}");
 

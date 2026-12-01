@@ -13,6 +13,8 @@ pub const MAX_NAME_LENGTH: usize = 64;
 pub const MAX_TITLE_LENGTH: usize = 128;
 pub const MAX_PASSWORD_LENGTH: usize = 64;
 pub const MAX_HOST_LENGTH: usize = 253;
+/// Longest address of a workshop picture (`ModApiRules.MaxPreviewLength`).
+pub const MAX_PREVIEW_LENGTH: usize = 512;
 
 static SERVER_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z0-9_-]{1,32}$").expect("valid pattern"));
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9._~+/=-]+$").expect("valid pattern"));
@@ -87,6 +89,26 @@ pub fn for_log(url: &Url) -> String {
     shown.to_string()
 }
 
+/// The workshop picture of a mod for the status page (`ModApiRules.CleanPreview`): an https address without user name
+/// or password, at most [`MAX_PREVIEW_LENGTH`] characters, otherwise empty. Which hosts it may come from (Steam's
+/// image servers) decides push.php.
+pub fn clean_preview(url: &str) -> String {
+    let url = url.trim();
+    if url.is_empty() {
+        return String::new();
+    }
+    let Ok(parsed) = Url::parse(url) else { return String::new() };
+    if parsed.scheme() != "https"
+        || parsed.host().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return String::new();
+    }
+    let text = String::from(parsed);
+    if text.len() <= MAX_PREVIEW_LENGTH { text } else { String::new() }
+}
+
 /// One clean line of at most `max` UTF-16 units (as the C# version counts): control characters become spaces, a
 /// character is never cut.
 pub fn clean(text: &str, max: usize) -> String {
@@ -111,6 +133,22 @@ pub fn format_utc(time: Option<DateTime<Utc>>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ModApiChecks: pictures only over https, without credentials, not too long.
+    #[test]
+    fn previews_are_https_addresses_without_credentials() {
+        assert_eq!(clean_preview(""), "");
+        assert_eq!(clean_preview("http://images.steamusercontent.com/ugc/1/A/"), "");
+        assert_eq!(clean_preview("https://user:pw@images.steamusercontent.com/ugc/1/A/"), "");
+        assert_eq!(clean_preview(&format!("https://images.steamusercontent.com/ugc/{}", "a".repeat(600))), "");
+        assert_eq!(clean_preview("not an address"), "");
+        assert_eq!(
+            clean_preview(" https://images.steamusercontent.com/ugc/1/A/ "),
+            "https://images.steamusercontent.com/ugc/1/A/"
+        );
+        let steam = "https://images.steamusercontent.com/ugc/12850125736474467432/9F2D4C0E/?imw=64&imh=64";
+        assert_eq!(clean_preview(steam), steam, "kept as Steam gives it");
+    }
     use chrono::TimeZone;
 
     #[test]
