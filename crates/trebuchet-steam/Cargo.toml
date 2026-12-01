@@ -12,6 +12,8 @@ trebuchet-core.workspace = true
 steamroom.workspace = true
 steamroom-client.workspace = true
 async-trait.workspace = true
+# The chunk type of steamroom-client (a cancellable fetcher wraps its CDN fetcher).
+bytes = "1"
 flate2.workspace = true
 prost.workspace = true
 # Steam Web API (api.steampowered.com): the same reqwest (rustls) as steamroom.

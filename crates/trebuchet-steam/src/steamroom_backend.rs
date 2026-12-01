@@ -18,14 +18,32 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use steamroom::cdn::{CdnClient, CdnServer, CdnServerPool};
+use steamroom::depot::ChunkId;
 use steamroom::depot::manifest::{DepotManifest, ManifestFile};
 use steamroom::depot::{DepotId, DepotKey, ManifestId};
 use steamroom::enums::DepotFileFlags;
-use steamroom_client::download::{CdnChunkFetcher, DepotJob, OldChunkLoc};
+use steamroom_client::download::{BoxError, CdnChunkFetcher, ChunkFetcher, DepotJob, OldChunkLoc};
 use steamroom_client::event::DownloadEvent;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const KIND: BackendKind = BackendKind::Steamroom;
+
+/// The CDN fetcher, ended by a cancel. `DepotJob` starts every chunk as a task of its own, which dropping the job
+/// does not stop; after a cancel the chunks not fetched yet fail at once instead of still being downloaded.
+struct CancellableFetcher<F> {
+    inner: F,
+    cancel: CancellationToken,
+}
+
+impl<F: ChunkFetcher> ChunkFetcher for CancellableFetcher<F> {
+    async fn fetch_chunk(&self, depot_id: DepotId, chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
+        tokio::select! {
+            () = self.cancel.cancelled() => Err("cancelled".into()),
+            chunk = self.inner.fetch_chunk(depot_id, chunk_id) => chunk,
+        }
+    }
+}
 /// CDN servers asked for per job.
 const CDN_SERVERS: u32 = 20;
 /// Folder of the saved manifests below the install directory (the one steamroom uses).
@@ -223,7 +241,10 @@ impl SteamroomBackend {
 
         let pool = CdnServerPool::new(servers.to_vec());
         let cdn = CdnClient::new().map_err(failed)?;
-        let fetcher = Arc::new(CdnChunkFetcher::new(cdn, pool, fetched.auth_token.clone()));
+        let fetcher = Arc::new(CancellableFetcher {
+            inner: CdnChunkFetcher::new(cdn, pool, fetched.auth_token.clone()),
+            cancel: ctx.cancel.clone(),
+        });
         let result = {
             let download = job.download(&fetched.manifest, fetcher);
             tokio::pin!(download);
@@ -232,8 +253,14 @@ impl SteamroomBackend {
                 _ = ctx.cancel.cancelled() => None,
             }
         };
-        // The job owns the sender: dropping it ends the forwarding task.
+        // The job owns the sender: dropping it ends the forwarding task. After a cancel the chunk tasks the job
+        // started on their own still hold copies of it until they end, so the forwarding is stopped instead of
+        // waited for (it waited for the whole file before).
         drop(job);
+        if result.is_none() {
+            info!("Download cancelled");
+            forward.abort();
+        }
         let _ = forward.await;
         match result {
             None => Err(BackendError::Cancelled),
@@ -616,6 +643,31 @@ mod tests {
         cm.apps.lock().unwrap().insert(443_030, Ok(server_info()));
         cm.apps.lock().unwrap().insert(228_980, Ok(redist_info()));
         cm
+    }
+
+    /// A CDN that never answers.
+    struct Hanging;
+
+    impl ChunkFetcher for Hanging {
+        async fn fetch_chunk(&self, _depot_id: DepotId, _chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_chunks_that_are_still_fetched() {
+        let cancel = CancellationToken::new();
+        let fetcher = Arc::new(CancellableFetcher { inner: Hanging, cancel: cancel.clone() });
+        let pending = {
+            let fetcher = fetcher.clone();
+            tokio::spawn(async move { fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await })
+        };
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), pending).await.unwrap().unwrap();
+        assert!(result.is_err());
+        // A chunk asked for after the cancel does not start.
+        assert!(fetcher.fetch_chunk(DepotId(1), &ChunkId([2; 20])).await.is_err());
     }
 
     #[tokio::test]

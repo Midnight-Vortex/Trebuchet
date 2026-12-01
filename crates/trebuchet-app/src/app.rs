@@ -10,7 +10,7 @@ use crate::i18n::{Lang, LangExt};
 use crate::panels;
 use crate::store::{File, Store};
 use crate::theme::{self, Palette, ThemeMode, tint};
-use crate::widgets::{self, Tone, radial_glow, sid, vertical_gradient};
+use crate::widgets::{self, Kind, Tone, radial_glow, sid, vertical_gradient};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
@@ -1439,8 +1439,7 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
             }
             ui.label(RichText::new(parts.join(" · ")).font(theme::regular(11.0)).color(p.text_faint));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let r = ui.add(egui::Button::new(RichText::new(icon::X).size(13.0).color(p.text_muted)).frame(false));
-                if r.on_hover_text(l.t("Abbrechen", "Cancel")).clicked() {
+                if widgets::button(ui, Kind::Ghost, Some(icon::X), l.tr("Cancel")).clicked() {
                     s.cancel_download();
                 }
             });
