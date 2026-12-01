@@ -1370,9 +1370,11 @@ fn update_mods_reported(s: &AppState, handle: trebuchet_launcher::LauncherHandle
             Err(e) => report(&dialogs, l, Err(e)).await,
             Ok(done) => {
                 let (problem, text) = super::mods::update_summary(l, &done, &titles);
+                // Nothing to say when every mod was installed or already current: the list shows it.
+                let waiting = !done.skipped_running.is_empty() || !done.skipped_client.is_empty();
                 if problem {
                     dialogs.error(l.tr("UpdateMods"), text).await;
-                } else {
+                } else if waiting {
                     dialogs.message(l.tr("UpdateMods"), text).await;
                 }
             }
