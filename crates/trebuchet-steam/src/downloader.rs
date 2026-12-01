@@ -286,11 +286,13 @@ mod tests {
         assert_eq!(layout.load_store().ugc_status(77, 1234), UgcStatus::UpToDate);
     }
 
-    /// A backend that takes a while per item and counts how many run at the same time.
+    /// A backend that counts how many items run at the same time. With `gate`, the first [`PARALLEL_ITEMS`] items
+    /// wait for each other, so the count never depends on how fast the machine is.
     struct Slow {
         active: AtomicUsize,
         peak: AtomicUsize,
         slots: std::sync::Mutex<Vec<usize>>,
+        gate: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
@@ -308,8 +310,16 @@ mod tests {
             let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.peak.fetch_max(now, Ordering::SeqCst);
             self.slots.lock().unwrap().push(ctx.max_downloads);
+            if self.gate.load(Ordering::SeqCst) && item.published_file_id <= PARALLEL_ITEMS as u64 {
+                let start = std::time::Instant::now();
+                while self.peak.load(Ordering::SeqCst) < PARALLEL_ITEMS
+                    && start.elapsed() < std::time::Duration::from_secs(10)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }
             // Later items finish first: the outcomes still come in the order of the list.
-            tokio::time::sleep(std::time::Duration::from_millis(80 - item.published_file_id % 8 * 10)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(40 - item.published_file_id % 4 * 10)).await;
             self.active.fetch_sub(1, Ordering::SeqCst);
             if item.published_file_id == 5 {
                 return Err(BackendError::failed(BackendKind::Steamroom, "gone from the workshop"));
@@ -332,7 +342,12 @@ mod tests {
     async fn workshop_items_download_side_by_side() {
         let dir = tempfile::tempdir().unwrap();
         let layout = WorkshopLayout::new(dir.path());
-        let slow = Arc::new(Slow { active: AtomicUsize::new(0), peak: AtomicUsize::new(0), slots: Default::default() });
+        let slow = Arc::new(Slow {
+            active: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            slots: Default::default(),
+            gate: true.into(),
+        });
         let dl = ContentDownloader::new(slow.clone(), None, false);
         let items: Vec<WorkshopItem> = (1..=7)
             .map(|id| WorkshopItem { published_file_id: id, consumer_app_id: 440_900, manifest_id: id * 10 })
@@ -340,13 +355,11 @@ mod tests {
         let mut context = ctx();
         context.max_downloads = 8;
 
-        let start = std::time::Instant::now();
         let out = dl.update_workshop_items(&layout, &items, &context).await;
         let ids: Vec<u64> = out.iter().map(|o| o.published_file_id).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7], "in the order of the list");
         assert_eq!(slow.peak.load(Ordering::SeqCst), PARALLEL_ITEMS);
         assert!(slow.slots.lock().unwrap().iter().all(|&slots| slots == 8 / PARALLEL_ITEMS));
-        assert!(start.elapsed() < std::time::Duration::from_millis(7 * 50), "{:?}", start.elapsed());
         let store = layout.load_store();
         for o in &out {
             let expected = if o.published_file_id == 5 { UgcStatus::Corrupted } else { UgcStatus::UpToDate };
@@ -354,6 +367,7 @@ mod tests {
         }
 
         // One download slot: one item at a time, as before.
+        slow.gate.store(false, Ordering::SeqCst);
         slow.peak.store(0, Ordering::SeqCst);
         context.max_downloads = 1;
         dl.update_workshop_items(&layout, &items[..3], &context).await;
