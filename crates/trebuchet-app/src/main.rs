@@ -32,6 +32,7 @@ mod store;
 mod theme;
 mod thumbs;
 mod widgets;
+mod window;
 mod workshop;
 
 use anyhow::{Context, Result, anyhow};
@@ -43,6 +44,18 @@ fn main() -> Result<()> {
     if let Some(code) = trebuchet_os::ctrl_c::handle_helper_call() {
         std::process::exit(code);
     }
+    let result = run();
+    // The release build has no console on Windows: an error that ends the start would end it without a word (no
+    // window, nothing on screen). Scripts that take screenshots get the error on stderr only, a box would block them.
+    if let Err(e) = &result
+        && !std::env::args().any(|a| a == "--screenshot")
+    {
+        trebuchet_os::dialog::error_box("Tot!Trebuchet", &format!("{e:#}"));
+    }
+    result
+}
+
+fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The crash window of a Trebuchet that crashed (started by its crash handler).
     if let Some(i) = args.iter().position(|a| a == "--crash-window")
@@ -136,9 +149,10 @@ fn main() -> Result<()> {
         viewport = viewport.with_icon(icon);
     }
     let native = eframe::NativeOptions { viewport, ..Default::default() };
-    let result =
-        eframe::run_native("Trebuchet", native, Box::new(move |cc| Ok(Box::new(TrebuchetApp::new(cc, options)))))
-            .map_err(|e| anyhow!("{e}"));
+    let result = window::run("Trebuchet", native, move || {
+        let options = options.clone();
+        Box::new(move |cc| Ok(Box::new(TrebuchetApp::new(cc, options))))
+    });
     if let Some(session) = session {
         trebuchet_support::logging::log_closes();
         session.marker.end();

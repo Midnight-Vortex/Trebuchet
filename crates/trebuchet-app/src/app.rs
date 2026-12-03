@@ -1451,11 +1451,12 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
                 parts.push(if l == Lang::De { text.replace('.', ",") } else { text });
             }
             ui.label(RichText::new(parts.join(" · ")).font(theme::regular(11.0)).color(p.text_faint));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::button(ui, Kind::Ghost, Some(icon::X), l.tr("Cancel")).clicked() {
-                    s.cancel_download();
-                }
-            });
+        });
+        // On a line of its own: beside the counts the button covered the speed in the narrow card.
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            if widgets::button(ui, Kind::Ghost, Some(icon::X), l.tr("Cancel")).clicked() {
+                s.cancel_download();
+            }
         });
     }
 }

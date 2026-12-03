@@ -36,16 +36,14 @@ pub fn run(file: &Path) -> anyhow::Result<()> {
         .with_inner_size([720.0, 520.0])
         .with_min_inner_size([520.0, 360.0]);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native(
-        "Trebuchet crash",
-        options,
+    crate::window::run("Trebuchet crash", options, move || {
+        let payload = payload.clone();
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
             theme::install_styles(&cc.egui_ctx);
             Ok(Box::new(CrashWindow { payload, folded: true, saved: None }))
-        }),
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+        })
+    })
 }
 
 struct CrashWindow {

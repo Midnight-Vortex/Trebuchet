@@ -9,6 +9,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 
+/// A modal error box without an owner window (`MessageBoxW`), for a program that has no window of its own to say it
+/// in. Returns when the user closed it.
+pub(crate) fn error_box(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let (title, text) = (super::wide(title), super::wide(text));
+    // SAFETY: both strings are NUL terminated and outlive the call; a null owner is allowed.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
 /// How long `Process.Responding` waits for the window (5 s).
 const RESPONDING_TIMEOUT_MS: u32 = 5000;
 
