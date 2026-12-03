@@ -108,7 +108,7 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> 
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(18))
-        .shadow(p.card_shadow)
+        .shadow(if crate::window::low_effects() { egui::Shadow::NONE } else { p.card_shadow })
         .show(ui, add)
 }
 
@@ -264,8 +264,9 @@ impl Tone {
 /// (values still move on, the movement rests), so a window in the background next to a running game costs next to
 /// nothing.
 pub fn animate(ctx: &egui::Context) {
-    let focused = ctx.input(|i| i.focused);
-    ctx.request_repaint_after(std::time::Duration::from_millis(if focused { 66 } else { 1000 }));
+    // Drawn by the CPU, a frame costs real processor time: the movement rests there as well.
+    let moving = ctx.input(|i| i.focused) && !crate::window::low_effects();
+    ctx.request_repaint_after(std::time::Duration::from_millis(if moving { 66 } else { 1000 }));
 }
 
 /// A turning arc for work under way, at the pace of [`animate`] (egui's spinner draws as often as the screen

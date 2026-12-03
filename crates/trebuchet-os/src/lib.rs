@@ -29,6 +29,7 @@ pub mod dpapi;
 pub mod drive;
 pub mod elevation;
 pub mod files;
+pub mod graphics;
 pub mod instance;
 pub mod links;
 pub mod metrics;

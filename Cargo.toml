@@ -18,11 +18,12 @@ members = [
     "crates/trebuchet-steam",
     "crates/trebuchet-support",
     "crates/boulder",
+    "crates/egui-software-backend",
     "crates/trebuchet-app",
 ]
 
 [workspace.package]
-version = "0.10.3"
+version = "0.10.4"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-2.0-only"
@@ -48,7 +49,7 @@ steamroom-client = "0.3"
 
 # GUI: egui/eframe (MIT/Apache), Phosphor icons (MIT; the crate gives the names, the fonts are in
 # crates/trebuchet-app/assets/fonts), Inter font (OFL, same folder).
-eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui = "0.36"
 egui-phosphor = { version = "0.14", default-features = false, features = ["regular"] }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }

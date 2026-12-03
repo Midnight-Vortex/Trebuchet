@@ -15,15 +15,11 @@ pub fn run(theme_mode: ThemeMode, lang: Lang, screenshot: Option<std::path::Path
         .with_title("Tot!Trebuchet")
         .with_inner_size([760.0, 380.0])
         .with_resizable(false);
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
-    crate::window::run("Trebuchet", options, move || {
-        let screenshot = screenshot.clone();
-        Box::new(move |cc| {
-            theme::install_fonts(&cc.egui_ctx);
-            theme::install_styles(&cc.egui_ctx);
-            cc.egui_ctx.set_theme(theme_mode.preference());
-            Ok(Box::new(Picker { lang, error: None, screenshot, frame: 0 }))
-        })
+    crate::window::run("Trebuchet", viewport, move |ctx| {
+        theme::install_fonts(ctx);
+        theme::install_styles(ctx);
+        ctx.set_theme(theme_mode.preference());
+        Box::new(Picker { lang, error: None, screenshot: screenshot.clone(), frame: 0 })
     })
 }
 
@@ -36,8 +32,8 @@ struct Picker {
     error: Option<String>,
 }
 
-impl eframe::App for Picker {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl crate::window::WindowApp for Picker {
+    fn ui(&mut self, ui: &mut Ui) {
         let p = Palette::current(ui.ctx());
         let l = self.lang;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(28)).show(ui, |ui| {

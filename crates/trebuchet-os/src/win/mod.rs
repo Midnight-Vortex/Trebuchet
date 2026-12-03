@@ -7,6 +7,7 @@ pub(crate) mod drive;
 pub(crate) mod junction;
 pub(crate) mod metrics;
 pub(crate) mod mutex;
+pub(crate) mod opengl;
 pub(crate) mod power;
 pub(crate) mod process;
 pub(crate) mod registry;

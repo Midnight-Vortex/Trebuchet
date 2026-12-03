@@ -26,6 +26,8 @@ trebuchet-net.workspace = true
 trebuchet-ini.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe.workspace = true
+# The window without a graphics card: drawn by the CPU (see src/window.rs).
+egui_software_backend = { path = "../egui-software-backend" }
 egui.workspace = true
 egui-phosphor.workspace = true
 image = { workspace = true, features = ["jpeg", "gif", "webp"] }

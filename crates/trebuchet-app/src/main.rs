@@ -148,11 +148,7 @@ fn run() -> Result<()> {
     if let Ok(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
-    let native = eframe::NativeOptions { viewport, ..Default::default() };
-    let result = window::run("Trebuchet", native, move || {
-        let options = options.clone();
-        Box::new(move |cc| Ok(Box::new(TrebuchetApp::new(cc, options))))
-    });
+    let result = window::run("Trebuchet", viewport, move |ctx| Box::new(TrebuchetApp::new(ctx, options.clone())));
     if let Some(session) = session {
         trebuchet_support::logging::log_closes();
         session.marker.end();

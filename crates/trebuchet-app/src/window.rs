@@ -1,121 +1,155 @@
 //! Opens a window with a renderer the machine has.
 //!
-//! OpenGL (glow) comes first, as before. Windows Server, virtual machines and remote sessions without a GPU driver
-//! often offer only OpenGL 1.1, where eframe cannot make its context: Trebuchet then ended without a window or a
-//! message. In that case the window is made again with wgpu (Direct3D 12 or Vulkan), which also takes the software
-//! adapter of Windows (WARP, "Microsoft Basic Render Driver") when there is no graphics card. When no renderer works,
-//! a message box says why instead of nothing.
+//! With a graphics card the window is drawn with OpenGL (eframe/glow), as before. Windows Server, virtual machines
+//! and remote sessions often have no graphics driver: OpenGL is then the "GDI Generic" 1.1 of Windows, where eframe
+//! cannot draw, and Trebuchet ended without a window or a word. Direct3D is no way out there either, it is the CPU
+//! emulating a GPU (WARP): a frame of this window took about half a CPU second on four cores.
 //!
-//! `--renderer opengl|wgpu|software` (or the environment variable `TREBUCHET_RENDERER`) uses only that one;
-//! `software` is wgpu on the CPU adapter alone.
+//! So without a usable OpenGL the window is drawn by the CPU itself (`egui_software_backend`, a rasteriser made for
+//! egui's meshes that only redraws what changed, shown with softbuffer), the way the old Trebuchet (Avalonia with
+//! Skia) did it. Effects that cost many blended pixels and animations rest there ([`low_effects`]).
+//!
+//! `--renderer opengl|software` (or the environment variable `TREBUCHET_RENDERER`) decides it by hand.
 
-use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
-use eframe::wgpu;
-use std::sync::Arc;
+use egui_software_backend::{SoftwareBackend, SoftwareBackendAppConfiguration};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// What a window shows: called for every frame, whatever draws it.
+pub trait WindowApp {
+    fn ui(&mut self, ui: &mut egui::Ui);
+
+    /// The window closes.
+    fn on_exit(&mut self) {}
+}
+
+/// The window is drawn by the CPU: every pixel and every frame costs processor time.
+static SOFTWARE: AtomicBool = AtomicBool::new(false);
+
+/// Draw plainly and seldom: no shadows and glows, animations at rest. On when the CPU draws the window.
+/// `TREBUCHET_EFFECTS=low` or `full` decides it by hand.
+pub fn low_effects() -> bool {
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let forced =
+        FORCED.get_or_init(|| match std::env::var("TREBUCHET_EFFECTS").ok()?.trim().to_ascii_lowercase().as_str() {
+            "low" | "off" | "0" => Some(true),
+            "full" | "on" | "1" => Some(false),
+            _ => None,
+        });
+    forced.unwrap_or_else(|| SOFTWARE.load(Ordering::Relaxed))
+}
+
+/// Counts the frames drawn into the file named by `TREBUCHET_FRAME_STATS` (written about every second), to measure
+/// how often the window is redrawn.
+fn frame_tick(ctx: &egui::Context) {
+    use std::sync::atomic::AtomicU64;
+    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    type Causes = std::collections::BTreeMap<String, u64>;
+    static STATE: std::sync::Mutex<(Option<std::time::Instant>, Causes)> = std::sync::Mutex::new((None, Causes::new()));
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("TREBUCHET_FRAME_STATS").map(Into::into)) else { return };
+    let frames = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut state = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Why this frame is drawn (who asked for it), counted over the run.
+    for cause in ctx.repaint_causes() {
+        *state.1.entry(cause.to_string()).or_default() += 1;
+    }
+    // And the input events of the frame, by kind.
+    for event in ctx.input(|i| i.raw.events.clone()) {
+        let text = format!("{event:?}");
+        let kind = text.split(['(', '{', ' ']).next().unwrap_or_default().to_string();
+        *state.1.entry(format!("event {kind}")).or_default() += 1;
+    }
+    if state.0.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1)) {
+        let causes: Vec<String> = state.1.iter().map(|(cause, count)| format!("{count} {cause}")).collect();
+        let _ = std::fs::write(path, format!("{frames}\n{}", causes.join("\n")));
+        state.0 = Some(std::time::Instant::now());
+    }
+}
 
 /// A way to draw the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Renderer {
-    /// OpenGL through glow.
+    /// OpenGL through eframe/glow (a graphics card).
     OpenGl,
-    /// wgpu on the best adapter there is (a graphics card, else the software adapter).
-    Wgpu,
-    /// wgpu on the software adapter only.
+    /// The CPU rasteriser, straight into the window.
     Software,
 }
 
-impl Renderer {
-    fn name(self) -> &'static str {
-        match self {
-            Self::OpenGl => "OpenGL",
-            Self::Wgpu => "Direct3D 12 / Vulkan (wgpu)",
-            Self::Software => "software renderer (wgpu, CPU)",
-        }
-    }
-
-    fn apply(self, native: &mut eframe::NativeOptions) {
-        native.renderer = match self {
-            Self::OpenGl => eframe::Renderer::Glow,
-            Self::Wgpu | Self::Software => eframe::Renderer::Wgpu,
-        };
-        if self == Self::Software {
-            let mut setup = WgpuSetupCreateNew::without_display_handle();
-            setup.native_adapter_selector = Some(Arc::new(|adapters, _surface| {
-                adapters
-                    .iter()
-                    .find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu)
-                    .cloned()
-                    .ok_or_else(|| "this computer has no software graphics adapter".to_string())
-            }));
-            native.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
-        }
-    }
-}
-
-/// Which renderer, from `--renderer` of this process or `TREBUCHET_RENDERER` (`None`: OpenGL, then wgpu).
-fn forced_renderer() -> Option<Renderer> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    renderer_from(&args, std::env::var("TREBUCHET_RENDERER").ok())
-}
-
+/// Which renderer, from `--renderer` of this process or `TREBUCHET_RENDERER`.
 fn renderer_from(args: &[String], env: Option<String>) -> Option<Renderer> {
     let from_args = args.iter().position(|a| a == "--renderer").and_then(|i| args.get(i + 1)).cloned();
     let name = from_args.or(env)?;
     match name.trim().to_ascii_lowercase().as_str() {
-        "wgpu" | "dx12" | "d3d12" | "directx" | "vulkan" => Some(Renderer::Wgpu),
-        "software" | "warp" | "cpu" => Some(Renderer::Software),
+        "software" | "cpu" | "soft" => Some(Renderer::Software),
         "glow" | "opengl" | "gl" => Some(Renderer::OpenGl),
         _ => None,
     }
 }
 
-/// The renderers to try, in order.
-fn renderers(forced: Option<Renderer>) -> Vec<Renderer> {
-    match forced {
-        Some(renderer) => vec![renderer],
-        None => vec![Renderer::OpenGl, Renderer::Wgpu],
+/// The renderer of this start: the one asked for, else OpenGL when the computer has a usable one, else the CPU.
+fn choose(forced: Option<Renderer>, opengl_usable: impl FnOnce() -> bool) -> Renderer {
+    forced.unwrap_or_else(|| if opengl_usable() { Renderer::OpenGl } else { Renderer::Software })
+}
+
+struct EframeApp(Box<dyn WindowApp>);
+
+impl eframe::App for EframeApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        frame_tick(ui.ctx());
+        self.0.ui(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.0.on_exit();
     }
 }
 
-/// Runs the window of `app_name` until it closes. `make` builds the app; it is called again for the next renderer,
-/// but only when the window of the one before could not even be made (an app that ran is never started twice).
+struct SoftwareApp(Box<dyn WindowApp>);
+
+impl egui_software_backend::App for SoftwareApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _backend: &mut SoftwareBackend) {
+        frame_tick(ui.ctx());
+        self.0.ui(ui);
+    }
+
+    fn on_exit(&mut self, _ctx: &egui::Context) {
+        self.0.on_exit();
+    }
+}
+
+/// Runs the window of `app_name` until it closes. `make` builds what it shows.
 pub fn run(
     app_name: &str,
-    native: eframe::NativeOptions,
-    mut make: impl FnMut() -> eframe::AppCreator<'static>,
+    viewport: egui::ViewportBuilder,
+    mut make: impl FnMut(&egui::Context) -> Box<dyn WindowApp>,
 ) -> anyhow::Result<()> {
-    let mut errors = Vec::new();
-    for renderer in renderers(forced_renderer()) {
-        let created = Arc::new(AtomicBool::new(false));
-        let creator = {
-            let created = created.clone();
-            let inner = make();
-            Box::new(move |cc: &eframe::CreationContext<'_>| {
-                created.store(true, Ordering::SeqCst);
-                inner(cc)
-            }) as eframe::AppCreator<'static>
-        };
-        let mut options = native.clone();
-        renderer.apply(&mut options);
-        match eframe::run_native(app_name, options, creator) {
-            Ok(()) => return Ok(()),
-            Err(e) if created.load(Ordering::SeqCst) => return Err(anyhow::anyhow!("{e}")),
-            Err(e) => {
-                tracing::warn!("The window could not be made with {}: {e}", renderer.name());
-                errors.push(format!("{}: {e}", renderer.name()));
-            }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let forced = renderer_from(&args, std::env::var("TREBUCHET_RENDERER").ok());
+    let renderer = choose(forced, || {
+        let opengl = trebuchet_os::graphics::opengl();
+        tracing::info!("OpenGL of this computer: {opengl}");
+        opengl.usable()
+    });
+    match renderer {
+        Renderer::OpenGl => {
+            let native = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
+            eframe::run_native(app_name, native, Box::new(|cc| Ok(Box::new(EframeApp(make(&cc.egui_ctx)))))).map_err(
+                |e| {
+                    anyhow::anyhow!(
+                        "Trebuchet could not open its window with OpenGL: {e}\n\nStart it with \"--renderer \
+                         software\" to draw without a graphics card."
+                    )
+                },
+            )
+        }
+        Renderer::Software => {
+            SOFTWARE.store(true, Ordering::Relaxed);
+            tracing::info!("The window is drawn by the CPU (no usable OpenGL): effects and animations are reduced");
+            let config = SoftwareBackendAppConfiguration::new().viewport_builder(viewport);
+            egui_software_backend::run_app_with_software_backend(config, |ctx| SoftwareApp(make(&ctx)))
+                .map_err(|e| anyhow::anyhow!("Trebuchet could not open its window (drawn by the CPU): {e}"))
         }
     }
-    let message = format!(
-        "Trebuchet could not open its window: no graphics renderer of this computer works.\n\n{}\n\n\
-         A graphics driver with OpenGL 2 or Direct3D 12 is needed (the driver of the graphics card or of the virtual \
-         machine). Trebuchet can also be started with \"--renderer software\".",
-        errors.join("\n")
-    );
-    // `main` shows it in a message box.
-    tracing::error!("{message}");
-    Err(anyhow::anyhow!("{message}"))
 }
 
 #[cfg(test)]
@@ -123,13 +157,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opengl_first_then_wgpu_unless_one_is_chosen() {
-        assert_eq!(renderers(None), vec![Renderer::OpenGl, Renderer::Wgpu]);
-        assert_eq!(renderers(Some(Renderer::Software)), vec![Renderer::Software]);
+    fn opengl_when_usable_else_the_cpu_unless_one_is_chosen() {
+        assert_eq!(choose(None, || true), Renderer::OpenGl);
+        assert_eq!(choose(None, || false), Renderer::Software);
+        // Asked for: the computer is not looked at.
+        assert_eq!(choose(Some(Renderer::Software), || panic!("not probed")), Renderer::Software);
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(renderer_from(&args(&["--renderer", "DX12"]), None), Some(Renderer::Wgpu));
-        assert_eq!(renderer_from(&args(&["--renderer", "opengl"]), Some("wgpu".into())), Some(Renderer::OpenGl));
-        assert_eq!(renderer_from(&args(&[]), Some("software".into())), Some(Renderer::Software));
+        assert_eq!(renderer_from(&args(&["--renderer", "Software"]), None), Some(Renderer::Software));
+        assert_eq!(renderer_from(&args(&["--renderer", "opengl"]), Some("software".into())), Some(Renderer::OpenGl));
+        assert_eq!(renderer_from(&args(&[]), Some("cpu".into())), Some(Renderer::Software));
         assert_eq!(renderer_from(&args(&[]), Some("nonsense".into())), None);
     }
 }

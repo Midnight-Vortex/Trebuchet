@@ -35,14 +35,10 @@ pub fn run(file: &Path) -> anyhow::Result<()> {
         .with_title("Tot!Trebuchet — Crash")
         .with_inner_size([720.0, 520.0])
         .with_min_inner_size([520.0, 360.0]);
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
-    crate::window::run("Trebuchet crash", options, move || {
-        let payload = payload.clone();
-        Box::new(move |cc| {
-            theme::install_fonts(&cc.egui_ctx);
-            theme::install_styles(&cc.egui_ctx);
-            Ok(Box::new(CrashWindow { payload, folded: true, saved: None }))
-        })
+    crate::window::run("Trebuchet crash", viewport, move |ctx| {
+        theme::install_fonts(ctx);
+        theme::install_styles(ctx);
+        Box::new(CrashWindow { payload: payload.clone(), folded: true, saved: None })
     })
 }
 
@@ -52,8 +48,8 @@ struct CrashWindow {
     saved: Option<Result<PathBuf, String>>,
 }
 
-impl eframe::App for CrashWindow {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl crate::window::WindowApp for CrashWindow {
+    fn ui(&mut self, ui: &mut Ui) {
         let p = Palette::current(ui.ctx());
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(20)).show(ui, |ui| {
             ui.horizontal(|ui| {

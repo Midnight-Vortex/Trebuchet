@@ -272,6 +272,11 @@ fn apply(style: &mut Style, p: &Palette) {
     };
     v.popup_shadow =
         Shadow { offset: [0, 8], blur: 20, spread: 0, color: Color32::from_black_alpha(if p.dark { 90 } else { 30 }) };
+    if crate::window::low_effects() {
+        // Big blurred areas are the dearest thing to draw without a graphics card.
+        v.window_shadow = Shadow::NONE;
+        v.popup_shadow = Shadow::NONE;
+    }
     v.extreme_bg_color = p.well;
     v.text_edit_bg_color = Some(p.well);
     v.faint_bg_color = p.surface;

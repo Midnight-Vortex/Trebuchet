@@ -830,11 +830,11 @@ impl AppState {
 }
 
 impl TrebuchetApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
-        theme::install_fonts(&cc.egui_ctx);
-        theme::install_styles(&cc.egui_ctx);
+    pub fn new(ctx: &egui::Context, options: Options) -> Self {
+        theme::install_fonts(ctx);
+        theme::install_styles(ctx);
         if options.scale > 0.0 && (options.scale - 1.0).abs() > f32::EPSILON {
-            cc.egui_ctx.set_zoom_factor(options.scale);
+            ctx.set_zoom_factor(options.scale);
         }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads())
@@ -842,7 +842,7 @@ impl TrebuchetApp {
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let state = AppState::new(&options, cc.egui_ctx.clone(), rt.handle().clone());
+        let state = AppState::new(&options, ctx.clone(), rt.handle().clone());
         if let Some(kind) = &options.demo_dialog {
             crate::dialogs::demo(&state, kind);
         }
@@ -888,8 +888,8 @@ pub fn capture_screenshot(ui: &Ui, path: &std::path::Path, frame: u32) {
     }
 }
 
-impl eframe::App for TrebuchetApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl crate::window::WindowApp for TrebuchetApp {
+    fn ui(&mut self, ui: &mut Ui) {
         if self.applied_theme != Some(self.state.theme) {
             ui.ctx().set_theme(self.state.theme.preference());
             self.applied_theme = Some(self.state.theme);
@@ -931,14 +931,18 @@ impl eframe::App for TrebuchetApp {
             let rect = ui.max_rect();
             // The edge of the navigation, and the ambient light: ember in Schatten, morning light in Licht.
             ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, p.border));
-            let glow = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 260.0));
-            vertical_gradient(ui.painter(), glow, tint(p.glow, if p.dark { 0.07 } else { 0.16 }), Color32::TRANSPARENT);
-            radial_glow(
-                ui.painter(),
-                pos2(rect.left() + 120.0, rect.top() + 20.0),
-                260.0,
-                tint(p.glow, if p.dark { 0.08 } else { 0.14 }),
-            );
+            // Left out when the CPU draws the window: two big blended areas in every frame.
+            if !crate::window::low_effects() {
+                let glow = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 260.0));
+                let top = tint(p.glow, if p.dark { 0.07 } else { 0.16 });
+                vertical_gradient(ui.painter(), glow, top, Color32::TRANSPARENT);
+                radial_glow(
+                    ui.painter(),
+                    pos2(rect.left() + 120.0, rect.top() + 20.0),
+                    260.0,
+                    tint(p.glow, if p.dark { 0.08 } else { 0.14 }),
+                );
+            }
 
             // Own title bar: the header of the panel moves the window; the window buttons sit above it.
             let top = if custom_frame {
@@ -987,7 +991,7 @@ impl eframe::App for TrebuchetApp {
         self.handle_screenshot(ui);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         // The bot logs out first (at most 5 s), the Mod API stops, then the launcher ends.
         self.state.discord.shutdown();
         self.state.modapi.shutdown();
