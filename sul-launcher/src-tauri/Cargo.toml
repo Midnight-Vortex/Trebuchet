@@ -1,6 +1,6 @@
 [package]
 name = "sul-launcher"
-version = "0.2.0"
+version = "0.3.0"
 description = "Slingshot - SuL Launcher: Spieler-Client fuer Schatten und Licht (Conan Exiles Enhanced)"
 license = "GPL-2.0-only"
 edition = "2021"
