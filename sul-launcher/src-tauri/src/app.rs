@@ -264,6 +264,7 @@ fn save_settings(shared: TauriState<'_, Shared>, settings: Settings) -> Result<(
         return Err("Bitte warten, bis der laufende Vorgang beendet ist.".into());
     }
     let mut settings = settings;
+    settings.character_name = config::clean_character_name(&settings.character_name)?;
     settings.game_dir = settings.game_dir.trim().to_string();
     if !settings.game_dir.is_empty() {
         let dir = PathBuf::from(&settings.game_dir);
@@ -278,6 +279,25 @@ fn save_settings(shared: TauriState<'_, Shared>, settings: Settings) -> Result<(
     g.settings = settings;
     g.notice = None;
     Ok(())
+}
+
+/// Charaktername allein speichern (Abfrage beim ersten Start).
+#[tauri::command]
+fn set_character_name(shared: TauriState<'_, Shared>, name: String) -> Result<String, String> {
+    let name = config::clean_character_name(&name)?;
+    if name.is_empty() {
+        return Err("Bitte einen Charakternamen eintragen.".into());
+    }
+    let mut g = shared.lock();
+    if g.busy {
+        return Err("Bitte warten, bis der laufende Vorgang beendet ist.".into());
+    }
+    let mut settings = g.settings.clone();
+    settings.character_name = name.clone();
+    config::save(&g.data.settings_file(), &settings)?;
+    log::info("Charaktername gespeichert");
+    g.settings = settings;
+    Ok(name)
 }
 
 #[tauri::command]
@@ -600,6 +620,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             overview,
             save_settings,
+            set_character_name,
             set_data_dir,
             detect_game,
             start,

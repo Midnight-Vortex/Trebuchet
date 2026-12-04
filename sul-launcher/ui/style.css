@@ -200,6 +200,10 @@ input[type=checkbox] { accent-color: var(--gold); width: 15px; height: 15px; }
 .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .7); display: flex; align-items: center; justify-content: center; }
 .modal-box { width: 480px; background: #0f0b08; border: 1px solid var(--hair); padding: 20px 22px; box-shadow: 0 0 50px rgba(0, 0, 0, .8); }
 .modal-box p { margin: 0 0 18px; line-height: 1.4; white-space: pre-line; }
+.modal-box h2 { margin: 0 0 10px; }
+.modal-box input { width: 100%; box-sizing: border-box; }
+.modal-box .info { min-height: 18px; margin: 6px 0 10px; }
+.charname { color: var(--gold-hell) !important; font-size: 15px !important; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 14px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
 
 ::-webkit-scrollbar { width: 8px; }

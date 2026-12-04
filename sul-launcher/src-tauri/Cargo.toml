@@ -40,3 +40,6 @@ strip = true
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"
+
+# Eigenständiges Paket: gehört nicht zum Workspace des Trebuchet-Rust-Ports (Cargo.toml im Repo-Stamm).
+[workspace]

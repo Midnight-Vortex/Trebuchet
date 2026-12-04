@@ -183,11 +183,40 @@ pub fn is_running() -> bool {
 // Starten, Verbinden, Schließen
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Verbindungs-Link ts3server://<server>; nur Buchstaben, Ziffern, Punkt, Bindestrich und Doppelpunkt sind erlaubt.
-pub fn connect_url(server: &str) -> Option<String> {
+/// Standard-Port von TeamSpeak 3.
+const DEFAULT_PORT: u16 = 9987;
+
+/// Verbindungs-Link ts3server://<server>?port=9987[&nickname=<name>]. Im Servernamen sind nur Buchstaben, Ziffern,
+/// Punkt, Bindestrich und Doppelpunkt erlaubt; steht dort schon ein Port (host:port), entfällt port=. Der Name wird
+/// vollständig prozentkodiert (alles außer ASCII-Buchstaben und -Ziffern), ein leerer Name entfällt.
+pub fn connect_url(server: &str, nickname: &str) -> Option<String> {
     let s = server.trim();
     let ok = !s.is_empty() && s.len() <= 253 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
-    ok.then(|| format!("ts3server://{s}"))
+    if !ok {
+        return None;
+    }
+    let mut query = Vec::new();
+    if !s.contains(':') {
+        query.push(format!("port={DEFAULT_PORT}"));
+    }
+    let nick = nickname.trim();
+    if !nick.is_empty() {
+        query.push(format!("nickname={}", percent_encode(nick)));
+    }
+    Some(if query.is_empty() { format!("ts3server://{s}") } else { format!("ts3server://{s}?{}", query.join("&")) })
+}
+
+/// Prozentkodierung der UTF-8-Bytes; nur ASCII-Buchstaben und -Ziffern bleiben stehen.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Steuerung von TeamSpeak (echt oder im Test nachgebildet).

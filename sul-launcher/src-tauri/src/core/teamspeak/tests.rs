@@ -174,12 +174,22 @@ fn detection_on_this_pc_does_not_fail_hard() {
 
 #[test]
 fn connect_link_is_checked() {
-    assert_eq!(connect_url("schattenundlicht").as_deref(), Some("ts3server://schattenundlicht"));
-    assert_eq!(connect_url(" ts.example.org:9987 ").as_deref(), Some("ts3server://ts.example.org:9987"));
-    assert_eq!(connect_url(""), None);
-    assert_eq!(connect_url("a b"), None);
-    assert_eq!(connect_url("x?password=1"), None);
-    assert_eq!(connect_url("x\" --evil"), None);
+    assert_eq!(connect_url("schattenundlicht", "").as_deref(), Some("ts3server://schattenundlicht?port=9987"));
+    assert_eq!(
+        connect_url("schattenundlicht", " Conan der Große ").as_deref(),
+        Some("ts3server://schattenundlicht?port=9987&nickname=Conan%20der%20Gro%C3%9Fe")
+    );
+    // Nichts aus dem Namen kann den Link oder die Kommandozeile verändern.
+    assert_eq!(
+        connect_url("schattenundlicht", "a\" &password=1").as_deref(),
+        Some("ts3server://schattenundlicht?port=9987&nickname=a%22%20%26password%3D1")
+    );
+    assert_eq!(connect_url(" ts.example.org:9988 ", "").as_deref(), Some("ts3server://ts.example.org:9988"));
+    assert_eq!(connect_url("ts.example.org:9988", "Abc").as_deref(), Some("ts3server://ts.example.org:9988?nickname=Abc"));
+    assert_eq!(connect_url("", "Abc"), None);
+    assert_eq!(connect_url("a b", ""), None);
+    assert_eq!(connect_url("x?password=1", ""), None);
+    assert_eq!(connect_url("x\" --evil", ""), None);
 }
 
 // ---------- Paket ----------

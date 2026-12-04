@@ -48,6 +48,8 @@ fn lenient_backend<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DownloadBac
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Name des Charakters; mit ihm meldet sich TeamSpeak beim Beitreten an. Leer = noch nicht gefragt.
+    pub character_name: String,
     /// Leer = automatisch erkennen.
     pub game_dir: String,
     // Die Quelle der Modliste ist keine Einstellung mehr: fest eingebaut, siehe core::source. Ein "source_url" aus
@@ -71,6 +73,7 @@ impl Default for Settings {
     fn default() -> Self {
         let d = Defaults::embedded();
         Self {
+            character_name: String::new(),
             game_dir: String::new(),
             server: ServerConnection { name: d.server_name, address: d.server_address, port: d.server_port, password: String::new() },
             mount_mods_in_place: true,
@@ -82,6 +85,26 @@ impl Default for Settings {
             ts_dir: String::new(),
         }
     }
+}
+
+/// TeamSpeak erlaubt Namen von 3 bis 30 Zeichen.
+pub const NAME_MIN: usize = 3;
+pub const NAME_MAX: usize = 30;
+
+/// Prüft und säubert den Charakternamen (Leerzeichen am Rand weg). Leer ist erlaubt und heißt "kein Name".
+pub fn clean_character_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(String::new());
+    }
+    let len = name.chars().count();
+    if !(NAME_MIN..=NAME_MAX).contains(&len) {
+        return Err(format!("Der Charaktername muss {NAME_MIN} bis {NAME_MAX} Zeichen lang sein."));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("Der Charaktername enthält ungültige Zeichen.".into());
+    }
+    Ok(name.to_string())
 }
 
 /// Vorgaben des Projekts, fest in die Exe eingebaut.
@@ -145,6 +168,16 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_name_rules() {
+        assert_eq!(clean_character_name("  Conan der Große ").unwrap(), "Conan der Große");
+        assert_eq!(clean_character_name("   ").unwrap(), "");
+        assert!(clean_character_name("ab").is_err());
+        assert!(clean_character_name(&"x".repeat(31)).is_err());
+        assert!(clean_character_name("ab\ncd").is_err());
+        assert_eq!(clean_character_name("äöü").unwrap(), "äöü");
+    }
 
     #[test]
     fn defaults_and_roundtrip() {

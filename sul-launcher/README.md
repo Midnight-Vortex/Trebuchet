@@ -143,6 +143,9 @@ Vorgaben in defaults.json: `ts3_server`, `ts3_plugin_url`, `ts3_installer_url`, 
   Fenster-Schließen beendet (taskkill ohne /F, bis 15 s), aktualisiert und wieder gestartet (mit Verbindung, wenn
   eingestellt). Bei Nein, Server nicht erreichbar oder Fehlern: Warnung, das Spiel startet trotzdem.
   Nach der ersten Installation einmalig der Hinweis, das Plugin unter Extras → Optionen → Addons zu prüfen.
+- Charaktername: Einstellung `character_name`, einmalige Abfrage beim ersten Start, änderbar in den Einstellungen und
+  über den Namen oben rechts. Beim Beitreten geht er als `nickname` in den Link
+  `ts3server://<server>?port=9987&nickname=<prozentkodiert>`.
 - Start: beim Spielen, wenn TeamSpeak nicht läuft und `ts_autostart` an ist, `ts3client_win64.exe
   ts3server://<ts3_server>` (Adresse nur aus Buchstaben, Ziffern, `.`, `-`, `:`). Läuft TeamSpeak schon,
   passiert nichts (keine neue Verbindung). Es wird nicht auf TeamSpeak gewartet.

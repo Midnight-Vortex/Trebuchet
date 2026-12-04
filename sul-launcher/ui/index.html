@@ -15,6 +15,7 @@
         <p class="kicker">Slingshot <span aria-hidden="true">✦</span> SuL Launcher</p>
       </div>
       <div class="topnav">
+        <button id="btn-char" class="link charname hidden" title="Charaktername ändern"></button>
         <button id="btn-discord" class="btn-ink" title="Zum Discord von Schatten &amp; Licht">Discord</button>
       <button id="btn-settings" class="icon" title="Einstellungen" aria-label="Einstellungen">
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.4-2.9a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
@@ -64,6 +65,13 @@
     </header>
     <div id="settings-hint" class="notice warn hidden"></div>
     <form id="form" class="form" autocomplete="off">
+      <fieldset>
+        <legend>Charakter</legend>
+        <label>Charaktername</label>
+        <input id="f-char" type="text" maxlength="30" spellcheck="false" placeholder="Name deines Charakters auf dem Server">
+        <div class="info">Mit diesem Namen meldet sich TeamSpeak beim Beitreten auf dem Server von Schatten und Licht an (3 bis 30 Zeichen).</div>
+      </fieldset>
+
       <fieldset>
         <legend>Spiel</legend>
         <label>Spielordner <small>(leer = automatisch erkennen)</small></label>
@@ -133,6 +141,19 @@
       <button id="btn-save" class="primary">Speichern</button>
     </div>
   </section>
+
+  <div id="name-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <h2>Wie heißt dein Charakter?</h2>
+      <p>Mit diesem Namen meldet sich TeamSpeak beim Beitreten auf dem Server von Schatten und Licht an. Du kannst ihn später in den Einstellungen ändern.</p>
+      <input id="name-input" type="text" maxlength="30" spellcheck="false" autocomplete="off" placeholder="Charaktername">
+      <div id="name-msg" class="info err"></div>
+      <div class="modal-actions">
+        <button id="name-later" class="ghost">Später</button>
+        <button id="name-save" class="primary">Speichern</button>
+      </div>
+    </div>
+  </div>
 
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-box">

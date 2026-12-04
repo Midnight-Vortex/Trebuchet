@@ -225,6 +225,10 @@ function renderMain() {
   $("btn-update").disabled = blocked || (!ov.source_set && ov.mods.length === 0);
   $("btn-cancel").classList.toggle("hidden", !busy);
   $("btn-settings").disabled = busy;
+  const cb = $("btn-char");
+  cb.textContent = ov.settings.character_name ? "⚔ " + ov.settings.character_name : "⚔ Charaktername eintragen";
+  cb.classList.remove("hidden");
+  cb.disabled = busy;
 
   if (!busy) {
     if (lastResult) {
@@ -273,6 +277,7 @@ async function refresh() {
     if (firstLoad) {
       firstLoad = false;
       if (ov.setup_hint) openSettings();
+      if (!ov.settings.character_name && !busy) askName();
     }
   } catch (e) {
     showError(e);
@@ -308,7 +313,9 @@ async function startTask(cmd, args, text) {
   }
 }
 
-function start(mode) {
+async function start(mode) {
+  // Beitreten ohne Namen: einmal nachfragen; "Später" startet trotzdem (TeamSpeak nimmt dann seinen eigenen Namen).
+  if (mode === "join" && ov && !ov.settings.character_name) await askName();
   return startTask("start", { mode }, mode === "update" ? "Aktualisierung läuft …" : "Spielstart wird vorbereitet …");
 }
 
@@ -333,10 +340,44 @@ async function dismissMismatch() {
   }
 }
 
+// ---------- Charaktername ----------
+let nameOpen = null;
+function askName() {
+  if (nameOpen) return nameOpen;
+  nameOpen = new Promise((resolve) => {
+    const box = $("name-modal"), input = $("name-input"), msg = $("name-msg");
+    input.value = (ov && ov.settings.character_name) || "";
+    msg.textContent = "";
+    box.classList.remove("hidden");
+    input.focus();
+    const done = (saved) => {
+      box.classList.add("hidden");
+      $("name-save").onclick = $("name-later").onclick = input.onkeydown = null;
+      nameOpen = null;
+      resolve(saved);
+    };
+    const save = async () => {
+      try {
+        await invoke("set_character_name", { name: input.value });
+        ov = await invoke("overview");
+        renderMain();
+        done(true);
+      } catch (e) {
+        msg.textContent = String(e);
+      }
+    };
+    $("name-save").onclick = save;
+    $("name-later").onclick = () => done(false);
+    input.onkeydown = (ev) => { if (ev.key === "Enter") save(); else if (ev.key === "Escape") done(false); };
+  });
+  return nameOpen;
+}
+
 // ---------- Einstellungen ----------
 function openSettings() {
   if (!ov) return;
   const s = ov.settings;
+  $("f-char").value = s.character_name;
   $("f-game").value = s.game_dir;
   $("f-mount").checked = s.mount_mods_in_place;
   $("f-be").checked = s.battleye;
@@ -381,6 +422,7 @@ function settingsMsg(text, ok) {
 function readForm() {
   const port = parseInt($("f-sport").value, 10);
   return {
+    character_name: $("f-char").value.trim(),
     game_dir: $("f-game").value.trim(),
     server: {
       name: $("f-sname").value.trim(),
@@ -461,6 +503,7 @@ $("btn-launch").onclick = () => start("launch");
 $("btn-update").onclick = () => start("update");
 $("btn-cancel").onclick = () => invoke("cancel");
 $("btn-settings").onclick = openSettings;
+$("btn-char").onclick = () => askName();
 $("btn-back").onclick = closeSettings;
 $("btn-mods").onclick = () => $("modpanel").classList.remove("hidden");
 $("btn-mods-close").onclick = () => $("modpanel").classList.add("hidden");

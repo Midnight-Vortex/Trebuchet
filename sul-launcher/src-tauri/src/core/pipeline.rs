@@ -143,7 +143,8 @@ fn teamspeak_step(job: &mut Job, out: &mut Outcome, play: bool, join: bool) -> R
     };
     let d = Defaults::embedded();
     let client = teamspeak::System { exe: install.exe() };
-    let connect = if join && job.settings.ts_autoconnect { teamspeak::connect_url(&d.ts3_server) } else { None };
+    let connect =
+        if join && job.settings.ts_autoconnect { teamspeak::connect_url(&d.ts3_server, &job.settings.character_name) } else { None };
     let mut restarted = false;
     if !d.ts3_plugin_url.trim().is_empty() {
         step(job, "TeamSpeak-Plugin wird geprüft …")?;
@@ -204,7 +205,7 @@ pub fn run_teamspeak_plugin(mut job: Job) -> Result<Outcome, String> {
         return Err("Für das TeamSpeak-Plugin ist keine Adresse hinterlegt.".into());
     }
     let client = teamspeak::System { exe: install.exe() };
-    let connect = if job.settings.ts_autoconnect { teamspeak::connect_url(&d.ts3_server) } else { None };
+    let connect = if job.settings.ts_autoconnect { teamspeak::connect_url(&d.ts3_server, &job.settings.character_name) } else { None };
     step(&job, "TeamSpeak-Plugin wird geprüft …")?;
     let rep = sync_ts_plugin(&mut job, &mut out, &install, &client, connect.as_deref(), &d.ts3_plugin_url)?;
     let v = job.state.teamspeak.version.clone();
