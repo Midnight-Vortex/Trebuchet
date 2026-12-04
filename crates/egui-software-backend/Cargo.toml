@@ -30,6 +30,10 @@ softbuffer = { version = "0.4", optional = true }
 egui-winit = { version = "0.36", default-features = false, optional = true }
 bytemuck = { version = "1.25", optional = true }
 
+# Trebuchet: asks Windows whether it declared a part of the window invalid (see `os_wants_repaint` in src/winit.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+
 [features]
 default = ["std", "winit"]
 std = []

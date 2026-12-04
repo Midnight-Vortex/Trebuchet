@@ -944,7 +944,9 @@ async fn the_game_client_starts_with_its_save_and_is_watched() {
             Some(files.files.client.directory("Me"))
         );
         let spawned = h.os.spawned();
-        assert!(spawned[0].arguments.starts_with("-modlist=\"") && spawned[0].arguments.ends_with("--continuesession"));
+        assert!(
+            spawned[0].arguments.starts_with("-modlist=\"") && spawned[0].arguments.ends_with("\" -continuesession")
+        );
         h.launcher.kill_client().await;
         assert!(h.tick_until(3, |h| !h.launcher.is_client_running()).await, "the killed client is removed");
     })

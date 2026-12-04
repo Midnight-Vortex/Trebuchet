@@ -579,6 +579,11 @@ impl Launcher {
             Some((source, connection)) => files.files.connection(&source, &connection),
             None => None,
         };
+        // A pasted address often ends with a space: it is the same address.
+        let connection = connection.map(|mut connection| {
+            connection.ip_address = connection.ip_address.trim().to_string();
+            connection
+        });
         if let Some(connection) = &connection
             && !is_auto_connect_valid(&connection.ip_address, connection.port)
         {

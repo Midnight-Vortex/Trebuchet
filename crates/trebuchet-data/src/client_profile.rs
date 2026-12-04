@@ -219,7 +219,7 @@ mod tests {
         for edition in GameEdition::ALL {
             let args = profile.client_args("mods with spaces.txt", true, edition);
             assert_eq!(args.contains("-xls=ext"), edition == GameEdition::EnhancedPtc);
-            assert!(args.contains("-modlist=\"mods with spaces.txt\"") && args.contains("--continuesession"));
+            assert!(args.contains("-modlist=\"mods with spaces.txt\"") && args.ends_with(" -continuesession"));
             let in_place = ClientProfile { mount_mods_in_place: true, ..Default::default() };
             assert!(!in_place.client_args("mods.txt", false, edition).contains("dpcvar"));
         }

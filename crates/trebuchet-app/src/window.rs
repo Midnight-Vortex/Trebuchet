@@ -38,16 +38,25 @@ pub fn low_effects() -> bool {
     forced.unwrap_or_else(|| SOFTWARE.load(Ordering::Relaxed))
 }
 
-/// Counts the frames drawn into the file named by `TREBUCHET_FRAME_STATS` (written about every second), to measure
-/// how often the window is redrawn.
-fn frame_tick(ctx: &egui::Context) {
-    use std::sync::atomic::AtomicU64;
+/// The file of `TREBUCHET_FRAME_STATS`, when frames are to be counted.
+fn stats_path() -> Option<&'static std::path::PathBuf> {
     static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| std::env::var_os("TREBUCHET_FRAME_STATS").map(Into::into)).as_ref()
+}
+
+/// Counts the frames drawn into the file named by `TREBUCHET_FRAME_STATS` (written about every second), to measure
+/// how often the window is redrawn. `drawn` is how long the frame before took from its start to the window (the CPU
+/// renderer measures it); the sum is written as `wall_us`.
+fn frame_tick(ctx: &egui::Context, drawn: Option<std::time::Duration>) {
+    use std::sync::atomic::AtomicU64;
     static FRAMES: AtomicU64 = AtomicU64::new(0);
+    static WALL_US: AtomicU64 = AtomicU64::new(0);
     type Causes = std::collections::BTreeMap<String, u64>;
     static STATE: std::sync::Mutex<(Option<std::time::Instant>, Causes)> = std::sync::Mutex::new((None, Causes::new()));
-    let Some(path) = PATH.get_or_init(|| std::env::var_os("TREBUCHET_FRAME_STATS").map(Into::into)) else { return };
+    let Some(path) = stats_path() else { return };
     let frames = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let drawn = drawn.map_or(0, |d| d.as_micros() as u64);
+    let wall = WALL_US.fetch_add(drawn, Ordering::Relaxed) + drawn;
     let mut state = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Why this frame is drawn (who asked for it), counted over the run.
     for cause in ctx.repaint_causes() {
@@ -61,7 +70,7 @@ fn frame_tick(ctx: &egui::Context) {
     }
     if state.0.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1)) {
         let causes: Vec<String> = state.1.iter().map(|(cause, count)| format!("{count} {cause}")).collect();
-        let _ = std::fs::write(path, format!("{frames}\n{}", causes.join("\n")));
+        let _ = std::fs::write(path, format!("{frames}\nwall_us {wall}\n{}", causes.join("\n")));
         state.0 = Some(std::time::Instant::now());
     }
 }
@@ -95,7 +104,7 @@ struct EframeApp(Box<dyn WindowApp>);
 
 impl eframe::App for EframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        frame_tick(ui.ctx());
+        frame_tick(ui.ctx(), None);
         self.0.ui(ui);
     }
 
@@ -107,8 +116,11 @@ impl eframe::App for EframeApp {
 struct SoftwareApp(Box<dyn WindowApp>);
 
 impl egui_software_backend::App for SoftwareApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _backend: &mut SoftwareBackend) {
-        frame_tick(ui.ctx());
+    fn ui(&mut self, ui: &mut egui::Ui, backend: &mut SoftwareBackend) {
+        if stats_path().is_some() {
+            backend.set_capture_frame_time(true);
+        }
+        frame_tick(ui.ctx(), backend.last_frame_time());
         self.0.ui(ui);
     }
 
@@ -144,7 +156,10 @@ pub fn run(
         }
         Renderer::Software => {
             SOFTWARE.store(true, Ordering::Relaxed);
-            tracing::info!("The window is drawn by the CPU (no usable OpenGL): effects and animations are reduced");
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            tracing::info!(
+                "The window is drawn by the CPU on {cores} cores (no usable OpenGL): effects and animations are reduced"
+            );
             let config = SoftwareBackendAppConfiguration::new().viewport_builder(viewport);
             egui_software_backend::run_app_with_software_backend(config, |ctx| SoftwareApp(make(&ctx)))
                 .map_err(|e| anyhow::anyhow!("Trebuchet could not open its window (drawn by the CPU): {e}"))

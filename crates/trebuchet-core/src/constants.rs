@@ -58,7 +58,10 @@ pub const EXAMPLE_SERVER_PROFILE_NAMES: [&str; 2] = ["Example-All-Options", "Bei
 pub const GAME_ARGS_LOG: &str = "-log";
 pub const GAME_ARGS_EXT: &str = "-xls=ext";
 pub const GAME_ARGS_MOD_LIST: &str = "-modlist=\"{0}\"";
-pub const GAME_ARGS_CONTINUE_SESSION: &str = "--continuesession";
+/// One hyphen, unlike the `--continuesession` of the original: Unreal Engine 5 (Enhanced) only takes a switch with a
+/// space before its hyphen, so the game stayed in the main menu instead of joining. Unreal Engine 4 (Legacy) takes
+/// either.
+pub const GAME_ARGS_CONTINUE_SESSION: &str = "-continuesession";
 pub const GAME_ARGS_USE_ALL_CORES: &str = "-useallavailablecores";
 
 pub const INI_SECTION_SYSTEM_SETTINGS: &str = "SystemSettings";

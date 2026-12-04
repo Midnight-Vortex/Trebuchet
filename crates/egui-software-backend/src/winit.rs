@@ -141,6 +141,11 @@ struct RunningEguiAppState<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiA
     next_repaint: Option<Instant>,
     /// Trebuchet: when the last frame was drawn (frames are at least [`MIN_FRAME_TIME`] apart).
     last_frame: Instant,
+    /// Trebuchet: this program asked for the frame that comes next (else Windows did: its picture of the window may
+    /// be lost, so the whole window is drawn).
+    redraw_asked: std::cell::Cell<bool>,
+    /// Trebuchet: the next frame is copied to the window as a whole, not only where it changed.
+    present_all: bool,
 }
 
 impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> Default
@@ -216,6 +221,8 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> WindowInitializedA
             input_events: Vec::new(),
             next_repaint: None,
             last_frame: Instant::now() - MIN_FRAME_TIME,
+            redraw_asked: std::cell::Cell::new(false),
+            present_all: true,
             software_backend: self.software_backend,
         })
     }
@@ -402,6 +409,7 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
         }
     }
     pub(crate) fn request_redraw(&self) {
+        self.redraw_asked.set(true);
         self.window.request_redraw();
     }
 
@@ -425,6 +433,8 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
         match window_event {
             WindowEvent::RedrawRequested => {
                 // Trebuchet: this frame answers every request made before it.
+                let asked = self.redraw_asked.replace(false);
+                let invalid = os_wants_repaint(self.window.deref());
                 self.next_repaint = None;
                 self.last_frame = Instant::now();
                 let size = self.window.inner_size();
@@ -441,7 +451,7 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                 self.input_events.clear();
 
                 let mut screenshots: Vec<egui::UserData> = Vec::new();
-                let full_output = self.egui_context.run_ui(raw_input, |ui| {
+                let mut full_output = self.egui_context.run_ui(raw_input, |ui| {
                     self.egui_app.ui(ui, &mut self.software_backend);
 
                     self.egui_context.viewport(|r| {
@@ -656,20 +666,46 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                     .surface
                     .buffer_mut()
                     .map_err(SoftwareBackendAppError::soft_buffer("softbuffer::Surface::buffer_mut"))?;
-                buffer.fill(0); // CLEAR
 
-                let buffer_ref = &mut BufferMutRef::new(
-                    bytemuck::cast_slice_mut(&mut buffer),
-                    width.get() as usize,
-                    height.get() as usize,
-                );
-
-                self.renderer.render(
-                    buffer_ref,
-                    &clipped_primitives,
-                    &full_output.textures_delta,
-                    full_output.pixels_per_point,
-                );
+                // Trebuchet: the buffer of the window keeps the frame before (softbuffer says so with its age), so
+                // only the tiles that changed are drawn into it and copied to the window. Before, every frame
+                // cleared and filled the whole buffer and copied the whole window, also for a blinking cursor: over
+                // a remote session every copied pixel is looked at and sent again. The whole window is still drawn
+                // for a new buffer (first frame, another size), when Windows asked for the picture (not this
+                // program, or it declared a part of the window invalid: after a remote session connects again, or
+                // when a part that was outside the screen comes into view) and after the window was moved, covered,
+                // hidden or got the focus.
+                let whole = !asked || invalid || self.present_all || buffer.age() != 1 || !self.renderer.is_caching();
+                let (pixels_wide, pixels_tall) = (width.get() as usize, height.get() as usize);
+                let buffer_ref =
+                    &mut BufferMutRef::new(bytemuck::cast_slice_mut(&mut buffer), pixels_wide, pixels_tall);
+                let changed = if whole {
+                    buffer_ref.data.fill([0; 4]); // CLEAR
+                    self.renderer.render(
+                        buffer_ref,
+                        &clipped_primitives,
+                        &full_output.textures_delta,
+                        full_output.pixels_per_point,
+                    );
+                    None
+                } else {
+                    self.renderer.render_to_canvas(
+                        pixels_wide,
+                        pixels_tall,
+                        &clipped_primitives,
+                        &full_output.textures_delta,
+                        full_output.pixels_per_point,
+                    );
+                    if self.renderer.redrew_everything() {
+                        buffer_ref.data.fill([0; 4]);
+                        self.renderer.blit_canvas_to_buffer(buffer_ref);
+                        None
+                    } else {
+                        Some(self.renderer.blit_changes_to_buffer(buffer_ref))
+                    }
+                };
+                // Trebuchet: applied above (egui 0.36 checks in debug builds that no update of a texture is dropped).
+                full_output.textures_delta.clear();
 
                 if !screenshots.is_empty() {
                     // softbuffer pixels are 0x00RRGGBB.
@@ -685,10 +721,36 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                             image: image.clone(),
                         });
                     }
-                    self.window.request_redraw();
+                    // Trebuchet: the frame that hands the picture over, through the frame limit like every other.
+                    self.next_repaint = Some(Instant::now());
                 }
 
-                buffer.present().map_err(SoftwareBackendAppError::soft_buffer("softbuffer::Buffer::present"))?;
+                match changed {
+                    None => {
+                        buffer
+                            .present()
+                            .map_err(SoftwareBackendAppError::soft_buffer("softbuffer::Buffer::present"))?;
+                        self.present_all = false;
+                    }
+                    // Trebuchet: the same picture as before, nothing is copied to the window.
+                    Some(areas) if areas.is_empty() => {}
+                    Some(areas) => {
+                        let areas: Vec<softbuffer::Rect> = areas
+                            .into_iter()
+                            .filter_map(|[x, y, w, h]| {
+                                Some(softbuffer::Rect {
+                                    x: x as u32,
+                                    y: y as u32,
+                                    width: NonZeroU32::new(w as u32)?,
+                                    height: NonZeroU32::new(h as u32)?,
+                                })
+                            })
+                            .collect();
+                        buffer
+                            .present_with_damage(&areas)
+                            .map_err(SoftwareBackendAppError::soft_buffer("softbuffer::Buffer::present_with_damage"))?;
+                    }
+                }
 
                 self.software_backend.last_frame_time = start.map(|a| a.elapsed());
             }
@@ -698,6 +760,24 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                 elwt.exit();
             }
             _ => {
+                // Trebuchet: what Windows shows of the window may be gone or stale after these.
+                if matches!(
+                    window_event,
+                    WindowEvent::Resized(_)
+                        | WindowEvent::ScaleFactorChanged { .. }
+                        | WindowEvent::Moved(_)
+                        | WindowEvent::Occluded(_)
+                        | WindowEvent::Focused(_)
+                        | WindowEvent::ThemeChanged(_)
+                ) {
+                    self.present_all = true;
+                    // And a frame to do it with. A move alone needs none: Windows keeps the picture of the window, and
+                    // declares a part invalid itself when it is missing (see `os_wants_repaint`).
+                    if !matches!(window_event, WindowEvent::Moved(_)) {
+                        let now = Instant::now();
+                        self.next_repaint = Some(self.next_repaint.map_or(now, |earlier| earlier.min(now)));
+                    }
+                }
                 let response = self.egui_winit.on_window_event(self.window.deref(), &window_event);
 
                 if response.repaint {
@@ -1058,8 +1138,27 @@ impl Default for SoftwareBackendAppConfiguration {
 
 const ONE_PIXEL: NonZeroU32 = NonZeroU32::new(1).unwrap();
 
-/// Trebuchet: the shortest time between two frames (30 frames a second at most).
-const MIN_FRAME_TIME: Duration = Duration::from_millis(33);
+/// Trebuchet: Windows has declared a part of the window invalid, so its picture of the window is not what was drawn
+/// last (a request of this program for a frame does not do that, it only asks for a paint message).
+#[cfg(windows)]
+fn os_wants_repaint(window: &Window) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else { return true };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return true };
+    // SAFETY: the handle is the one of the living window; without a rectangle to fill the call only reports whether
+    // there is an update region, and it does not erase anything (last argument 0).
+    unsafe { windows_sys::Win32::Graphics::Gdi::GetUpdateRect(handle.hwnd.get() as _, std::ptr::null_mut(), 0) != 0 }
+}
+
+/// Trebuchet: elsewhere nothing tells reliably that the system lost a part of the picture (an expose event can come
+/// together with a frame this program asked for), so every frame is copied to the window as a whole, as before.
+#[cfg(not(windows))]
+fn os_wants_repaint(_window: &Window) -> bool {
+    true
+}
+
+/// Trebuchet: the shortest time between two frames (40 frames a second at most).
+const MIN_FRAME_TIME: Duration = Duration::from_millis(25);
 
 /// Starts the app.
 pub fn run_app_with_software_backend<T: App>(

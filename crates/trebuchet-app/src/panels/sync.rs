@@ -15,14 +15,18 @@ use trebuchet_data::sync::{
     import_sync_profile,
 };
 
+/// The file menu of the sync lists: it stays above the page while the page scrolls (`panels::pinned`).
+pub fn pinned(ui: &mut Ui, s: &mut AppState) {
+    s.sync_lists.rescan();
+    if let Some(action) = profile_menu::show(ui, s.lang, &s.sync_lists) {
+        profile_menu::act(s, &s.sync_lists, action);
+    }
+}
+
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
     s.sync_lists.rescan();
-    if let Some(action) = profile_menu::show(ui, l, &s.sync_lists) {
-        profile_menu::act(s, &s.sync_lists, action);
-    }
-    ui.add_space(12.0);
     let Some(profile) = s.sync_lists.profile.clone() else {
         if let Some(error) = &s.sync_lists.error {
             widgets::status_card(ui, Tone::Danger.color(p), |ui| {

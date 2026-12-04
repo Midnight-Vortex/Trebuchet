@@ -16,16 +16,18 @@ use trebuchet_data::files::ProfileKind;
 use trebuchet_data::import::{ImportFormat, import_as};
 use trebuchet_steam::Steam;
 
+/// The file menu of the mod lists: it stays above the page while the page scrolls (`panels::pinned`).
+pub fn pinned(ui: &mut Ui, s: &mut AppState) {
+    s.mod_lists.rescan();
+    if let Some(action) = profile_menu::show(ui, s.lang, &s.mod_lists) {
+        profile_menu::act(s, &s.mod_lists, action);
+    }
+}
+
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
     s.mod_lists.rescan();
-    ui.horizontal(|ui| {
-        if let Some(action) = profile_menu::show(ui, l, &s.mod_lists) {
-            profile_menu::act(s, &s.mod_lists, action);
-        }
-    });
-    ui.add_space(10.0);
     let workshop = s.store.paths().workshop_folder();
     let Some(entries) = s.mod_lists.profile.as_ref().map(|x| x.modlist.clone()) else {
         if let Some(error) = &s.mod_lists.error {

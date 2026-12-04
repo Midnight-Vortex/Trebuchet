@@ -7,7 +7,7 @@ use crate::i18n::{Lang, LangExt};
 use crate::profile_menu;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Kind, Tone};
-use egui::{RichText, Ui};
+use egui::{Margin, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use trebuchet_data::ClientProfile;
 use trebuchet_data::client_profile::CLIENT_LOG_FILTERS_DEFAULT;
@@ -41,16 +41,22 @@ pub const CONSOLE_KEYS: [&str; 20] = [
 pub struct GameSavesView {
     save: Option<String>,
     log_filters: String,
+    /// The connection whose password is shown (its row); none after another save was chosen or a row was removed.
+    shown_password: Option<usize>,
+}
+
+/// The file menu of the saves: it stays above the page while the page scrolls (`panels::pinned`).
+pub fn pinned(ui: &mut Ui, s: &mut AppState) {
+    s.client_saves.rescan();
+    if let Some(action) = profile_menu::show(ui, s.lang, &s.client_saves) {
+        profile_menu::act(s, &s.client_saves, action);
+    }
 }
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
     s.client_saves.rescan();
-    if let Some(action) = profile_menu::show(ui, l, &s.client_saves) {
-        profile_menu::act(s, &s.client_saves, action);
-    }
-    ui.add_space(14.0);
     if let Some(error) = &s.client_saves.error {
         widgets::status_card(ui, Tone::Danger.color(p), |ui| {
             ui.label(RichText::new(format!("Failed to load the profile ({error})")).color(p.text));
@@ -62,6 +68,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let selected = s.client_saves.selected.clone();
     if s.game_saves.save != selected {
         s.game_saves.save = selected.clone();
+        s.game_saves.shown_password = None;
         s.game_saves.log_filters =
             s.client_saves.profile.as_ref().map(|x| x.log_filters.join("\n")).unwrap_or_default();
     }
@@ -175,7 +182,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         }
     });
     section(ui, icon::PLUGS_CONNECTED, Tone::Purple, l.t("Server-Verbindungen", "Server connections"), |ui| {
-        changed |= connections(ui, l, &mut v.client_connections);
+        changed |= connections(ui, l, &mut v.client_connections, &mut s.game_saves.shown_password);
     });
     if changed {
         // The original saves the profile on every change (WhenFieldChanged(SaveProfile)).
@@ -207,7 +214,12 @@ fn int(ui: &mut Ui, l: Lang, f: Field<'_>, value: &mut i32, (min, max, step): (i
 
 /// The server connections of the save (`ClientConnectionListView`): name, address, port and password; every edit
 /// is saved, rows can be added and removed.
-fn connections(ui: &mut Ui, l: Lang, list: &mut Vec<trebuchet_data::ClientConnection>) -> bool {
+fn connections(
+    ui: &mut Ui,
+    l: Lang,
+    list: &mut Vec<trebuchet_data::ClientConnection>,
+    shown_password: &mut Option<usize>,
+) -> bool {
     let p = Palette::current(ui.ctx());
     let mut changed = false;
     let mut remove = None;
@@ -222,27 +234,65 @@ fn connections(ui: &mut Ui, l: Lang, list: &mut Vec<trebuchet_data::ClientConnec
             .color(p.text_muted),
         );
     }
-    egui::Grid::new("client-connections").num_columns(5).spacing([10.0, 8.0]).show(ui, |ui| {
-        if !list.is_empty() {
-            for title in [l.t("Name", "Name"), l.t("Adresse", "Address"), "Port", l.t("Passwort", "Password")] {
-                ui.label(RichText::new(title).font(theme::semibold(12.0)).color(p.text_muted));
+    // Columns of fixed widths. In an egui grid a cell only gets the width its column had in the frame before, which
+    // was the width of the title above it: the fields stayed that narrow and cut off what was typed.
+    const GAP: f32 = 10.0;
+    const PORT: f32 = 96.0;
+    const BUTTON: f32 = 34.0;
+    const HEIGHT: f32 = 34.0;
+    // The smallest window (960 wide) leaves about 620 for a row: 300 keeps every field and both buttons inside it.
+    let free = (ui.available_width() - PORT - 2.0 * BUTTON - 5.0 * GAP).max(300.0);
+    let name = (free * 0.36).min(280.0);
+    let address = (free * 0.36).min(280.0);
+    let password = (free * 0.28).min(220.0);
+    if !list.is_empty() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let titles = [
+                (l.t("Name", "Name"), name),
+                (l.t("Adresse (IP)", "Address (IP)"), address),
+                ("Port", PORT),
+                (l.t("Passwort", "Password"), password),
+            ];
+            for (title, width) in titles {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 16.0), egui::Sense::hover());
+                ui.painter().text(
+                    rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    title,
+                    theme::semibold(12.0),
+                    p.text_muted,
+                );
             }
-            ui.end_row();
-        }
-        for (i, c) in list.iter_mut().enumerate() {
-            changed |= ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(180.0)).changed();
-            changed |= ui.add(egui::TextEdit::singleline(&mut c.ip_address).desired_width(160.0)).changed();
-            changed |= ui.add(egui::DragValue::new(&mut c.port).range(0..=65535)).changed();
-            changed |=
-                ui.add(egui::TextEdit::singleline(&mut c.password).password(true).desired_width(140.0)).changed();
+        });
+    }
+    for (i, c) in list.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let edit = |text| egui::TextEdit::singleline(text).margin(Margin::symmetric(10, 7));
+            changed |= ui.add_sized([name, HEIGHT], edit(&mut c.name)).changed();
+            changed |= ui.add_sized([address, HEIGHT], edit(&mut c.ip_address).hint_text("127.0.0.1")).changed();
+            changed |= ui.add_sized([PORT, HEIGHT], egui::DragValue::new(&mut c.port).range(0..=65535)).changed();
+            // The password is hidden until its eye is clicked.
+            let shown = *shown_password == Some(i);
+            changed |= ui.add_sized([password, HEIGHT], edit(&mut c.password).password(!shown)).changed();
+            let (eye, tip) = if shown {
+                (icon::EYE_SLASH, l.t("Passwort verbergen", "Hide the password"))
+            } else {
+                (icon::EYE, l.t("Passwort zeigen", "Show the password"))
+            };
+            if widgets::icon_button(ui, eye, tip).clicked() {
+                *shown_password = (!shown).then_some(i);
+            }
             if widgets::icon_button(ui, icon::TRASH, l.tr("Delete")).clicked() {
                 remove = Some(i);
             }
-            ui.end_row();
-        }
-    });
+        });
+    }
     if let Some(i) = remove {
         list.remove(i);
+        // The rows below move up: no other password shows in the place of the removed one.
+        *shown_password = None;
         changed = true;
     }
     ui.add_space(8.0);

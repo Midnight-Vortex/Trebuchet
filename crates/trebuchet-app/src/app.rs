@@ -688,6 +688,7 @@ impl AppState {
         // Sample data: the sample mods in the first mod list, described as Steam would.
         let mut mod_lists = mod_lists;
         let mut sync_lists = sync_lists;
+        let mut client_saves = client_saves;
         let mut mod_details = std::collections::HashMap::new();
         if options.demo {
             if let Some(profile) = mod_lists.profile.as_mut() {
@@ -696,6 +697,14 @@ impl AppState {
             if let Some(profile) = sync_lists.profile.as_mut() {
                 profile.sync_url = "https://steamcommunity.com/sharedfiles/filedetails/?id=3051234567".into();
                 profile.modlist = demo.mods.iter().take(6).map(|m| m.id.to_string()).collect();
+                profile.client_connections = vec![trebuchet_data::ClientConnection {
+                    name: "Clan PvE".into(),
+                    ip_address: "203.0.113.24".into(),
+                    port: 7777,
+                    password: "geheim".into(),
+                }];
+            }
+            if let Some(profile) = client_saves.profile.as_mut() {
                 profile.client_connections = vec![trebuchet_data::ClientConnection {
                     name: "Clan PvE".into(),
                     ip_address: "203.0.113.24".into(),
@@ -952,6 +961,12 @@ impl crate::window::WindowApp for TrebuchetApp {
                 24
             };
             Frame::new().inner_margin(Margin { left: 32, right: 32, top, bottom: 8 }).show(ui, |ui| topbar(ui, state));
+            // Above the scrolling page, so it stays where it is.
+            if panels::has_pinned(state.panel) {
+                Frame::new()
+                    .inner_margin(Margin { left: 32, right: 32, top: 8, bottom: 6 })
+                    .show(ui, |ui| panels::pinned(ui, state));
+            }
             page(ui, state);
         });
 
@@ -1506,9 +1521,9 @@ fn topbar(ui: &mut Ui, s: &mut AppState) {
 }
 
 /// Threads of the runtime behind the window (Steam downloads, the launcher, the bot, the Mod API, pictures): one
-/// per core, at least 2 and at most 8, so background work spreads over the cores instead of queueing on two.
+/// per core of this computer (asked at the start), at least 2, so background work spreads over all of them.
 fn worker_threads() -> usize {
-    std::thread::available_parallelism().map_or(2, usize::from).clamp(2, 8)
+    std::thread::available_parallelism().map_or(2, usize::from).clamp(2, 64)
 }
 
 /// Space below the panel on the page.

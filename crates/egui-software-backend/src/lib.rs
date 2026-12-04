@@ -272,8 +272,9 @@ impl EguiSoftwareRender {
 
         let mut reinit_canvas = self.redraw_everything_this_frame;
 
-        if self.prims_updated_this_frame > 0 {
-            // TODO use tiles
+        // Trebuchet: the tiles say whether anything changed (a primitive drawn anew, or one that is gone). The
+        // counter this looked at before was never set back, so it was true from the first frame on.
+        if self.dirty_tiles.iter().any(|mask| mask & Self::DIRTY_TILE_MASK != 0) {
             reinit_canvas = true;
         }
 
@@ -381,6 +382,76 @@ impl EguiSoftwareRender {
         {
             self.stats.blit_canvas_to_buffer = start.elapsed().as_secs_f32();
         }
+    }
+
+    /// Trebuchet: primitives are cached (see [`Self::with_caching`]), so the tiles that changed are known.
+    pub fn is_caching(&self) -> bool {
+        self.cacheing_enabled
+    }
+
+    /// Trebuchet: the last [`Self::render_to_canvas`] drew everything anew (the first frame, another size).
+    pub fn redrew_everything(&self) -> bool {
+        self.redraw_everything_this_frame
+    }
+
+    /// Trebuchet: brings a buffer that still holds the frame before up to date, writing only the tiles that the
+    /// last [`Self::render_to_canvas`] changed. Returns the areas written as `[x, y, width, height]` in pixels
+    /// (tiles side by side and the same columns in rows below each other are one area); empty when the picture is
+    /// the same as before.
+    ///
+    /// The buffer must hold what [`Self::blit_canvas_to_buffer`] or this function left in it for the frame before
+    /// (the canvas over black), at the same size. After [`Self::redrew_everything`] use
+    /// [`Self::blit_canvas_to_buffer`] on a cleared buffer instead.
+    pub fn blit_changes_to_buffer(&mut self, buffer: &mut BufferMutRef) -> Vec<[usize; 4]> {
+        let width = self.canvas.width;
+        let height = self.canvas.height;
+        let mut changed: Vec<[usize; 4]> = Vec::new();
+        if self.canvas.data.is_empty() {
+            return changed;
+        }
+        assert_eq!(self.canvas.data.len(), width * height);
+        assert_eq!(buffer.data.len(), width * height);
+        let [tiles_x, tiles_y] = self.tiles_dim;
+        // The areas that end at the row of tiles above (their places in `changed`): only they can grow downwards.
+        let mut above: Vec<usize> = Vec::new();
+        let mut ending: Vec<usize> = Vec::new();
+        for tile_y in 0..tiles_y {
+            let y_start = tile_y * TILE_SIZE;
+            let y_end = (y_start + TILE_SIZE).min(height);
+            // The tiles of the run of changed tiles being walked: first and one past the last.
+            let mut run: Option<(usize, usize)> = None;
+            for tile_x in 0..=tiles_x {
+                let mask = if tile_x < tiles_x { self.dirty_tiles[tile_x + tile_y * tiles_x] } else { 0 };
+                if mask & Self::DIRTY_TILE_MASK != 0 {
+                    let x_start = tile_x * TILE_SIZE;
+                    let x_end = (x_start + TILE_SIZE).min(width);
+                    for y in y_start..y_end {
+                        buffer.get_mut_span(x_start, x_end, y).fill([0; 4]);
+                    }
+                    if mask & Self::OCCUPIED_TILE_MASK != 0 {
+                        dispatch_simd_impl!(self.simd_impl, |simd_impl| self
+                            .blit_tile(simd_impl, buffer, x_start, y_start, x_end, y_end, 0));
+                    }
+                    run = Some((run.map_or(tile_x, |(first, _)| first), tile_x + 1));
+                } else if let Some((first, end)) = run.take() {
+                    let x = first * TILE_SIZE;
+                    let w = (end * TILE_SIZE).min(width) - x;
+                    match above.iter().copied().find(|&at| changed[at][0] == x && changed[at][2] == w) {
+                        Some(at) => {
+                            changed[at][3] += y_end - y_start;
+                            ending.push(at);
+                        }
+                        None => {
+                            ending.push(changed.len());
+                            changed.push([x, y_start, w, y_end - y_start]);
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut above, &mut ending);
+            ending.clear();
+        }
+        changed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1116,5 +1187,82 @@ impl<'a> BufferRef<'a> {
     #[inline(always)]
     pub fn get_ref(&self, x: usize, y: usize) -> &[u8; 4] {
         &self.data[x + y * self.width]
+    }
+}
+
+/// Trebuchet: drawing only what changed gives the same picture as drawing everything.
+#[cfg(test)]
+mod trebuchet_tests {
+    use super::*;
+    use egui::epaint::{ClippedPrimitive, Mesh, Primitive};
+    use egui::{Color32, Rect, pos2};
+
+    const WIDTH: usize = 400;
+    const HEIGHT: usize = 300;
+
+    fn filled(x: f32, y: f32, w: f32, h: f32, color: Color32) -> ClippedPrimitive {
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(Rect::from_min_size(pos2(x, y), vec2(w, h)), color);
+        ClippedPrimitive {
+            clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDTH as f32, HEIGHT as f32)),
+            primitive: Primitive::Mesh(mesh),
+        }
+    }
+
+    /// The font texture of egui (solid colours take its white pixel).
+    fn white_texture() -> egui::TexturesDelta {
+        let mut delta = egui::TexturesDelta::default();
+        let image = egui::ColorImage::filled([8, 8], Color32::WHITE);
+        delta
+            .set
+            .entry(egui::TextureId::default())
+            .or_default()
+            .push(egui::epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR));
+        delta
+    }
+
+    /// The whole picture of the last frame of `renderer`, drawn into a cleared buffer.
+    fn whole(renderer: &mut EguiSoftwareRender) -> Vec<[u8; 4]> {
+        let mut pixels = vec![[0; 4]; WIDTH * HEIGHT];
+        renderer.blit_canvas_to_buffer(&mut BufferMutRef::new(&mut pixels, WIDTH, HEIGHT));
+        pixels
+    }
+
+    #[test]
+    fn only_the_changed_tiles_are_written_and_the_picture_is_the_same() {
+        let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let back = filled(0.0, 0.0, WIDTH as f32, HEIGHT as f32, Color32::from_rgb(20, 20, 24));
+        let first = [back.clone(), filled(10.0, 10.0, 40.0, 30.0, Color32::RED)];
+        let mut textures = white_texture();
+        renderer.render_to_canvas(WIDTH, HEIGHT, &first, &textures, 1.0);
+        // Applied (egui checks in debug builds that no update of a texture is dropped).
+        textures.clear();
+        assert!(renderer.redrew_everything(), "the first frame draws everything");
+        // The buffer of the window after the first frame.
+        let mut window = whole(&mut renderer);
+        assert_eq!(window[15 + 15 * WIDTH], [0, 0, 255, 255], "red, as blue-green-red");
+
+        // The same frame again: nothing is written.
+        renderer.render_to_canvas(WIDTH, HEIGHT, &first, &Default::default(), 1.0);
+        assert!(!renderer.redrew_everything());
+        let before = window.clone();
+        assert!(renderer.blit_changes_to_buffer(&mut BufferMutRef::new(&mut window, WIDTH, HEIGHT)).is_empty());
+        assert_eq!(window, before);
+
+        // The red box is gone, a half transparent green one came further down: two places changed.
+        let second = [back.clone(), filled(300.0, 200.0, 50.0, 90.0, Color32::from_rgba_unmultiplied(0, 255, 0, 128))];
+        renderer.render_to_canvas(WIDTH, HEIGHT, &second, &Default::default(), 1.0);
+        let areas = renderer.blit_changes_to_buffer(&mut BufferMutRef::new(&mut window, WIDTH, HEIGHT));
+        assert_eq!(window, whole(&mut renderer), "the same picture as drawn anew");
+        assert_ne!(window, before);
+        // The tile of the box that went (64 pixels a tile), and the tiles of the new one as one area down to the
+        // bottom of the picture.
+        assert_eq!(areas, vec![[0, 0, 64, 64], [256, 192, 128, 108]]);
+
+        // Everything gone: the tiles are cleared, also where nothing is drawn any more.
+        renderer.render_to_canvas(WIDTH, HEIGHT, &[], &Default::default(), 1.0);
+        let areas = renderer.blit_changes_to_buffer(&mut BufferMutRef::new(&mut window, WIDTH, HEIGHT));
+        assert_eq!(areas, vec![[0, 0, WIDTH, HEIGHT]]);
+        assert!(window.iter().all(|pixel| *pixel == [0; 4]));
     }
 }

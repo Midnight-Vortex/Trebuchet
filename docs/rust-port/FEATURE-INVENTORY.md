@@ -278,7 +278,7 @@ Build settings in every project: `TreatWarningsAsErrors`, `Deterministic`. Trebu
 4. If auto-connecting: validate IP and port, then write `Game.ini` `[SavedServers] LastConnected=ip:port`, `LastPassword=...` and `[SavedCoopData] StartedListenServerSession=False`.
 5. Check mod compatibility with the edition (§2).
 6. Write the mod list file `%TEMP%\trebuchet-mods-client-<guid>.txt` (resolved paths, one per line; the previous file is deleted; files older than 30 days are swept at first use).
-7. Arguments: `[-xls=ext (PTC)] [-log] [-useallavailablecores] -modlist="<file>" [--continuesession (auto-connect)]`.
+7. Arguments: `[-xls=ext (PTC)] [-log] [-useallavailablecores] -modlist="<file>" [-continuesession (auto-connect; the original passes `--continuesession`, which Enhanced does not take)]`.
 8. Start the binary (BattlEye or plain) with the working directory set to the binary's folder. Then find the real game process: WMI by edition process name, started no earlier than 2 s before the parent, under the client install root (directory-boundary safe), polled for up to 20 s with 25→100 ms backoff.
 9. Apply priority and affinity (see §5).
 

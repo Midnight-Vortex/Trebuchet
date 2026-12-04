@@ -17,6 +17,15 @@ Trebuchet uses egui 0.36.
   - `ViewportCommand::Screenshot` answers with the drawn picture.
   - A frame egui asks for "in n seconds" is drawn then, not at once (a clock that asked for a frame a second drew
     frames without end).
-  - At most 30 frames a second (nothing else limits a window drawn by the CPU).
+  - At most 40 frames a second (nothing else limits a window drawn by the CPU).
+  - Only what changed is copied to the window (`EguiSoftwareRender::blit_changes_to_buffer`, softbuffer's
+    `present_with_damage`), and nothing when the picture stayed the same. Before, every frame cleared and filled the
+    whole buffer and copied the whole window. The whole window is drawn for a new buffer, when Windows declared a
+    part of the window invalid (`GetUpdateRect`) and after it was moved, covered or got the focus. Only on Windows:
+    elsewhere every frame is still copied as a whole.
+  - Texture updates are cleared once applied (egui 0.36 checks that in debug builds).
+- Renderer (`src/lib.rs`): the canvas is put together again when a tile changed (the counter looked at before was
+  never set back); a test compares drawing the changes with drawing everything.
+- Trebuchet turns the `rayon` feature on: primitives and tiles are drawn on every core.
 - Left out: the tests, examples and the `test_render` feature (they need egui_kittest and reference pictures).
 - Formatted with the rustfmt settings of this workspace.

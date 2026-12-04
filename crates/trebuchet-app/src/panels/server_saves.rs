@@ -30,14 +30,18 @@ pub struct ServerSavesView {
     pub network: super::server_network::NetworkView,
 }
 
+/// The file menu of the saves: it stays above the page while the page scrolls (`panels::pinned`).
+pub fn pinned(ui: &mut Ui, s: &mut AppState) {
+    s.server_saves.rescan();
+    if let Some(action) = profile_menu::show(ui, s.lang, &s.server_saves) {
+        profile_menu::act(s, &s.server_saves, action);
+    }
+}
+
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
     s.server_saves.rescan();
-    if let Some(action) = profile_menu::show(ui, l, &s.server_saves) {
-        profile_menu::act(s, &s.server_saves, action);
-    }
-    ui.add_space(14.0);
     if let Some(error) = &s.server_saves.error {
         widgets::status_card(ui, Tone::Danger.color(p), |ui| {
             ui.label(RichText::new(format!("Failed to load the profile ({error})")).color(p.text));
