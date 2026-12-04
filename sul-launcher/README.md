@@ -218,3 +218,14 @@ sul-launcher unter der **GPL v2** (siehe LICENSE.txt im Hauptordner des Reposito
 Der eingebaute Download nutzt die Crates `steamroom` und `steamroom-client` von Lander Brandt
 (https://github.com/landaire/steamroom), lizenziert unter **MIT OR Apache-2.0**; die MIT-Lizenz ist mit der GPL v2
 vereinbar. Die Lizenztexte stehen im Repository von steamroom (die Crate-Pakete selbst enthalten keine).
+
+## Updates von Slingshot
+
+- Quelle: `launcher_update_url` in `defaults.json`, die Verzeichnisanzeige des Download-Ordners auf dem Projekt-Server.
+  Die Version steht im Dateinamen des Setups (`..._0.4.0_x64-setup.exe`); das höchste Setup, das neuer ist als die
+  laufende Fassung, gilt als Update (`src\core\selfupdate.rs`).
+- Ablauf: Suche beim Start, Rückfrage an den Spieler, Download nach `data\downloads`, Setup starten, Slingshot beenden.
+- Eine Prüfsumme veröffentlicht der Server nicht; geprüft werden HTTPS, Größe und der Kopf der Programmdatei.
+- Neue Fassung veröffentlichen: Setup mit höherer Version in den Download-Ordner hochladen, mehr ist nicht nötig.
+- TeamSpeak-Plugin von Hand installiert: Slingshot vergleicht die Dateien mit dem Paket auf dem Server und übernimmt
+  das Plugin als installiert oder meldet ein Update.

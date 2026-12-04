@@ -4,6 +4,7 @@
   "server_port": 7777,
   "discord_url": "https://discord.gg/XWTsSFg9UE",
   "website_url": "https://schattenundlichtrp.de",
+  "launcher_update_url": "https://schattenundlichtrp.de/slingshot/download/",
   "ts3_server": "schattenundlicht",
   "ts3_plugin_url": "https://schattenundlichtrp.de/ts3/conan_exiles-win64.ts3_plugin",
   "ts3_installer_url": "https://files.teamspeak-services.com/releases/client/3.6.2/TeamSpeak3-Client-win64-3.6.2.exe",

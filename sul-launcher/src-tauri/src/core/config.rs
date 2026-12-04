@@ -116,6 +116,8 @@ pub struct Defaults {
     pub server_port: u16,
     pub discord_url: String,
     pub website_url: String,
+    /// Ordner mit den Setups von Slingshot (Verzeichnisanzeige), leer = keine Update-Suche.
+    pub launcher_update_url: String,
     /// TeamSpeak-Server (Adresse oder Kurzname) für ts3server://, leer = nicht verbinden.
     pub ts3_server: String,
     /// Plugin-Paket (.ts3_plugin), leer = kein Plugin.
@@ -134,6 +136,7 @@ impl Default for Defaults {
             server_port: 7777,
             discord_url: String::new(),
             website_url: String::new(),
+            launcher_update_url: String::new(),
             ts3_server: String::new(),
             ts3_plugin_url: String::new(),
             ts3_installer_url: String::new(),

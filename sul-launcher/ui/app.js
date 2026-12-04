@@ -109,6 +109,7 @@ function renderNotices() {
   $("notices").innerHTML = "";
   if (!ov) return;
   if (ov.notice) notice(ov.notice, "");
+  if (ov.update_version && !busy) notice("Slingshot " + ov.update_version + " ist verfügbar (installiert: " + ov.version + ").", "", [{ label: "Aktualisieren", run: runSelfUpdate }]);
   if (ov.game_running) notice("Conan Exiles läuft. Beitreten, Starten und Aktualisieren sind gesperrt, bis das Spiel beendet ist.", "");
   else if (!ov.steam_running) notice("Steam läuft nicht. Steam muss zum Spielen laufen.", "warn", [{ label: "Steam starten", run: () => invoke("start_steam").catch(showError) }]);
   if (ov.setup_hint) notice(ov.setup_hint, "warn", [{ label: "Einstellungen", run: openSettings }]);
@@ -124,6 +125,26 @@ function renderNotices() {
   for (const w of runWarnings) notice(w, "");
 }
 
+// ---------- Update von Slingshot ----------
+let updateAsked = false;   // die Rückfrage kam in dieser Sitzung schon
+async function runSelfUpdate() {
+  if (!ov || !ov.update_version || busy) return;
+  const version = ov.update_version;   // genau diese Fassung wird bestätigt und installiert
+  const text = "Slingshot " + version + " ist verfügbar (installiert: " + ov.version + ").\n\n"
+    + "Jetzt herunterladen und installieren? Slingshot wird dafür kurz beendet und startet danach neu. Einstellungen und Mods bleiben erhalten.";
+  if (!(await confirmBox(text, "Aktualisieren", "Später"))) return;
+  if (busy) return;
+  startTask("self_update", { version }, "Update wird gesucht …");
+}
+async function updateCheck() {
+  try { await invoke("update_check"); } catch (e) { /* nur Anzeige */ }
+  await refresh();
+  if (ov && ov.update_version && !updateAsked && !busy && !ov.game_running) {
+    updateAsked = true;
+    await runSelfUpdate();
+  }
+}
+
 // ---------- TeamSpeak ----------
 function renderTsNotices() {
   const t = ov.ts;
@@ -134,6 +155,13 @@ function renderTsNotices() {
     if (tsAwaitInstall) acts.push({ label: "Erneut prüfen", run: refresh });
     const text = ov.settings.ts_dir && t.error ? t.error : "TeamSpeak 3 ist nicht installiert. Für den Sprachchat wird es gebraucht.";
     notice(text, "warn", acts);
+  } else if (t.plugin_available && !t.plugin_ok && t.plugin_foreign) {
+    // Von Hand installiert: nur melden, wenn auf dem Server eine andere Fassung liegt.
+    if (t.update === true) {
+      notice("Für das TeamSpeak-Plugin gibt es ein Update. Es wird beim nächsten Spielstart installiert.", "", [
+        { label: "Jetzt aktualisieren", run: () => startTask("ts_plugin", {}, "TeamSpeak-Plugin wird geprüft …") },
+      ]);
+    }
   } else if (t.plugin_available && !t.plugin_ok) {
     notice("Das TeamSpeak-Plugin für den Sprachchat ist nicht installiert.", "warn", [
       { label: "Plugin installieren", run: () => startTask("ts_plugin", {}, "TeamSpeak-Plugin wird geprüft …") },
@@ -152,6 +180,11 @@ function renderTsLine() {
   let text, kind = "";
   if (!t.installed) { text = "TeamSpeak: nicht installiert"; kind = "warn"; }
   else if (!t.plugin_available) { text = "TeamSpeak: installiert"; }
+  else if (!t.plugin_ok && t.plugin_foreign) {
+    if (t.update === true) { text = "TeamSpeak: Plugin installiert, Update verfügbar"; kind = "warn"; }
+    else if (t.remote_error) { text = "TeamSpeak: Plugin installiert (Abgleich mit dem Server nicht möglich)"; }
+    else { text = "TeamSpeak: Plugin installiert (wird geprüft)"; }
+  }
   else if (!t.plugin_ok) { text = "TeamSpeak: Plugin nicht installiert"; kind = "warn"; }
   else if (t.update === true) { text = "TeamSpeak: Plugin " + t.plugin_version + ", Update verfügbar"; kind = "warn"; }
   else if (t.remote_error) { text = "TeamSpeak: Plugin " + t.plugin_version + " (Server nicht erreichbar)"; }
@@ -173,6 +206,7 @@ function renderTsSettings() {
     info.className = "info err";
   } else {
     let plugin = "nicht installiert";
+    if (!t.plugin_ok && t.plugin_foreign) plugin = "installiert" + (t.update === true ? " (Update verfügbar)" : "");
     if (t.plugin_ok) plugin = t.plugin_version + (t.update === true ? " (Update verfügbar)" : t.update === false ? " (aktuell)" : "");
     info.textContent = "Erkannt: " + t.install_dir + " · Plugin: " + plugin + (t.running ? " · TeamSpeak läuft" : "");
     info.title = "Plugin-Ordner: " + t.plugins_dir;
@@ -193,9 +227,14 @@ function tsAutoPlugin() {
   if (t.plugin_available && !t.plugin_ok) startTask("ts_plugin", {}, "TeamSpeak wurde gefunden, das Plugin wird installiert …");
 }
 
-async function tsCheck() {
-  try { await invoke("ts_check"); } catch (e) { /* nur Anzeige */ }
-  await refresh();
+// Die Prüfungen laufen nacheinander, damit nie ein älteres Ergebnis ein neueres überschreibt.
+let tsChain = Promise.resolve();
+function tsCheck() {
+  tsChain = tsChain.then(async () => {
+    try { await invoke("ts_check"); } catch (e) { /* nur Anzeige */ }
+    await refresh();
+  }).catch(() => {});   // ein Fehler darf die Reihe nicht dauerhaft anhalten
+  return tsChain;
 }
 
 // ---------- Serverstatus (Mod-API) ----------
@@ -447,6 +486,7 @@ async function saveSettings() {
   try {
     await invoke("save_settings", { settings: s });
     settingsMsg("Gespeichert.", true);
+    tsCheck();   // ein anderer TeamSpeak-Ordner braucht einen neuen Abgleich
     ov = await invoke("overview");
     return true;
   } catch (e) {
@@ -481,6 +521,9 @@ listen("finished", async (ev) => {
   busy = false;
   if (askOpen) { askOpen = false; $("modal").classList.add("hidden"); }
   if (currentTask === "ts_installer" && f.ok) tsAwaitInstall = true;
+  // Update nicht gelaufen (andere Fassung, Download-Fehler, inzwischen zurückgezogen): neu suchen, damit der
+  // Hinweis mit Knopf zum Stand auf dem Server passt.
+  const retryUpdate = currentTask === "self_update";
   currentTask = null;
   lastResult = { ok: f.ok, message: f.message };
   runWarnings = f.warnings || [];
@@ -489,6 +532,7 @@ listen("finished", async (ev) => {
   await refresh();
   if (!f.launched) await checkMismatch();
   tsCheck();
+  if (retryUpdate) { try { await invoke("update_check"); } catch (e) { /* nur Anzeige */ } await refresh(); }
 });
 
 listen("game-exited", async () => {
@@ -570,4 +614,5 @@ $("btn-ts-install").onclick = async () => {
   startTask("ts_installer", {}, "TeamSpeak 3 wird heruntergeladen …");
 };
 
-refresh().then(() => { serverCheck(); return checkMismatch(); }).then(tsCheck);
+refresh().then(() => { serverCheck(); return checkMismatch(); }).then(tsCheck).catch(() => {});
+updateCheck();   // unabhängig von den anderen Prüfungen

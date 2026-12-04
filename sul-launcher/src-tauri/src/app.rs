@@ -6,7 +6,7 @@ use crate::core::pipeline::{self, Job, Outcome, Progress, Reporter};
 use crate::core::modlist_source::{self, ServerInfo, Source};
 use crate::core::server_status::{self, ServerView};
 use crate::core::state::State;
-use crate::core::{fsutil, log, mods, procs, source, steam_paths, teamspeak};
+use crate::core::{fsutil, log, mods, procs, selfupdate, source, steam_paths, teamspeak};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
@@ -24,6 +24,10 @@ struct Inner {
     notice: Option<String>,
     /// Letzte Abfrage des Plugin-Servers (ETag/Last-Modified) oder ihr Fehler.
     ts_remote: Option<Result<teamspeak::Remote, String>>,
+    /// Von Hand installiertes Plugin weicht vom Server ab: geprüfter Plugin-Ordner und Version auf dem Server.
+    ts_foreign_update: Option<(PathBuf, String)>,
+    /// Neuere Fassung von Slingshot auf dem Server (update_check).
+    launcher_update: Option<String>,
     /// Letzter Abruf der Quelle für die Statusanzeige (server_check oder Spielen/Aktualisieren): Zusatzfelder der
     /// Mod-API oder der Fehler (ohne Adresse).
     server: Option<Result<Option<ServerInfo>, String>>,
@@ -70,6 +74,8 @@ struct Overview {
     notice: Option<String>,
     version: String,
     ts: TsInfo,
+    /// Neuere Fassung von Slingshot auf dem Server, sonst None.
+    update_version: Option<String>,
     /// Die Exe enthält eine Quelle der Modliste (die Adresse selbst geht nie an die Oberfläche).
     source_set: bool,
     /// Serverstatus aus der Mod-API; None = keine Angaben (Steam-Sammlung, altes Sync-JSON, noch nicht abgerufen).
@@ -95,6 +101,8 @@ struct TsInfo {
     error: String,
     running: bool,
     plugin_ok: bool,
+    /// Das Plugin liegt im Ordner, wurde aber nicht von Slingshot installiert (Version unbekannt).
+    plugin_foreign: bool,
     plugin_version: String,
     plugin_available: bool,
     installer_available: bool,
@@ -103,7 +111,12 @@ struct TsInfo {
     remote_error: String,
 }
 
-fn ts_info(settings: &Settings, state: &State, remote: &Option<Result<teamspeak::Remote, String>>) -> TsInfo {
+fn ts_info(
+    settings: &Settings,
+    state: &State,
+    remote: &Option<Result<teamspeak::Remote, String>>,
+    foreign_update: &Option<(PathBuf, String)>,
+) -> TsInfo {
     let d = Defaults::embedded();
     let spec = teamspeak::InstallerSpec { url: d.ts3_installer_url, size: d.ts3_installer_size, sha256: d.ts3_installer_sha256 };
     let mut info = TsInfo {
@@ -129,6 +142,13 @@ fn ts_info(settings: &Settings, state: &State, remote: &Option<Result<teamspeak:
                     Some(Ok(r)) => info.update = teamspeak::remote_changed(&state.teamspeak, r),
                     Some(Err(e)) => info.remote_error = e.clone(),
                     None => {}
+                }
+            } else if teamspeak::plugin_file_present(&plugins) {
+                info.plugin_foreign = true;
+                match remote {
+                    Some(Err(e)) => info.remote_error = e.clone(),
+                    // Das Ergebnis gilt nur für den Ordner, für den es ermittelt wurde.
+                    _ => info.update = foreign_update.as_ref().filter(|(dir, _)| *dir == plugins).map(|_| true),
                 }
             }
         }
@@ -196,16 +216,26 @@ fn load_inner(data: DataDir, notice: Option<String>) -> Inner {
         let _ = config::save(&data.settings_file(), &settings);
     }
     let state = State::load(&data.state_file());
-    Inner { data, settings, state, busy: false, last_report: None, notice: problem.or(notice), ts_remote: None, server: None }
+    Inner { data, settings, state, busy: false, last_report: None, notice: problem.or(notice), ts_remote: None, ts_foreign_update: None, launcher_update: None, server: None }
 }
 
 #[tauri::command]
 async fn overview(shared: TauriState<'_, Shared>) -> Result<Overview, String> {
-    let (settings, state, data, busy, notice, ts_remote, server) = {
+    let (settings, state, data, busy, notice, ts_remote, ts_foreign, launcher_update, server) = {
         let g = shared.lock();
-        (g.settings.clone(), g.state.clone(), g.data.clone(), g.busy, g.notice.clone(), g.ts_remote.clone(), server_view(&g.server))
+        (
+            g.settings.clone(),
+            g.state.clone(),
+            g.data.clone(),
+            g.busy,
+            g.notice.clone(),
+            g.ts_remote.clone(),
+            g.ts_foreign_update.clone(),
+            g.launcher_update.clone(),
+            server_view(&g.server),
+        )
     };
-    let ts = ts_info(&settings, &state, &ts_remote);
+    let ts = ts_info(&settings, &state, &ts_remote, &ts_foreign);
     let game = steam_paths::effective_game_dir(&settings.game_dir);
     let content = mods::content_dir(&data.mods_dir());
     let rows: Vec<ModRow> = state
@@ -251,6 +281,7 @@ async fn overview(shared: TauriState<'_, Shared>) -> Result<Overview, String> {
         notice,
         version: env!("CARGO_PKG_VERSION").to_string(),
         ts,
+        update_version: launcher_update,
         settings,
         source_set,
         server,
@@ -334,6 +365,7 @@ enum Task {
     Update,
     TsPlugin,
     TsInstaller,
+    SelfUpdate,
 }
 
 #[tauri::command]
@@ -359,6 +391,34 @@ fn ts_installer(app: AppHandle, shared: TauriState<'_, Shared>) -> Result<(), St
     spawn_task(app, &shared, Task::TsInstaller)
 }
 
+/// Lädt das neueste Setup von Slingshot, startet es und beendet Slingshot (nach Zustimmung in der Oberfläche).
+#[tauri::command]
+fn self_update(app: AppHandle, shared: TauriState<'_, Shared>, version: String) -> Result<(), String> {
+    spawn_task_with(app, &shared, Task::SelfUpdate, Some(version))
+}
+
+/// Sucht auf dem Server des Projekts nach einer neueren Fassung von Slingshot; das Ergebnis steht danach in overview.
+#[tauri::command]
+async fn update_check(shared: TauriState<'_, Shared>) -> Result<(), String> {
+    let url = Defaults::embedded().launcher_update_url;
+    if url.trim().is_empty() {
+        return Ok(());
+    }
+    let found = tauri::async_runtime::spawn_blocking(move || selfupdate::check(&url, env!("CARGO_PKG_VERSION")))
+        .await
+        .map_err(|e| e.to_string())?;
+    match found {
+        Ok(update) => {
+            if let Some(u) = &update {
+                log::info(&format!("Update für Slingshot gefunden: {} ({})", u.version, u.file));
+            }
+            shared.lock().launcher_update = update.map(|u| u.version);
+        }
+        Err(e) => log::info(&format!("Update-Suche: {e}")),
+    }
+    Ok(())
+}
+
 /// Antwort auf eine Frage aus dem laufenden Vorgang.
 #[tauri::command]
 fn answer(shared: TauriState<'_, Shared>, yes: bool) {
@@ -379,7 +439,64 @@ async fn ts_check(shared: TauriState<'_, Shared>) -> Result<(), String> {
     if let Err(e) = &remote {
         log::info(&format!("TeamSpeak-Plugin-Server: {e}"));
     }
+    let reachable = remote.is_ok();
     shared.lock().ts_remote = Some(remote);
+    if !reachable {
+        return Ok(());
+    }
+    // Von Hand installiertes Plugin (Slingshot kennt es nicht): einmal mit dem Paket auf dem Server abgleichen.
+    let plugins = {
+        let g = shared.lock();
+        if g.busy {
+            return Ok(());
+        }
+        match teamspeak::detect(&g.settings.ts_dir) {
+            Ok(install) => {
+                let dir = install.plugins_dir();
+                (!teamspeak::installed_ok(&dir, &g.state.teamspeak, false) && teamspeak::plugin_file_present(&dir)).then_some(dir)
+            }
+            Err(_) => None,
+        }
+    };
+    let Some(plugins) = plugins else {
+        shared.lock().ts_foreign_update = None;
+        return Ok(());
+    };
+    let url = Defaults::embedded().ts3_plugin_url;
+    let dir = plugins.clone();
+    let compared = tauri::async_runtime::spawn_blocking(move || teamspeak::compare_foreign(&url, &dir)).await.map_err(|e| e.to_string())?;
+    let mut g = shared.lock();
+    // Hat sich inzwischen etwas geändert (Vorgang läuft oder lief, anderer Ordner, Plugin schon gemerkt), gilt das
+    // Ergebnis nicht mehr; die nächste Prüfung bringt ein neues.
+    let still_foreign = !g.busy
+        && teamspeak::detect(&g.settings.ts_dir).is_ok_and(|i| i.plugins_dir() == plugins)
+        && !teamspeak::installed_ok(&plugins, &g.state.teamspeak, false);
+    if !still_foreign {
+        return Ok(());
+    }
+    match compared {
+        Ok(Ok(adopted)) => {
+            log::info(&format!("TeamSpeak-Plugin {} war schon installiert und ist aktuell", adopted.version));
+            // Die Übersicht vergleicht mit denselben Kennungen, mit denen das Paket geladen wurde.
+            g.ts_remote = Some(Ok(teamspeak::Remote { etag: adopted.etag.clone(), last_modified: adopted.last_modified.clone() }));
+            g.state.teamspeak = adopted;
+            g.ts_foreign_update = None;
+            let file = g.data.state_file();
+            if let Err(e) = g.state.save(&file) {
+                log::error(&e);
+            }
+        }
+        Ok(Err(version)) => {
+            log::info(&format!("TeamSpeak-Plugin ist installiert, auf dem Server liegt Fassung {version}"));
+            g.ts_foreign_update = Some((plugins, version));
+        }
+        Err(e) => {
+            // Nicht geprüft: kein altes Ergebnis stehen lassen und in der Anzeige sagen, dass der Abgleich fehlt.
+            log::info(&format!("TeamSpeak-Plugin-Abgleich: {e}"));
+            g.ts_foreign_update = None;
+            g.ts_remote = Some(Err(e));
+        }
+    }
     Ok(())
 }
 
@@ -406,6 +523,11 @@ async fn server_check(shared: TauriState<'_, Shared>) -> Result<(), String> {
 }
 
 fn spawn_task(app: AppHandle, shared: &Shared, task: Task) -> Result<(), String> {
+    spawn_task_with(app, shared, task, None)
+}
+
+/// confirmed: beim Update von Slingshot die vom Spieler bestätigte Fassung; sie gehört genau diesem Auftrag.
+fn spawn_task_with(app: AppHandle, shared: &Shared, task: Task, confirmed: Option<String>) -> Result<(), String> {
     let (data, mut settings, mut state) = {
         let mut g = shared.lock();
         if g.busy {
@@ -423,6 +545,7 @@ fn spawn_task(app: AppHandle, shared: &Shared, task: Task) -> Result<(), String>
             Task::Update => "Nur aktualisieren gedrückt",
             Task::TsPlugin => "TeamSpeak-Plugin prüfen gedrückt",
             Task::TsInstaller => "TeamSpeak 3 installieren gedrückt",
+            Task::SelfUpdate => "Slingshot aktualisieren bestätigt",
         });
         let reporter = EmitReporter(app.clone());
         let source_url = source::url();
@@ -434,7 +557,9 @@ fn spawn_task(app: AppHandle, shared: &Shared, task: Task) -> Result<(), String>
             Task::Update => pipeline::run(job, pipeline::Mode::Update),
             Task::TsPlugin => pipeline::run_teamspeak_plugin(job),
             Task::TsInstaller => pipeline::run_teamspeak_installer(job),
+            Task::SelfUpdate => pipeline::run_self_update(job, confirmed.as_deref()),
         };
+        let quit = result.as_ref().is_ok_and(|o| o.quit);
         let shared = app.state::<Shared>();
         {
             let mut g = shared.lock();
@@ -465,6 +590,12 @@ fn spawn_task(app: AppHandle, shared: &Shared, task: Task) -> Result<(), String>
         };
         let launched = finished.launched;
         let _ = app.emit("finished", finished);
+        if quit {
+            // Das Setup läuft (ohne Seiten; ein noch laufendes Slingshot beendet es selbst): gleich Platz machen.
+            std::thread::sleep(Duration::from_millis(300));
+            app.exit(0);
+            return;
+        }
         if launched {
             watch_game(app);
         }
@@ -633,6 +764,8 @@ pub fn run() {
             start_steam,
             ts_plugin,
             ts_installer,
+            self_update,
+            update_check,
             ts_check,
             server_check,
             answer

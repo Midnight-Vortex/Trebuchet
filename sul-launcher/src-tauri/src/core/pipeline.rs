@@ -7,7 +7,7 @@ use crate::core::steam_paths::{BATTLEYE_EXE, SHIPPING_EXE};
 use crate::core::workshop::ModDetails;
 use crate::core::teamspeak::{self, Client, Install, PluginJob, PluginReport, PluginStatus};
 use crate::core::modlist_source::ServerInfo;
-use crate::core::{fsutil, ini, launch, log, modlist_source, mods, procs, source, steam_paths, steamcmd, steamroom, workshop};
+use crate::core::{fsutil, ini, launch, log, modlist_source, mods, procs, selfupdate, source, steam_paths, steamcmd, steamroom, workshop};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,6 +49,8 @@ pub struct Outcome {
     pub warnings: Vec<String>,
     pub launched: bool,
     pub settings_changed: bool,
+    /// Slingshot soll sich danach beenden (das Setup des Updates läuft).
+    pub quit: bool,
     /// Ergebnis des Abrufs der Quelle für die Statusanzeige (Zusatzfelder der Mod-API); None = nicht abgerufen.
     #[serde(skip)]
     pub source: Option<Result<Option<ServerInfo>, String>>,
@@ -243,6 +245,34 @@ pub fn run_teamspeak_installer(job: Job) -> Result<Outcome, String> {
         message: "Der TeamSpeak-3-Installer wurde gestartet. Nach der Installation hier erneut prüfen.".into(),
         ..Default::default()
     })
+}
+
+/// Knopf "Slingshot aktualisieren": neuestes Setup laden und starten; Slingshot beendet sich danach.
+pub fn run_self_update(job: Job, confirmed: Option<&str>) -> Result<Outcome, String> {
+    let d = Defaults::embedded();
+    step(&job, "Update wird gesucht …")?;
+    let Some(update) = selfupdate::check(&d.launcher_update_url, env!("CARGO_PKG_VERSION"))? else {
+        return Ok(Outcome { message: "Slingshot ist aktuell.".into(), ..Default::default() });
+    };
+    // Der Spieler hat genau eine Fassung bestätigt; liegt inzwischen eine andere vor, wird neu gefragt.
+    if confirmed != Some(update.version.as_str()) {
+        return Err(format!("Inzwischen liegt Slingshot {} vor. Bitte das Update erneut bestätigen.", update.version));
+    }
+    let text = format!("Slingshot {} wird heruntergeladen …", update.version);
+    step(&job, &text)?;
+    let mut last: Option<Instant> = None;
+    let path = selfupdate::download(&update, &job.data.downloads_dir(), job.cancel, &mut |done, total| {
+        let now = Instant::now();
+        if (total == 0 || done < total) && last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(200)) {
+            return;
+        }
+        last = Some(now);
+        job.reporter.progress(&Progress { text: text.clone(), bytes_done: done, bytes_total: total, busy: total == 0, ..Default::default() });
+    })?;
+    step(&job, "Setup wird gestartet …")?;
+    selfupdate::run_setup(&path)?;
+    log::info(&format!("Update {} gestartet: {}", update.version, path.display()));
+    Ok(Outcome { message: format!("Slingshot {} wird installiert und startet danach neu.", update.version), quit: true, ..Default::default() })
 }
 
 /// Engine.ini (Mods direkt einbinden) und, mit Serververbindung, Game.ini (letzte Verbindung) schonend setzen.

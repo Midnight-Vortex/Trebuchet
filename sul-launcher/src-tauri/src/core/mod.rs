@@ -12,6 +12,7 @@ pub mod modlist_source;
 pub mod mods;
 pub mod pipeline;
 pub mod procs;
+pub mod selfupdate;
 pub mod server_status;
 pub mod source;
 pub mod state;

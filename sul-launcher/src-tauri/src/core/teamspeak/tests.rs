@@ -499,3 +499,30 @@ fn live_teamspeak_plugin() {
     assert_eq!(rep.status, PluginStatus::Current);
     assert!(!rep.downloaded, "zweiter Lauf ohne erneuten Download");
 }
+
+#[test]
+fn plugin_installed_by_hand_is_adopted_or_reported_as_outdated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("TS3Client").join("plugins");
+    fs::create_dir_all(&dir).unwrap();
+    assert!(!plugin_file_present(&dir));
+    fs::write(dir.join(PLUGIN_FILE), b"DLL-1").unwrap();
+    assert!(plugin_file_present(&dir));
+    let srv = serve(package("8.0.26", "win64", b"DLL-1"), "e1");
+
+    // Gleich wie auf dem Server: Stand übernehmen, ohne zu fragen, zu schließen oder zu kopieren.
+    let adopted = compare_foreign(&srv.url, &dir).unwrap().unwrap();
+    assert_eq!((adopted.version.as_str(), adopted.etag.as_str()), ("8.0.26", "\"e1\""));
+    assert!(installed_ok(&dir, &adopted, true));
+    let client = FakeClient::default();
+    *client.running.lock().unwrap() = true;
+    let mut st = PluginState::default();
+    let (rep, asked) = run(&srv.url, &dir, &client, false, &mut st);
+    assert_eq!(rep.status, PluginStatus::Current, "{:?}", rep.warnings);
+    assert!(!rep.first_install && rep.warnings.is_empty() && asked == 0);
+    assert_eq!(st, adopted);
+
+    // Andere Fassung auf dem Server: die neue Version wird gemeldet.
+    fs::write(dir.join(PLUGIN_FILE), b"DLL-0").unwrap();
+    assert_eq!(compare_foreign(&srv.url, &dir).unwrap(), Err("8.0.26".to_string()));
+}

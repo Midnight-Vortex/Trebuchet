@@ -361,6 +361,64 @@ fn rel_to_path(dir: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(dir.to_path_buf(), |p, part| p.join(part))
 }
 
+/// Datei des Plugins von Schatten und Licht im Plugin-Ordner.
+pub const PLUGIN_FILE: &str = "conan_exiles.dll";
+
+/// Liegt das Plugin im Ordner, auch wenn Slingshot es nicht selbst installiert hat (z. B. per Doppelklick auf das Paket)?
+pub fn plugin_file_present(plugins_dir: &Path) -> bool {
+    plugins_dir.join(PLUGIN_FILE).is_file()
+}
+
+/// Stimmen alle Dateien des Pakets schon mit dem Ordner überein, wird das Plugin als installiert übernommen
+/// (kein Kopieren, kein Schließen von TeamSpeak). Vergleicht jede Datei des Pakets genau einmal mit dem Ordner: Ok(Some(Stand)) = alles gleich, Ok(None) = eine Datei
+/// fehlt oder ist anders, Err = eine Datei ließ sich nicht lesen (kein bestätigter Unterschied).
+pub fn compare_package(plugins_dir: &Path, package: &Package, remote: &Remote, package_sha: &str) -> Result<Option<PluginState>, String> {
+    if package.files.is_empty() {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    for (rel, data) in &package.files {
+        let path = rel_to_path(plugins_dir, rel);
+        let mut f = match fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{} kann nicht gelesen werden: {e}", path.display())),
+        };
+        let mut h = Sha256::new();
+        std::io::copy(&mut f, &mut h).map_err(|e| format!("{} kann nicht gelesen werden: {e}", path.display()))?;
+        let sha = sha256_hex(data);
+        if hex(&h.finalize()) != sha {
+            return Ok(None);
+        }
+        files.push(InstalledFile { path: rel.clone(), size: data.len() as u64, sha256: sha });
+    }
+    Ok(Some(PluginState {
+        version: package.info.version.clone(),
+        etag: remote.etag.clone(),
+        last_modified: remote.last_modified.clone(),
+        package_sha256: package_sha.to_string(),
+        plugins_dir: plugins_dir.to_string_lossy().into_owned(),
+        files,
+        hint_shown: true,
+    }))
+}
+
+/// Abgleich eines fremd installierten Plugins mit dem Server: Ok(Ok(Stand)) = gleich wie auf dem Server (übernehmen),
+/// Ok(Err(Version)) = auf dem Server liegt eine andere Fassung.
+pub fn compare_foreign(url: &str, plugins_dir: &Path) -> Result<Result<PluginState, String>, String> {
+    // Kennungen (ETag/Last-Modified) aus derselben Antwort wie die Dateien, damit beides zur selben Fassung gehört.
+    let resp = http::get(url)?;
+    let h = |name: &str| resp.header(name).unwrap_or("").trim().to_string();
+    let remote = Remote { etag: h("ETag"), last_modified: h("Last-Modified") };
+    let mut bytes = Vec::new();
+    resp.into_reader().take(PLUGIN_MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("Antwort unvollständig: {e}"))?;
+    if bytes.len() as u64 > PLUGIN_MAX_BYTES {
+        return Err("Antwort ist zu groß.".into());
+    }
+    let package = read_package(&bytes)?;
+    Ok(compare_package(plugins_dir, &package, &remote, &sha256_hex(&bytes))?.ok_or(package.info.version))
+}
+
 /// Ist das gemerkte Plugin vollständig und unverändert in diesem Ordner? Mit check_hash auch die Prüfsummen.
 pub fn installed_ok(plugins_dir: &Path, st: &PluginState, check_hash: bool) -> bool {
     !st.version.is_empty()
@@ -622,6 +680,23 @@ pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
         }
     };
     let new_version = package.info.version.clone();
+
+    // Von Hand installiert und gleich wie auf dem Server: nur merken.
+    if !installed {
+        match compare_package(job.plugins_dir, &package, &remote, &package_sha) {
+            Ok(Some(adopted)) => {
+                log::info(&format!("TeamSpeak-Plugin {new_version} war schon installiert und ist aktuell"));
+                *st = adopted;
+                return rep;
+            }
+            Ok(None) => {}
+            // Nicht lesbar heißt nicht geprüft: nichts schließen, nichts ersetzen.
+            Err(e) => {
+                failed(&mut rep, false, e);
+                return rep;
+            }
+        }
+    }
 
     // Eine geladene DLL lässt sich nicht ersetzen: TeamSpeak muss dafür zu sein.
     let replaces = package.files.iter().any(|(rel, _)| rel_to_path(job.plugins_dir, rel).exists());
