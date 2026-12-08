@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "boulder"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2358,6 +2358,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2562,6 +2571,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]
@@ -5289,7 +5307,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-app"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5300,6 +5318,7 @@ dependencies = [
  "egui-phosphor",
  "egui_software_backend",
  "image",
+ "mimalloc",
  "regex",
  "reqwest",
  "resvg",
@@ -5327,7 +5346,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-core"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "directories",
  "regex",
@@ -5335,7 +5354,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-data"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "chrono",
  "directories",
@@ -5351,7 +5370,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-discord"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5381,14 +5400,14 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-i18n"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "trebuchet-ini"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "regex",
  "tempfile",
@@ -5398,7 +5417,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-launcher"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5420,7 +5439,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-migrate"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "directories",
  "serde",
@@ -5437,7 +5456,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-modapi"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5460,7 +5479,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-net"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "netdev",
  "regex",
@@ -5475,7 +5494,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-os"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "rustix 1.1.6",
  "tempfile",
@@ -5489,7 +5508,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-steam"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5511,7 +5530,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-support"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "chrono",
  "nu-ansi-term",

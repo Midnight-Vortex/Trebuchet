@@ -31,6 +31,8 @@ eframe.workspace = true
 egui_software_backend = { path = "../egui-software-backend", features = ["rayon"] }
 egui.workspace = true
 egui-phosphor.workspace = true
+# The allocator: the heap of Windows is slow when many threads allocate at once, as drawing a frame does.
+mimalloc = { version = "0.1", default-features = false }
 image = { workspace = true, features = ["jpeg", "gif", "webp"] }
 directories.workspace = true
 anyhow.workspace = true

@@ -13,6 +13,11 @@
 //! ```
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// mimalloc instead of the heap of Windows: a frame drawn by the CPU took about a fifth less time with it (1.5 ms
+/// instead of 1.9 ms on four threads), for about 60 MB more reserved memory.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod app;
 mod crash_window;
 mod demo;
