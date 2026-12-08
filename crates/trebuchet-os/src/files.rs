@@ -108,6 +108,34 @@ pub fn open_folder(dir: &Path) -> io::Result<()> {
     std::process::Command::new(program).arg(dir).spawn().map(|_| ())
 }
 
+/// The address is a web page (`http://` or `https://` without spaces and control characters): the only kind
+/// [`open_web`] gives to the shell, which would start a program or open a file for anything else.
+pub fn is_web_address(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+    rest.is_some_and(|rest| !rest.is_empty()) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// `Utils.OpenWeb`: opens the web page in the browser of the user (through the shell on Windows, `xdg-open` on
+/// Linux). The browser is started and not waited for.
+pub fn open_web(url: &str) -> io::Result<()> {
+    if !is_web_address(url) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a web address: {url}")));
+    }
+    #[cfg(windows)]
+    {
+        crate::win::shell::execute(Path::new(url), "", None)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Err(crate::unsupported("Opening a web page"))
+    }
+}
+
 /// `TrebuchetOsWindows.SetEveryoneAccess`: gives "Everyone" full control on every folder and file **below** `dir`
 /// (not on `dir` itself, as in the C# version). Folders get the entry with object and container inheritance that does
 /// not propagate further, files without inheritance. Links are not followed. Unsupported outside Windows (the C#
@@ -149,6 +177,26 @@ pub fn set_everyone_access(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_addresses_are_opened() {
+        assert!(is_web_address("https://steamcommunity.com/sharedfiles/filedetails/?id=3051234567"));
+        assert!(is_web_address("HTTP://example.org"));
+        for other in
+            ["", "https://", "calc.exe", r"C:\Windows\notepad.exe", "file:///C:/x", "https://a b", "https://a\n"]
+        {
+            assert!(!is_web_address(other), "{other:?}");
+            assert_eq!(open_web(other).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    /// Opens a real page in the browser of this computer: only for a look by hand
+    /// (`cargo test -p trebuchet-os -- --ignored opens_a_page`).
+    #[test]
+    #[ignore = "opens the browser"]
+    fn opens_a_page_in_the_browser() {
+        open_web("https://steamcommunity.com/sharedfiles/filedetails/?id=880454836").unwrap();
+    }
 
     #[test]
     fn exclusive_open_detects_files_in_use() {

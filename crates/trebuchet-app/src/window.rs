@@ -75,6 +75,33 @@ fn frame_tick(ctx: &egui::Context, drawn: Option<std::time::Duration>) {
     }
 }
 
+/// The web pages the frame asked for (`Context::open_url`, a clicked link), taken out of the frame.
+fn take_links(ctx: &egui::Context) -> Vec<String> {
+    ctx.output_mut(|output| {
+        let mut urls = Vec::new();
+        output.commands.retain(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => {
+                urls.push(open.url.clone());
+                false
+            }
+            _ => true,
+        });
+        urls
+    })
+}
+
+/// Opens the web pages the frame asked for in the browser. eframe and egui-winit would do it with their `links`
+/// feature, which is off here: the requests are taken out of the frame, so every button and link works the same with
+/// either renderer.
+fn open_links(ctx: &egui::Context) {
+    for url in take_links(ctx) {
+        match trebuchet_os::files::open_web(&url) {
+            Ok(()) => tracing::info!("Opened in the browser: {url}"),
+            Err(e) => tracing::warn!("The web page {url} could not be opened: {e}"),
+        }
+    }
+}
+
 /// A way to draw the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Renderer {
@@ -106,6 +133,7 @@ impl eframe::App for EframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         frame_tick(ui.ctx(), None);
         self.0.ui(ui);
+        open_links(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -122,6 +150,7 @@ impl egui_software_backend::App for SoftwareApp {
         }
         frame_tick(ui.ctx(), backend.last_frame_time());
         self.0.ui(ui);
+        open_links(ui.ctx());
     }
 
     fn on_exit(&mut self, _ctx: &egui::Context) {
@@ -182,5 +211,19 @@ mod tests {
         assert_eq!(renderer_from(&args(&["--renderer", "opengl"]), Some("software".into())), Some(Renderer::OpenGl));
         assert_eq!(renderer_from(&args(&[]), Some("cpu".into())), Some(Renderer::Software));
         assert_eq!(renderer_from(&args(&[]), Some("nonsense".into())), None);
+    }
+
+    #[test]
+    fn a_page_asked_for_in_a_frame_is_taken_out_and_the_rest_stays() {
+        let ctx = egui::Context::default();
+        let mut taken = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().open_url(egui::OpenUrl::new_tab("https://example.org/?id=1"));
+            ui.ctx().copy_text("kept".into());
+            taken = take_links(ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert_eq!(taken, ["https://example.org/?id=1"]);
+        assert_eq!(output.platform_output.commands, [egui::OutputCommand::CopyText("kept".into())]);
     }
 }
