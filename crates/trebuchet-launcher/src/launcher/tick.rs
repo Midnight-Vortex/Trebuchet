@@ -3,19 +3,23 @@
 //! (`PerformAutomaticRestarts`), `RequiresRestart.txt` (`PerformRequiresRestartCheck`), the external IP
 //! (`PerformExternalIpCheck`) and the enforced process settings (`EnforceProcessSettings`).
 
-use super::start::INITIAL_SCAN_MAX_RETRIES;
+use super::start::{INITIAL_SCAN_MAX_RETRIES, join_windows};
 use super::{Launcher, ShutdownTask};
 use crate::backup::perform_shutdown_backup;
+use crate::game_crash::read_game_crash;
 use crate::process::ServerProcess;
 use crate::schedule::{
     auto_restart_min_uptime, in_restart_window, restart_start_times, restart_warning_lead, since_midnight,
 };
+use crate::snapshot::LauncherEvent;
 use crate::state::ProcessState;
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
-use trebuchet_core::constants::FILE_REQUIRES_RESTART;
+use trebuchet_core::constants::{FILE_GAME_LOG, FILE_REQUIRES_RESTART, FOLDER_GAME_SAVE, FOLDER_GAME_SAVE_LOG};
 use trebuchet_data::ServerProfile;
 use trebuchet_data::start_dates::count_starts_since;
 use trebuchet_os::process::{ProcessPriority, clamp_affinity_to};
@@ -126,6 +130,7 @@ impl Launcher {
             client.dispose();
             self.state.borrow_mut().client = None;
             self.state_changed();
+            self.report_game_crash(client.start_utc());
         }
         let mut servers: Vec<(i32, Rc<ServerProcess>)> =
             self.state.borrow().servers.iter().map(|(&i, s)| (i, s.clone())).collect();
@@ -186,6 +191,25 @@ impl Launcher {
             tokio::task::spawn_local(async move { launcher.finish_stopped_server(instance, server, id, done).await });
             self.state_changed();
         }
+    }
+
+    /// The game that started at `started` is gone: when its log ends with a crash, the reason is logged and sent as
+    /// [`LauncherEvent::GameCrashed`] (the window shows it). The log is read off the tick.
+    fn report_game_crash(self: &Rc<Self>, started: DateTime<Utc>) {
+        let client_folder = self.config(|c| c.client_path.clone());
+        if client_folder.trim().is_empty() {
+            return;
+        }
+        let log =
+            join_windows(Path::new(&client_folder), FOLDER_GAME_SAVE).join(FOLDER_GAME_SAVE_LOG).join(FILE_GAME_LOG);
+        let events = self.events.clone();
+        tokio::task::spawn_local(async move {
+            let read = tokio::task::spawn_blocking(move || read_game_crash(&log, started)).await;
+            if let Ok(Some(crash)) = read {
+                warn!("The game crashed: {} (log {})", crash.reason.join(" | "), crash.log.display());
+                let _ = events.send(LauncherEvent::GameCrashed(Arc::new(crash)));
+            }
+        });
     }
 
     /// `FinishStoppedServer`: scripts and backup, then the restart (asked for, or after a crash when the save says so

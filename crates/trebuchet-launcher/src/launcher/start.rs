@@ -55,7 +55,7 @@ pub struct FoundServer {
 }
 
 /// `Path.Combine` with a Windows relative path (`ConanSandbox\Saved`).
-fn join_windows(base: &Path, relative: &str) -> PathBuf {
+pub(crate) fn join_windows(base: &Path, relative: &str) -> PathBuf {
     relative.split('\\').fold(base.to_path_buf(), |path, part| path.join(part))
 }
 

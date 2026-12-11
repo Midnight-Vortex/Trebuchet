@@ -19,11 +19,13 @@
 //! | [`scripts`] | User scripts and the programs of sequences | `Services/ScriptRunner.cs`, `SequenceActionExecuteProcess.cs` |
 //! | [`settings`] | The shared settings | `AppSetup.Config` |
 //! | [`platform`], [`system`] | The world behind traits, and the real implementations | `OsSpecific/*`, `ProcessSafety.cs` ... |
+//! | [`game_crash`] | Why the game ended, from its log | (new) |
 //! | [`clock`], [`state`], [`util`] | Time, small value types, helpers | `ProcessState.cs`, `SequenceProgress.cs` |
 
 pub mod backup;
 pub mod bot;
 pub mod clock;
+pub mod game_crash;
 pub mod guards;
 pub mod handle;
 pub mod launcher;

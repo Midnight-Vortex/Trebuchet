@@ -953,6 +953,64 @@ async fn the_game_client_starts_with_its_save_and_is_watched() {
     .await;
 }
 
+/// The game ends and its log ends with a crash: the reason is sent once, an ordinary end sends nothing.
+#[tokio::test(start_paused = true)]
+async fn a_crash_of_the_game_is_reported_from_its_log() {
+    local(async {
+        let mut h = Harness::new(0, auto_update_status::NEVER);
+        let files = h.launcher.files();
+        files.files.client.save("Me", &trebuchet_data::ClientProfile::default()).unwrap();
+        let uri = files.files.client.reference("Me").uri();
+        h.settings.update(|c| c.selected_client_profile = uri);
+        let binary = h.root.join("client").join("ConanSandbox").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&binary).unwrap();
+        std::fs::write(binary.join(GameEdition::Enhanced.client_bin()), "exe").unwrap();
+        let logs = h.root.join("client").join("ConanSandbox").join("Saved").join("Logs");
+
+        let crashes = |h: &mut Harness| {
+            let mut found = Vec::new();
+            while let Ok(event) = h.events.try_recv() {
+                if let LauncherEvent::GameCrashed(crash) = event {
+                    found.push(crash);
+                }
+            }
+            found
+        };
+        for (log, crashed) in [
+            ("[2026.12.11-15.30.00:000][  0]LogExit: Exiting.\n", false),
+            (
+                "[2026.12.11-15.17.17:386][  0]LogWindows: Error: === Critical error: ===\n\
+                 [2026.12.11-15.17.17:386][  0]LogWindows: Error: Fatal error: [File:X.cpp] [Line: 1]\n\
+                 [2026.12.11-15.17.17:386][  0]LogWindows: Error: ObjectSerializationError: Serial size mismatch\n\
+                 [2026.12.11-15.17.17:386][  0]LogWindows: Error: [Callstack] 0x0 Game.exe!UnknownFunction []\n",
+                true,
+            ),
+        ] {
+            h.launcher.catapult_client(false, None).await.unwrap();
+            assert!(h.launcher.is_client_running());
+            std::fs::create_dir_all(&logs).unwrap();
+            std::fs::write(logs.join("ConanSandbox.log"), log).unwrap();
+            let _ = crashes(&mut h);
+            h.launcher.kill_client().await;
+            assert!(h.tick_until(3, |h| !h.launcher.is_client_running()).await);
+            // The log is read off the tick.
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let found = crashes(&mut h);
+            if crashed {
+                assert_eq!(found.len(), 1, "one report");
+                assert_eq!(found[0].reason, ["ObjectSerializationError: Serial size mismatch"]);
+                assert_eq!(found[0].kind, crate::game_crash::CrashKind::DataMismatch);
+            } else {
+                assert!(found.is_empty(), "an ordinary end is no crash: {found:?}");
+            }
+        }
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn rcon_test_messages_and_broadcasts() {
     local(async {

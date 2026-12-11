@@ -292,6 +292,8 @@ pub enum AppEvent {
     MigrationStatus(Box<crate::panels::migration::MigrationStatus>),
     /// An export or import ended: look again.
     MigrationRefresh,
+    /// The game crashed; its log says why.
+    GameCrashed(std::sync::Arc<trebuchet_launcher::game_crash::GameCrash>),
     /// The network field of a server save (or its RCon test) found something.
     Network(crate::panels::server_network::NetworkEvent),
 }
@@ -345,6 +347,7 @@ impl AppState {
                 }
                 AppEvent::WorkshopPage { request, page } => self.workshop.page_loaded(request, page),
                 AppEvent::Network(event) => self.server_view.network.apply(event),
+                AppEvent::GameCrashed(crash) => crate::operations::show_game_crash(self, crash),
                 AppEvent::ModAdd { list, id } => {
                     self.mod_lists.update_named(&list, |profile| {
                         // Duplicates are ignored (`ModListViewModel.Add`).
@@ -805,7 +808,8 @@ impl AppState {
         if state.catapult {
             tracing::info!("--catapult: every server instance that is not running starts at the first tick");
         }
-        // What the launcher checks (every update check and after each update of mods) is what the mod lists show.
+        // What the launcher checks (every update check and after each update of mods) is what the mod lists show;
+        // a crash of the game is told in a message.
         if let Some(thread) = &state.launcher {
             let mut launcher_events = thread.handle.subscribe_events();
             let (events, ctx) = (state.events.0.clone(), ctx.clone());
@@ -815,6 +819,12 @@ impl AppState {
                     match launcher_events.recv().await {
                         Ok(trebuchet_launcher::LauncherEvent::ModVersionsChecked(mods)) => {
                             if events.send(AppEvent::ModDetails(mods.to_vec())).is_err() {
+                                break;
+                            }
+                            ctx.request_repaint();
+                        }
+                        Ok(trebuchet_launcher::LauncherEvent::GameCrashed(crash)) => {
+                            if events.send(AppEvent::GameCrashed(crash)).is_err() {
                                 break;
                             }
                             ctx.request_repaint();

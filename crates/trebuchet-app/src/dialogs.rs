@@ -877,6 +877,21 @@ impl DialogTexts for Lang {
 
 /// `--demo-dialog <kind>`: a sample of each dialog, for screenshots and trying the look.
 pub fn demo(state: &crate::app::AppState, kind: &str) {
+    if kind == "crash" {
+        use trebuchet_launcher::game_crash::{CrashKind, GameCrash};
+        let crash = GameCrash {
+            reason: vec![
+                "ObjectSerializationError: /Game/Characters/BaseBPCombat (0xCDEAB3F9043ED400) - BP_CollisionComponent_C \
+                 /Game/Characters/BaseBPCombat.BaseBPCombat_C:BP_CollisionComponent_GEN_VARIABLE: Serial size \
+                 mismatch: Expected read size 22, Actual read size 32"
+                    .into(),
+            ],
+            kind: CrashKind::DataMismatch,
+            log: PathBuf::from(r"D:\SteamLibrary\steamapps\common\Conan Exiles\ConanSandbox\Saved\Logs\ConanSandbox.log"),
+        };
+        crate::operations::show_game_crash(state, std::sync::Arc::new(crash));
+        return;
+    }
     let lang = state.lang;
     let kind = kind.to_owned();
     state.spawn(move |dialogs, _events| async move {

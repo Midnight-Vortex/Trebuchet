@@ -921,6 +921,45 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     }
 }
 
+/// The text of the message about a crash of the game: what its log says and what to do about it.
+pub fn game_crash_text(l: Lang, crash: &trebuchet_launcher::game_crash::GameCrash) -> String {
+    use trebuchet_launcher::game_crash::CrashKind;
+    let advice = match crash.kind {
+        CrashKind::DataMismatch => l.t(
+            "Das Spiel hat Daten gelesen, die nicht zu seiner Version passen. Meist ist ein Mod noch für eine ältere \
+             Spielversion gebaut (sein Autor muss ihn neu bauen); seltener sind Spieldateien beschädigt (in Steam \
+             „Dateien auf Fehler überprüfen“). Ein Start ohne Mods zeigt, was davon zutrifft.",
+            "The game read data that does not match its version. Most often a mod was built for an older version of \
+             the game (its author has to rebuild it); less often game files are damaged (\"Verify integrity of game \
+             files\" in Steam). Starting once without mods tells which.",
+        ),
+        CrashKind::Other => l.t(
+            "Startet das Spiel ohne Mods, liegt es an einem Mod der Liste; sonst in Steam die Spieldateien prüfen.",
+            "If the game starts without mods, a mod of the list causes it; otherwise verify the game files in Steam.",
+        ),
+    };
+    format!(
+        "{}\n\n{}\n\n{advice}\n\n{} {}",
+        l.t("Conan Exiles hat sich mit diesem Fehler beendet:", "Conan Exiles ended with this error:"),
+        crash.reason.join("\n"),
+        l.t("Log:", "Log:"),
+        crash.log.display()
+    )
+}
+
+/// Tells about a crash of the game; the folder of its log opens on request.
+pub fn show_game_crash(s: &AppState, crash: std::sync::Arc<trebuchet_launcher::game_crash::GameCrash>) {
+    let l = s.lang;
+    let text = game_crash_text(l, &crash);
+    s.spawn(move |dialogs, _| async move {
+        let title = l.t("Das Spiel ist abgestürzt", "The game crashed");
+        if dialogs.confirm(title, text, l.t("Log-Ordner öffnen", "Open log folder")).await
+            && let Some(folder) = crash.log.parent()
+        {
+            open_folder(folder);
+        }
+    });
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -943,5 +982,21 @@ mod tests {
         std::fs::write(bin.join(GameEdition::Enhanced.client_bin()), "").unwrap();
         assert!(is_client_install_valid(&root, GameEdition::Enhanced));
         assert!(!is_client_install_valid(&root, GameEdition::Legacy));
+    }
+
+    #[test]
+    fn the_crash_message_names_the_error_the_advice_and_the_log() {
+        use trebuchet_launcher::game_crash::{CrashKind, GameCrash};
+        let crash = GameCrash {
+            reason: vec!["ObjectSerializationError: Serial size mismatch".into()],
+            kind: CrashKind::DataMismatch,
+            log: std::path::PathBuf::from(r"D:\Conan\ConanSandbox\Saved\Logs\ConanSandbox.log"),
+        };
+        let text = game_crash_text(Lang::De, &crash);
+        assert!(text.starts_with("Conan Exiles hat sich mit diesem Fehler beendet:\n\nObjectSerializationError"));
+        assert!(text.contains("Ein Start ohne Mods zeigt"));
+        assert!(text.ends_with(r"Log: D:\Conan\ConanSandbox\Saved\Logs\ConanSandbox.log"));
+        let other = GameCrash { kind: CrashKind::Other, ..crash };
+        assert!(game_crash_text(Lang::En, &other).contains("If the game starts without mods"));
     }
 }
