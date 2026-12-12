@@ -93,6 +93,8 @@ pub struct LauncherSnapshot {
     pub servers: Vec<ServerSnapshot>,
     /// The game client, when it runs.
     pub client: Option<ClientSnapshot>,
+    /// The crash window of the game is still open after the game ended (it is closed with the client).
+    pub client_crash_window: bool,
     pub steam_status: SteamStatus,
     pub steam_progress: SteamProgress,
     /// A server update is available (`HasServerUpdate`).

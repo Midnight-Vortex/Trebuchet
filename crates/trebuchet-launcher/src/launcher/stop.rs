@@ -557,12 +557,21 @@ impl Launcher {
         watcher.kill().await;
     }
 
-    /// `KillClient`.
+    /// `KillClient`; also closes the crash window of the game, which outlives a crashed game and looks like it.
     pub async fn kill_client(self: &Rc<Self>) {
         let client = self.state.borrow().client.clone();
         if let Some(client) = client {
             info!("Kill client");
             client.kill().await;
+        }
+        for window in self.find_client_crash_windows() {
+            info!("Close the crash window of the game PID={}", window.pid);
+            if let Err(error) = self.deps.os.kill_tree(window.pid).await {
+                warn!("Could not close the crash window of the game: {error}");
+            }
+        }
+        if std::mem::take(&mut self.state.borrow_mut().client_crash_window) {
+            self.state_changed();
         }
     }
 

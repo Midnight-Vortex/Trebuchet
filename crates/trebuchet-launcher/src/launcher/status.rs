@@ -183,6 +183,7 @@ impl Launcher {
         let snapshot = LauncherSnapshot {
             servers,
             client,
+            client_crash_window: state.client_crash_window,
             steam_status: self.deps.steam.status(),
             steam_progress: self.deps.steam.progress(),
             server_update: state.server_update.need_update(),

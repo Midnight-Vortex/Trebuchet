@@ -187,6 +187,8 @@ pub(crate) struct State {
     pub client: Option<Rc<ClientProcess>>,
     /// The game is being started (`catapult_client`): a second start and the process scan leave it alone.
     pub client_launching: bool,
+    /// The crash window of the game is open (it outlives the crashed game; `Kill` closes it too).
+    pub client_crash_window: bool,
     pub has_catapulted: bool,
     pub tick_counter: u64,
     pub mod_lists_need_update: Vec<ProfileRef>,
@@ -278,6 +280,7 @@ impl Launcher {
                 sequences: HashMap::new(),
                 client: None,
                 client_launching: false,
+                client_crash_window: false,
                 has_catapulted: false,
                 tick_counter: 0,
                 mod_lists_need_update: Vec::new(),

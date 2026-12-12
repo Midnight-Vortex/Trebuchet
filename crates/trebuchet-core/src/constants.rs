@@ -15,6 +15,8 @@ pub const WORKSHOP_CLIENT_APPS: [u32; 2] = [APP_ID_LIVE_CLIENT, APP_ID_PTC_CLIEN
 pub const FILE_CLIENT_BIN: &str = "ConanSandbox.exe";
 pub const FILE_CLIENT_BE_BIN: &str = "ConanSandbox_BE.exe";
 pub const FILE_CLIENT_ENHANCED_BIN: &str = "ConanSandbox-Win64-Shipping.exe";
+/// The crash window the game opens when it crashes (`Engine\Binaries\Win64` of the install); it outlives the game.
+pub const FILE_CRASH_REPORTER_BIN: &str = "CrashReportClient.exe";
 pub const FILE_SERVER_BIN: &str = "ConanSandboxServer-Win64-Shipping.exe";
 pub const FILE_SERVER_PROXY_BIN: &str = "ConanSandboxServer.exe";
 pub const FILE_GAME_LOG: &str = "ConanSandbox.log";

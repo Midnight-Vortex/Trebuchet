@@ -78,6 +78,7 @@ impl Launcher {
         };
         if client_missing || counter % 2 == 0 {
             self.find_existing_client().await;
+            self.scan_client_crash_window();
         }
         if servers_missing || counter % 2 == 0 {
             self.find_existing_servers().await;

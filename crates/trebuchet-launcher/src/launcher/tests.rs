@@ -953,6 +953,27 @@ async fn the_game_client_starts_with_its_save_and_is_watched() {
     .await;
 }
 
+/// The game crashed and its crash window stays open: the snapshot shows it and `Kill` closes it, not the crash
+/// window of another install.
+#[tokio::test(start_paused = true)]
+async fn kill_closes_the_crash_window_the_crashed_game_left() {
+    local(async {
+        let h = Harness::new(0, auto_update_status::NEVER);
+        let engine = h.root.join("client").join("Engine").join("Binaries").join("Win64");
+        let window = h.os.add_process("CrashReportClient.exe", Some(engine.join("CrashReportClient.exe")));
+        let other = h.os.add_process("CrashReportClient.exe", Some(h.root.join("other").join("CrashReportClient.exe")));
+        h.launcher.tick().await;
+        assert!(h.launcher.build_snapshot().client_crash_window, "the crash window counts as the game");
+        h.launcher.kill_client().await;
+        assert!(!h.os.alive(window));
+        assert!(h.os.alive(other), "the crash window of another install stays");
+        assert!(!h.launcher.build_snapshot().client_crash_window);
+        h.launcher.tick().await;
+        assert!(!h.launcher.build_snapshot().client_crash_window);
+    })
+    .await;
+}
+
 /// The game ends and its log ends with a crash: the reason is sent once, an ordinary end sends nothing.
 #[tokio::test(start_paused = true)]
 async fn a_crash_of_the_game_is_reported_from_its_log() {

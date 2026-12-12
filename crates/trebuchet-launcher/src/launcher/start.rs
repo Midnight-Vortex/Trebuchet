@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use tracing::{error, info, warn};
 use trebuchet_core::constants::{
-    FILE_CLIENT_BE_BIN, FILE_GAME_LOG, FILE_SERVER_BIN, FOLDER_GAME_BINARIES, FOLDER_GAME_SAVE, FOLDER_GAME_SAVE_LOG,
+    FILE_CLIENT_BE_BIN, FILE_CRASH_REPORTER_BIN, FILE_GAME_LOG, FILE_SERVER_BIN, FOLDER_GAME_BINARIES,
+    FOLDER_GAME_SAVE, FOLDER_GAME_SAVE_LOG,
 };
 use trebuchet_data::files::{is_profile_locked, parse_client_connection_ref};
 use trebuchet_data::modlist::{mods_from_list, resolve_mod_paths};
@@ -676,6 +677,32 @@ impl Launcher {
         let mut processes = self.deps.os.processes_by_name(self.edition().client_bin());
         processes.sort_by_key(|p| std::cmp::Reverse(p.start));
         processes.into_iter().find(|p| p.pid != 0 && location.matches(p.executable.as_deref()))
+    }
+
+    /// The crash windows of the game (`CrashReportClient.exe` below the client install). The game opens one when it
+    /// crashes and ends; the window stays and looks like the game.
+    pub(crate) fn find_client_crash_windows(&self) -> Vec<ProcessInfo> {
+        let client_folder = self.config(|c| c.client_path.clone());
+        if client_folder.trim().is_empty() {
+            return Vec::new();
+        }
+        let Ok(root) = trebuchet_os::path::full_path(Path::new(&client_folder)) else { return Vec::new() };
+        let location = ExecutableLocation::UnderRoot(root);
+        self.deps
+            .os
+            .processes_by_name(FILE_CRASH_REPORTER_BIN)
+            .into_iter()
+            .filter(|p| p.pid != 0 && location.matches(p.executable.as_deref()))
+            .collect()
+    }
+
+    /// Notes whether a crash window of the game is open (looked for while no game is attached).
+    pub(crate) fn scan_client_crash_window(self: &Rc<Self>) {
+        let open = self.state.borrow().client.is_none() && !self.find_client_crash_windows().is_empty();
+        let changed = std::mem::replace(&mut self.state.borrow_mut().client_crash_window, open) != open;
+        if changed {
+            self.state_changed();
+        }
     }
 
     /// `FindServerProcesses`: the shipping processes of the instances.

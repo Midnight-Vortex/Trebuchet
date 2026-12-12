@@ -967,7 +967,7 @@ fn real_model(s: &mut AppState) -> Model {
     let model = Model {
         servers,
         client: ClientRow {
-            running: client.is_some(),
+            running: client.is_some() || snapshot.client_crash_window,
             uptime: client.and_then(|c| (now - c.started_utc).to_std().ok()),
             cpu: s.dash.cpu.get(&-1).map(|v| v.iter().copied().collect()).unwrap_or_default(),
             ram: s.dash.ram.get(&-1).map(|v| v.iter().copied().collect()).unwrap_or_default(),
