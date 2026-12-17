@@ -232,6 +232,13 @@ fn updates(ui: &mut Ui, s: &mut AppState) {
             &mut config.verify_all,
             false,
         );
+        changed |= fields::toggle(
+            ui,
+            l,
+            Field::new(l.tr("SettingBackupZstd")).text(l.tr("SettingBackupZstdText")),
+            &mut config.backup_zstd,
+            false,
+        );
         if changed {
             s.store.changed(File::Config);
         }

@@ -44,6 +44,11 @@ pub struct Config {
     /// `VerifyAll`.
     #[serde(rename = "VerifyAll")]
     pub verify_all: bool,
+    /// `BackupZstd` (only in the Rust version): backups are packed with Zstandard instead of Deflate, about twice as
+    /// fast and a quarter smaller. The Windows Explorer cannot open such zips; 7-Zip with Zstandard support can.
+    /// Written only when on, so the file stays as the C# app writes it.
+    #[serde(rename = "BackupZstd", skip_serializing_if = "std::ops::Not::not")]
+    pub backup_zstd: bool,
     /// `SelectedClientModlist`: reference (URI or legacy plain name) of the mod list of the client.
     #[serde(rename = "SelectedClientModlist", deserialize_with = "null_as_default")]
     pub selected_client_modlist: String,
@@ -281,6 +286,7 @@ impl Default for Config {
             max_downloads: Self::MAX_DOWNLOADS_DEFAULT,
             server_instance_count: Self::SERVER_INSTANCE_COUNT_DEFAULT,
             verify_all: false,
+            backup_zstd: false,
             selected_client_modlist: String::new(),
             selected_client_profile: String::new(),
             selected_server_modlists: Vec::new(),

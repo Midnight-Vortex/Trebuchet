@@ -822,7 +822,8 @@ impl SequenceHost for Host {
         let folder = files.files.server.directory(&name);
         let now = launcher.now();
         let prefix = format!("Server.{name}");
-        tokio::task::spawn_blocking(move || perform_zip_backup(&backups, &folder, &prefix, max_age, now))
+        let zstd = launcher.config(|c| c.backup_zstd);
+        tokio::task::spawn_blocking(move || perform_zip_backup(&backups, &folder, &prefix, max_age, now, zstd))
             .await
             .map_err(|e| e.to_string())?
             .map(|_| ())

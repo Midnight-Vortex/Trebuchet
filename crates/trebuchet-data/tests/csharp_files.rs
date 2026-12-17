@@ -231,3 +231,13 @@ fn ui_and_sync_files() {
     let profile: SyncProfile = round_trip(&sync);
     assert_eq!(profile.client_connections[0].name, "Home");
 }
+
+#[test]
+fn backup_zstd_is_written_only_when_on() {
+    let mut config = Config::default();
+    assert!(!to_string_indented(&config).unwrap().contains("BackupZstd"));
+    config.backup_zstd = true;
+    let text = to_string_indented(&config).unwrap();
+    assert!(text.contains("\"BackupZstd\": true"));
+    assert!(from_json_str::<Config>(&text).unwrap().backup_zstd);
+}

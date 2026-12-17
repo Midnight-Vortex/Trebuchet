@@ -888,6 +888,8 @@
  "SettingUseAllCoreText": "Supposed to improve performance on machines with lots of cores, unverified. Probably black magic",
  "SettingVerifyAll": "Always Verify Files",
  "SettingVerifyAllText": "When checking for updated files, the system will check its cached data to quickly check if they need to be redownloaded again. By checking this option, you force the system to inspect the files every time. This will make the process of checking for updates much more slow but is usefull to detect corruption. If you suspect corruption, I advise to use the button on the dashboard instead of turning on this setting",
+ "SettingBackupZstd": "Pack Backups with Zstandard",
+ "SettingBackupZstdText": "Packs the zip backups of sequences with Zstandard instead of Deflate: about twice as fast and a quarter smaller. The Windows Explorer cannot open such zips; extract them with a 7-Zip that supports Zstandard (e.g. 7-Zip-zstd).",
  "SkipWaitIfNoPlayers": "Stop waiting as soon as no player is connected (early restart)",
  "Status": "Status",
  "StatusCrashed": "Crashed",

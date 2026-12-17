@@ -664,6 +664,8 @@
  "SettingUseAllCoreText": "Supposé améliorer les performances du jeu (non vérifié)",
  "SettingVerifyAll": "Toujours vérifier les fichiers",
  "SettingVerifyAllText": "Lorsque les fichiers sont mis à jour, le système vérifie les données de cache pour déterminer rapidement s'il a besoin de télécharger le contenu. En activant cette option, vous forcez le système à inspecter les fichiers à chaque fois. Cela rend le procédé de mise à jour bien plus lent, mais est utile pour détecter de potentielles corruptions de données. Si vous soupçonnez que vos fichiers sont corrompus, utilisez plutôt le bouton sur le tableau de bord.",
+ "SettingBackupZstd": "Compresser les sauvegardes avec Zstandard",
+ "SettingBackupZstdText": "Compresse les sauvegardes zip des séquences avec Zstandard au lieu de Deflate : environ deux fois plus rapide et un quart plus petit. L’Explorateur Windows ne peut pas ouvrir ces zips ; utilisez un 7-Zip compatible Zstandard (p. ex. 7-Zip-zstd).",
  "Status": "Statut",
  "StatusCrashed": "Planté",
  "StatusFailed": "Échoué",

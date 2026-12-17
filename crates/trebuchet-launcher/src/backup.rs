@@ -142,13 +142,15 @@ pub fn perform_shutdown_backup(
 
 /// `PerformServerBackup(reference, maxAge)` and `PerformClientBackup`: a zip of the whole save folder at
 /// `<backups>/<prefix>.<unix time>.zip`, written as `.tmp` and renamed; then zips of the prefix older than `max_age`
-/// are deleted. An existing zip of the same second is kept as it is.
+/// are deleted. An existing zip of the same second is kept as it is. `zstd` packs it with Zstandard (level 3) instead of
+/// Deflate: about twice as fast and a quarter smaller, but the Windows Explorer cannot open it.
 pub fn perform_zip_backup(
     backup_folder: &Path,
     save_folder: &Path,
     prefix: &str,
     max_age: TimeDelta,
     now: DateTime<Utc>,
+    zstd: bool,
 ) -> Result<PathBuf, BackupError> {
     fs::create_dir_all(backup_folder)?;
     let file = backup_folder.join(format!("{prefix}.{}.zip", now.timestamp()));
@@ -156,7 +158,7 @@ pub fn perform_zip_backup(
         let mut temporary = file.clone().into_os_string();
         temporary.push(".tmp");
         let temporary = PathBuf::from(temporary);
-        if let Err(error) = write_zip(save_folder, &temporary).and_then(|()| fs::rename(&temporary, &file)) {
+        if let Err(error) = write_zip(save_folder, &temporary, zstd).and_then(|()| fs::rename(&temporary, &file)) {
             let _ = fs::remove_file(&temporary);
             return Err(BackupError::Zip(error.to_string()));
         }
@@ -184,8 +186,8 @@ fn delete_old_backups(folder: &Path, prefix: &str, max_age: TimeDelta, now: Date
 }
 
 /// `ZipFile.CreateFromDirectory`: every file with its path relative to `folder` (`/` separators), empty folders as
-/// folder entries, deflated.
-fn write_zip(folder: &Path, target: &Path) -> io::Result<()> {
+/// folder entries, deflated (or packed with Zstandard).
+fn write_zip(folder: &Path, target: &Path, zstd: bool) -> io::Result<()> {
     use zip::write::SimpleFileOptions;
     let file = File::create(target)?;
     let mut writer = zip::ZipWriter::new(BufWriter::new(file));
@@ -209,7 +211,11 @@ fn write_zip(folder: &Path, target: &Path) -> io::Result<()> {
         let relative = path.strip_prefix(folder).map_err(io::Error::other)?;
         let name = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let mut options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut options = if zstd {
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Zstd).compression_level(Some(3))
+        } else {
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)
+        };
         if let Some(time) = modified.map(|time| DateTime::<Local>::from(time).naive_local()).and_then(|local| {
             use chrono::{Datelike, Timelike};
             zip::DateTime::from_date_and_time(
@@ -342,7 +348,7 @@ mod tests {
             File::options().write(true).open(backups.join(name)).unwrap().set_modified(old).unwrap();
         }
         let now = Utc::now();
-        let zip = perform_zip_backup(&backups, &save, "Server.Main", TimeDelta::days(1), now).unwrap();
+        let zip = perform_zip_backup(&backups, &save, "Server.Main", TimeDelta::days(1), now, false).unwrap();
         assert_eq!(zip, backups.join(format!("Server.Main.{}.zip", now.timestamp())));
         assert!(!backups.join("Server.Main.1.zip").exists(), "old backups of the save are deleted");
         assert!(backups.join("Server.Other.1.zip").exists());
@@ -352,5 +358,23 @@ mod tests {
         names.sort();
         assert_eq!(names, ["Config/Empty/", "Config/Game.ini", "game.db"]);
         assert!(!backups.join(format!("Server.Main.{}.zip.tmp", now.timestamp())).exists());
+    }
+
+    #[test]
+    fn zip_backups_can_be_packed_with_zstandard() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("save");
+        fs::create_dir_all(&save).unwrap();
+        let data = "row of the game database ".repeat(4000);
+        fs::write(save.join("game.db"), &data).unwrap();
+        let backups = dir.path().join("Backups");
+        let zip = perform_zip_backup(&backups, &save, "Server.Main", TimeDelta::days(1), Utc::now(), true).unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(&zip).unwrap()).unwrap();
+        let mut entry = archive.by_name("game.db").unwrap();
+        assert_eq!(entry.compression(), zip::CompressionMethod::Zstd);
+        assert!(entry.compressed_size() < entry.size() / 10);
+        let mut read = String::new();
+        io::Read::read_to_string(&mut entry, &mut read).unwrap();
+        assert_eq!(read, data);
     }
 }

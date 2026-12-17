@@ -888,6 +888,8 @@
  "SettingUseAllCoreText": "Soll (angeblich) bei Rechnern mit vielen Kernen die Leistung verbessern. Ohne Gewähr.",
  "SettingVerifyAll": "Dateien immer prüfen",
  "SettingVerifyAllText": "Bei der Suche nach aktualisierten Dateien prüft das System die zwischengespeicherten Daten, um festzustellen, ob diese erneut heruntergeladen werden müssen. Aktivieren dieser Option zwingt das System, die Dateien jedes Mal zu überprüfen. Dies verlangsamt zwar die Suche nach Updates, ist aber hilfreich, um Beschädigungen zu erkennen. Bei Verdacht auf Beschädigung wird empfohlen, die Schaltfläche im Dashboard zu verwenden, anstatt diese Einstellung zu aktivieren.",
+ "SettingBackupZstd": "Backups mit Zstandard packen",
+ "SettingBackupZstdText": "Packt die Zip-Backups der Sequenzen mit Zstandard statt Deflate: etwa doppelt so schnell und ein Viertel kleiner. Der Windows-Explorer kann solche Zips nicht öffnen; zum Entpacken 7-Zip mit Zstandard-Unterstützung (z. B. 7-Zip-zstd) verwenden.",
  "SkipWaitIfNoPlayers": "Sofort weiter, wenn kein Spieler verbunden ist (früher Neustart)",
  "Status": "Status",
  "StatusCrashed": "Abgestürzt",

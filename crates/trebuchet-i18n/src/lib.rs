@@ -176,10 +176,10 @@ mod tests {
 
     #[test]
     fn tables_load_with_the_counts_of_the_resx_files() {
-        // 0.9.39 had 913; the Mod API of the branch `ModAPI` added 38 (en, de).
-        assert_eq!(EN.len(), 951);
-        assert_eq!(DE.len(), 951);
-        assert_eq!(FR.len(), 723);
+        // 0.9.39 had 913; the Mod API of the branch `ModAPI` added 38 (en, de), the Zstandard backups 2 (en, de, fr).
+        assert_eq!(EN.len(), 953);
+        assert_eq!(DE.len(), 953);
+        assert_eq!(FR.len(), 725);
     }
 
     #[test]
