@@ -277,6 +277,8 @@ impl Launcher {
         instance: i32,
     ) -> Result<StartedProcess, LauncherError> {
         info!("Launching server {name} (instance {instance}, mod list {})", list.uri());
+        let asked = self.now();
+        self.state.borrow_mut().prepare_started.insert(instance, asked);
         let files = self.files();
         if !files.files.server.exists(name) {
             return Err(LauncherError::ProfileNotFound(name.to_string()));
@@ -328,6 +330,13 @@ impl Launcher {
         );
         let launched = self.deps.os.spawn(&spec)?;
         info!("Server parent process started PID={} (server {})", launched.pid, self.instance_label(instance));
+        let now = self.now();
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(asked) = state.prepare_started.remove(&instance) {
+                state.prepare_took.insert(instance, crate::start_analysis::between(asked, now));
+            }
+        }
         let index = usize::try_from(instance).unwrap_or(0);
         let query = RealProcessQuery {
             name: FILE_SERVER_BIN.to_string(),

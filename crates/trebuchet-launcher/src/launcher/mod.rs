@@ -216,6 +216,12 @@ pub(crate) struct State {
     pub background_starts: HashSet<i32>,
     pub launching: HashSet<i32>,
     pub starting_processes: HashSet<i32>,
+    /// When the start of an instance was asked for; replaced by [`State::prepare_took`] once its process runs.
+    pub prepare_started: HashMap<i32, DateTime<Utc>>,
+    /// How long Trebuchet prepared the last start of an instance (update checks, INI files, scripts).
+    pub prepare_took: HashMap<i32, std::time::Duration>,
+    /// The analysis of the last start of each instance.
+    pub start_reports: HashMap<i32, Arc<crate::start_analysis::StartReport>>,
     pub restarts_pending: HashSet<i32>,
     pub manual_stops_utc: HashMap<i32, DateTime<Utc>>,
     pub shutdown_tasks: HashMap<i32, ShutdownTask>,
@@ -308,6 +314,9 @@ impl Launcher {
                 background_starts: HashSet::new(),
                 launching: HashSet::new(),
                 starting_processes: HashSet::new(),
+                prepare_started: HashMap::new(),
+                prepare_took: HashMap::new(),
+                start_reports: HashMap::new(),
                 restarts_pending: HashSet::new(),
                 manual_stops_utc: HashMap::new(),
                 shutdown_tasks: HashMap::new(),
@@ -720,6 +729,7 @@ impl Launcher {
                 self.notify_discord_safe(event.instance, &profile, &message, "", &[]).await;
             }
             ProcessState::Online => {
+                self.analyze_start(event.instance);
                 let build = self.deps.steam.instance_build_id(usize::try_from(event.instance).unwrap_or(0));
                 tracing::info!(
                     "Server {} online (PID {}, build {build})",
@@ -737,6 +747,30 @@ impl Launcher {
             }
             _ => {}
         }
+    }
+
+    /// Measures the start of a server that just answered for the first time: Trebuchet's preparation, the time to
+    /// the answer and what the log of the instance shows (read off the tick); logged and kept for the status.
+    fn analyze_start(self: &Rc<Self>, instance: i32) {
+        let Some(process) = self.process(instance) else { return };
+        let started = process.start_utc();
+        let to_online = crate::start_analysis::between(started, self.now());
+        let prepare = self.state.borrow_mut().prepare_took.remove(&instance);
+        use trebuchet_core::constants::{FILE_GAME_LOG, FOLDER_GAME_SAVE, FOLDER_GAME_SAVE_LOG};
+        let log_path = start::join_windows(&self.instance_path(instance), FOLDER_GAME_SAVE)
+            .join(FOLDER_GAME_SAVE_LOG)
+            .join(FILE_GAME_LOG);
+        let launcher = self.clone();
+        tokio::task::spawn_local(async move {
+            let path = log_path.clone();
+            let log = tokio::task::spawn_blocking(move || crate::start_analysis::read_start_log(&path, started))
+                .await
+                .unwrap_or_default();
+            let report = crate::start_analysis::StartReport { prepare, to_online, log, log_path };
+            tracing::info!("Start of server {}: {}", launcher.instance_label(instance), report.summary());
+            launcher.state.borrow_mut().start_reports.insert(instance, Arc::new(report));
+            launcher.server_status_changed();
+        });
     }
 
     /// The latest change note of a mod (`GetModChange`).

@@ -62,6 +62,8 @@ pub struct ServerStatus {
     pub restart_warning_lead: TimeDelta,
     /// The automatic restarts are paused until then.
     pub paused_until_utc: Option<DateTime<Utc>>,
+    /// Where the last start of the server went (measured when it answered for the first time).
+    pub last_start: Option<Arc<crate::start_analysis::StartReport>>,
 }
 
 /// A server instance in the snapshot: its status and what the dashboard shows besides.

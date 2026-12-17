@@ -92,6 +92,7 @@ impl Launcher {
                 next_scheduled_restart_utc: None,
                 restart_warning_lead: TimeDelta::zero(),
                 paused_until_utc: paused,
+                last_start: state.start_reports.get(&instance).cloned(),
             }
         };
         status.save_name = self.instance_save_name(instance);

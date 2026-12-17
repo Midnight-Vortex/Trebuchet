@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use trebuchet_data::config::is_same_reference;
 use trebuchet_data::files::{ProfileKind, ProfileRef, ProfileStore};
 use trebuchet_data::{ClientProfile, ServerProfile};
+use trebuchet_launcher::start_analysis::{LogPause, StartLog, StartReport, seconds};
 use trebuchet_launcher::{LauncherSnapshot, ProcessState};
 
 /// Samples of the load kept for the sparklines.
@@ -126,6 +127,8 @@ struct ServerRow {
     installed: bool,
     save: Option<usize>,
     modlist: Option<usize>,
+    /// Where the last start of the server went.
+    start: Option<std::sync::Arc<StartReport>>,
 }
 
 /// The game client.
@@ -493,6 +496,61 @@ fn state_label(l: Lang, state: RunState) -> &'static str {
     }
 }
 
+/// The parts of the last start of a server, for the hover text of its start time.
+fn start_details(l: Lang, report: &StartReport) -> String {
+    let mut lines = Vec::new();
+    if let Some(prepare) = report.prepare {
+        lines.push(format!(
+            "{}: {}",
+            l.t("Trebuchet (Update-Prüfung, INI, Skripte)", "Trebuchet (update check, INI, scripts)"),
+            seconds(prepare)
+        ));
+    }
+    lines.push(format!("{}: {}", l.t("Server bis online", "Server until online"), seconds(report.to_online)));
+    match &report.log {
+        Some(StartLog { engine, map, paks, pauses, .. }) => {
+            if let Some(engine) = engine {
+                lines.push(format!("  {}: {}", l.t("Engine und Mods", "Engine and mods"), seconds(*engine)));
+            }
+            if let Some(map) = map {
+                lines.push(format!("  {}: {}", l.t("Karte laden", "Loading the map"), seconds(*map)));
+            }
+            lines.push(format!("  {}: {paks}", l.t("Pak-Dateien", "Pak files")));
+            if !pauses.is_empty() {
+                lines.push(String::new());
+                lines.push(l.t("Längste Pausen im Server-Log:", "Longest pauses in the server log:").to_string());
+                for LogPause { took, next } in pauses {
+                    lines.push(format!("  {}  {} {next}", seconds(*took), l.t("vor", "before")));
+                }
+            }
+        }
+        None => lines.push(l.t("Kein Server-Log zu diesem Start", "No server log of this start").to_string()),
+    }
+    lines.join("\n")
+}
+
+/// A start as the demo shows it.
+fn demo_start_report() -> std::sync::Arc<StartReport> {
+    std::sync::Arc::new(StartReport {
+        prepare: Some(Duration::from_millis(2_400)),
+        to_online: Duration::from_secs(148),
+        log: Some(StartLog {
+            engine: Some(Duration::from_secs(31)),
+            map: Some(Duration::from_secs(97)),
+            logged: Duration::from_secs(140),
+            paks: 214,
+            pauses: vec![
+                LogPause { took: Duration::from_secs(58), next: "LogGameState: Loading buildings from game.db".into() },
+                LogPause {
+                    took: Duration::from_secs(12),
+                    next: "LogModManager: AddCurrentlyLoadedModControllers".into(),
+                },
+            ],
+        }),
+        log_path: std::path::PathBuf::from("ConanSandbox.log"),
+    })
+}
+
 fn server_card(ui: &mut Ui, l: Lang, row: &ServerRow, model: &Model, show_load: bool, acts: &mut Vec<Act>) {
     let p = Palette::current(ui.ctx());
     let (tone, pulse) = state_tone(row.state);
@@ -543,7 +601,17 @@ fn server_card(ui: &mut Ui, l: Lang, row: &ServerRow, model: &Model, show_load: 
                 },
             );
             let uptime = row.uptime.map_or_else(|| "–".into(), |d| demo::duration(l, (d.as_secs() / 60) as u32));
-            metric(ui, w, icon::CLOCK, l.t("Betriebszeit", "Uptime"), &uptime, |_| {});
+            metric(ui, w, icon::CLOCK, l.t("Betriebszeit", "Uptime"), &uptime, |ui| {
+                if let Some(report) = &row.start {
+                    let total = report.prepare.unwrap_or_default() + report.to_online;
+                    ui.label(
+                        RichText::new(format!("{}  {} {}", icon::ROCKET_LAUNCH, l.t("Start", "Start"), seconds(total)))
+                            .font(theme::regular(11.5))
+                            .color(p.text_faint),
+                    )
+                    .on_hover_text(start_details(l, report));
+                }
+            });
             if show_load {
                 let cpu = row.cpu.last().map(|c| format!("{c:.0} %")).unwrap_or_else(|| "–".into());
                 metric(ui, w, icon::CPU, "CPU", &cpu, |ui| {
@@ -811,6 +879,7 @@ fn sample_model(s: &AppState) -> Model {
             update: x.update_needed,
             paused_until: None,
             next_restart: None,
+            start: (x.state == ServerState::Online).then(demo_start_report),
             installed: true,
             save: Some(x.save),
             modlist: Some(x.modlist),
@@ -952,6 +1021,7 @@ fn real_model(s: &mut AppState) -> Model {
                 || list_outdated(&mut s.dash, &s.mod_details, config.instance_modlist(instance)),
             paused_until: status.and_then(|x| x.paused_until_utc).filter(|t| *t > now),
             next_restart: status.and_then(|x| x.next_scheduled_restart_utc),
+            start: status.and_then(|x| x.last_start.clone()),
             installed: status.is_none_or(|x| x.installed),
             save: server_saves.iter().position(|c| c.label == save_name),
             modlist: list_index(&mut s.dash, config.instance_modlist(instance)),

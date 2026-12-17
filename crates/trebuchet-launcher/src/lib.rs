@@ -20,6 +20,7 @@
 //! | [`settings`] | The shared settings | `AppSetup.Config` |
 //! | [`platform`], [`system`] | The world behind traits, and the real implementations | `OsSpecific/*`, `ProcessSafety.cs` ... |
 //! | [`game_crash`] | Why the game ended, from its log | (new) |
+//! | [`start_analysis`] | Where the start of a server went (Trebuchet and its log) | (new) |
 //! | [`clock`], [`state`], [`util`] | Time, small value types, helpers | `ProcessState.cs`, `SequenceProgress.cs` |
 
 pub mod backup;
@@ -36,6 +37,7 @@ pub mod scripts;
 pub mod sequence;
 pub mod settings;
 pub mod snapshot;
+pub mod start_analysis;
 pub mod state;
 pub mod system;
 pub mod tick_loop;

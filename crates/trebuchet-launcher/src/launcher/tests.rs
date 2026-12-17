@@ -224,6 +224,42 @@ async fn a_start_links_the_save_writes_the_ini_and_watches_the_server() {
     .await;
 }
 
+/// The server answers for the first time: its start is measured from Trebuchet's preparation and its log, and the
+/// report is in the status of the instance.
+#[tokio::test(start_paused = true)]
+async fn the_start_of_a_server_is_measured_when_it_goes_online() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.mod_list("Mods", &[111]);
+        h.save(0, "Main", |_| {});
+        h.select(0, "Main", "Mods");
+        h.start(0).await;
+        let logs = h.launcher.files().files.server.directory("Main").join("Logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("ConanSandbox.log"),
+            "[2026.12.17-10.00.00:000][  0]LogInit: Display: Starting Game.\n\
+             [2026.12.17-10.00.30:000][  0]LogModManager: AddCurrentlyLoadedModControllers\n\
+             [2026.12.17-10.01.20:000][  0]LogLoad: Took 50.000 seconds to LoadMap(/Game/Maps/ConanSandbox/ConanSandbox)\n",
+        )
+        .unwrap();
+        assert!(h.launcher.build_snapshot().servers[0].status.last_start.is_none());
+        h.online(0, 0);
+        h.refresh().await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let report = h.launcher.build_snapshot().servers[0].status.last_start.clone().expect("measured");
+        assert!(report.prepare.is_some(), "Trebuchet's own part is measured");
+        let log = report.log.as_ref().expect("the log of this start is read");
+        assert_eq!(log.engine, Some(Duration::from_secs(30)));
+        assert_eq!(log.map, Some(Duration::from_secs(50)));
+        assert_eq!(log.pauses[0].took, Duration::from_secs(50));
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn crash_launcher_checks_a_running_server_without_junction_does_not_block_other_starts() {
     local(async {
