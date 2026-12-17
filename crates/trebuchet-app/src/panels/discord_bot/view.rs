@@ -173,7 +173,7 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, env: &Env) {
 fn save_bar(ui: &mut Ui, panel: &mut Panel, env: &Env) {
     let l = env.l;
     let p = Palette::current(ui.ctx());
-    egui::Area::new(egui::Id::new("discord-bot-save-bar")).anchor(Align2::RIGHT_BOTTOM, vec2(-28.0, -24.0)).show(
+    egui::Area::new(egui::Id::unique("discord-bot-save-bar")).anchor(Align2::RIGHT_BOTTOM, vec2(-28.0, -24.0)).show(
         ui.ctx(),
         |ui| {
             Frame::new()

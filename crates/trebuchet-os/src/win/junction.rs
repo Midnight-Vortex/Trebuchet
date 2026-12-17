@@ -150,7 +150,7 @@ pub(crate) fn create_file_symlink(link: &Path, target: &Path) -> io::Result<()> 
             SYMBOLIC_LINK_FLAG_FILE | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
         )
     };
-    if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn read_target(handle: &OwnedHandle) -> io::Result<Option<PathBuf>> {

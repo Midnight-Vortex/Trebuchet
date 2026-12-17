@@ -261,7 +261,7 @@ pub fn plan_import(locations: &Locations, source: ImportSource) -> Result<Import
                 if entry.is_dir() {
                     continue;
                 }
-                names.push(entry.name().to_owned());
+                names.push(entry.name().map_err(|e| MigrateError::Zip(e.to_string()))?.into_owned());
             }
             if !names.iter().any(|n| n == MANIFEST) {
                 return Err(MigrateError::NotAnExport(path.display().to_string()));
@@ -690,7 +690,7 @@ mod tests {
         let mut archive = zip::ZipArchive::new(File::open(&backup).unwrap()).unwrap();
         let mut found = false;
         for i in 0..archive.len() {
-            found |= archive.by_index(i).unwrap().name().ends_with("Modlists/Main.json");
+            found |= archive.by_index(i).unwrap().name().unwrap().ends_with("Modlists/Main.json");
         }
         assert!(found, "the replaced list is in the backup");
 

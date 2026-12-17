@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 fn render(svg: &Path, size: u32) -> Vec<u8> {
     let data = std::fs::read(svg).unwrap_or_else(|e| panic!("{}: {e}", svg.display()));
-    let tree = usvg::Tree::from_data(&data, &usvg::Options::default()).expect("valid SVG");
+    let tree = usvg::Tree::from_data(&data, &usvg::Options::default(), &usvg::Resolvers::default()).expect("valid SVG");
     let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("size > 0");
     let scale = size as f32 / tree.size().width();
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());

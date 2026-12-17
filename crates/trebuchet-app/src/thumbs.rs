@@ -179,8 +179,8 @@ fn from_cache(dir: &Path, url: &str) -> Option<egui::ColorImage> {
 /// Writes a picture into the cache as PNG (through a temporary file, so a broken write never leaves half a picture).
 fn store(file: &Path, image: &egui::ColorImage) {
     let result = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
-        let [w, h] = image.size;
-        let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        let [w, h] = image.resolution();
+        let rgba: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_raw(w as u32, h as u32, rgba)
             .ok_or_else(|| std::io::Error::other("picture of an unexpected size"))?
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn pictures_become_squares() {
         let image = decode(&png(300, 150)).unwrap();
-        assert_eq!(image.size, [SIZE as usize, SIZE as usize]);
+        assert_eq!(image.resolution(), [SIZE as usize, SIZE as usize]);
         assert!(decode(b"not a picture").is_err());
     }
 
@@ -271,7 +271,7 @@ mod tests {
         let thumbs = Thumbs::new(rt.handle().clone(), Some(dir.path().to_path_buf()));
         let ctx = egui::Context::default();
         let texture = rt.block_on(thumbs.load(&ctx, url)).unwrap();
-        assert_eq!(texture.size(), [SIZE as usize, SIZE as usize]);
+        assert_eq!(texture.resolution(), [SIZE as usize, SIZE as usize]);
     }
 
     // Older versions kept the whole preview: it is made small, kept so and the large file goes.
@@ -282,11 +282,11 @@ mod tests {
         let full = full_cache_file(dir.path(), url);
         std::fs::write(&full, png(640, 360)).unwrap();
         let image = from_cache(dir.path(), url).expect("the old preview");
-        assert_eq!(image.size, [SIZE as usize, SIZE as usize]);
+        assert_eq!(image.resolution(), [SIZE as usize, SIZE as usize]);
         assert!(!full.exists(), "the large file is gone");
         let small = std::fs::read(cache_file(dir.path(), url)).unwrap();
         assert!(small.len() < 40_000, "{} bytes", small.len());
-        assert_eq!(from_cache(dir.path(), url).unwrap().pixels, image.pixels, "read back as it was");
+        assert_eq!(from_cache(dir.path(), url).unwrap().pixels(), image.pixels(), "read back as it was");
     }
 
     #[test]
@@ -313,10 +313,10 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/preview.png");
         let ctx = egui::Context::default();
         let texture = rt.block_on(thumbs.load(&ctx, &url)).unwrap();
-        assert_eq!(texture.size(), [SIZE as usize, SIZE as usize]);
+        assert_eq!(texture.resolution(), [SIZE as usize, SIZE as usize]);
         server.join().unwrap();
         let kept = from_cache(dir.path(), &url).expect("kept for the next start");
-        assert_eq!(kept.size, [SIZE as usize, SIZE as usize]);
+        assert_eq!(kept.resolution(), [SIZE as usize, SIZE as usize]);
         // The server is gone: the second load comes from the cache.
         assert!(rt.block_on(thumbs.load(&ctx, &url)).is_ok());
     }

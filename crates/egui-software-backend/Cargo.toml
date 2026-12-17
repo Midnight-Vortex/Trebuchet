@@ -1,11 +1,11 @@
 # A copy of egui_software_backend 0.0.3 (https://github.com/DGriffin91/egui_software_backend, MIT OR Apache-2.0,
-# see LICENSE-MIT and LICENSE-APACHE), ported from egui 0.34 to the egui 0.36 of Trebuchet. It draws egui with the
+# see LICENSE-MIT and LICENSE-APACHE), ported from egui 0.34 to the egui 0.38 of Trebuchet. It draws egui with the
 # CPU straight into the window (softbuffer) and only redraws what changed: the renderer for computers without a
 # graphics card (Windows Server, virtual machines, remote sessions), where OpenGL is missing and Direct3D is the CPU
 # emulating a GPU. What was changed is listed in README.md.
 [package]
 name = "egui_software_backend"
-description = "A CPU software render backend for egui (copy in the Trebuchet tree, ported to egui 0.36)."
+description = "A CPU software render backend for egui (copy in the Trebuchet tree, ported to egui 0.38)."
 version = "0.0.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -20,19 +20,19 @@ doctest = false
 egui = { workspace = true }
 strength_reduce = "0.2.4"
 constify = "0.0.1"
-# egui 0.36 no longer re-exports it (the same version egui uses).
+# egui no longer re-exports it (since 0.36; the same version egui uses).
 ahash = { version = "0.8", default-features = false, features = ["no-rng", "std"] }
 
 rayon = { version = "1.11.0", optional = true }
 log = { version = "0.4", optional = true }
 winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
-egui-winit = { version = "0.36", default-features = false, optional = true }
+egui-winit = { version = "0.38", default-features = false, optional = true }
 bytemuck = { version = "1.25", optional = true }
 
 # Trebuchet: asks Windows whether it declared a part of the window invalid (see `os_wants_repaint` in src/winit.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
 [features]
 default = ["std", "winit"]

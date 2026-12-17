@@ -51,7 +51,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 # Only for `examples/render_icon.rs`, which turns the SVG icon into ICO/PNG.
-resvg = "0.50"
+resvg = "0.51"
 tempfile.workspace = true
 
 [lints]

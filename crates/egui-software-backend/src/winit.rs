@@ -450,7 +450,7 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                 raw_input.events.extend_from_slice(self.input_events.as_slice());
                 self.input_events.clear();
 
-                let mut screenshots: Vec<egui::UserData> = Vec::new();
+                let mut screenshots: Vec<egui::ScreenshotCallback> = Vec::new();
                 let mut full_output = self.egui_context.run_ui(raw_input, |ui| {
                     self.egui_app.ui(ui, &mut self.software_backend);
 
@@ -604,10 +604,12 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                                 ViewportCommand::MousePassthrough(_) => {
                                     //UNSUPPORTED
                                 }
-                                // Trebuchet: the window as an image, sent back as an event after the frame
+                                // Trebuchet: this window is drawn on every frame it runs, hidden or not.
+                                ViewportCommand::RequestPaintWhileHidden => {}
+                                // Trebuchet: the window as an image, handed to the callback after the frame
                                 // is drawn (`--screenshot`).
-                                ViewportCommand::Screenshot(user_data) => {
-                                    screenshots.push(user_data.clone());
+                                ViewportCommand::Screenshot(callback) => {
+                                    screenshots.push(callback.clone());
                                 }
                                 // Trebuchet: its window has no frame of the system, the edges resize it.
                                 ViewportCommand::BeginResize(direction) => {
@@ -714,12 +716,8 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                         .map(|p| egui::Color32::from_rgb((p >> 16) as u8, (p >> 8) as u8, *p as u8))
                         .collect();
                     let image = Arc::new(egui::ColorImage::new([width.get() as usize, height.get() as usize], pixels));
-                    for user_data in screenshots {
-                        self.input_events.push(egui::Event::Screenshot {
-                            viewport_id: egui::ViewportId::ROOT,
-                            user_data,
-                            image: image.clone(),
-                        });
+                    for callback in screenshots {
+                        callback.complete(image.clone());
                     }
                     // Trebuchet: the frame that hands the picture over, through the frame limit like every other.
                     self.next_repaint = Some(Instant::now());

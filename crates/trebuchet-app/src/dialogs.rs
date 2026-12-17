@@ -397,7 +397,7 @@ impl Dialogs {
         );
         let Some(dialog) = queue.front_mut() else { return };
         let p = Palette::current(ui.ctx());
-        let done = egui::Modal::new(egui::Id::new("trebuchet-dialog"))
+        let done = egui::Modal::new(egui::Id::unique("trebuchet-dialog"))
             .backdrop_color(egui::Color32::from_black_alpha(if p.dark { 150 } else { 110 }))
             .frame(
                 Frame::new()
@@ -967,7 +967,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| dialogs.show(ui, Lang::De));
             // Headless: no renderer takes the font textures.
             output.textures_delta.clear();
-            height = ctx.memory(|m| m.area_rect(egui::Id::new("trebuchet-dialog"))).map_or(0.0, |r| r.height());
+            height = ctx.memory(|m| m.area_rect(egui::Id::unique("trebuchet-dialog"))).map_or(0.0, |r| r.height());
         }
         height
     }

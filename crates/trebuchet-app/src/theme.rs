@@ -280,7 +280,7 @@ fn apply(style: &mut Style, p: &Palette) {
     v.extreme_bg_color = p.well;
     v.text_edit_bg_color = Some(p.well);
     v.faint_bg_color = p.surface;
-    v.code_bg_color = p.well;
+    v.code.bg_color = p.well;
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.danger;
@@ -289,7 +289,8 @@ fn apply(style: &mut Style, p: &Palette) {
     v.selection.stroke = Stroke::new(1.0, p.accent);
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
-    v.striped = false;
+    v.grid.striped = false;
+    v.table.striped = false;
     v.indent_has_left_vline = false;
 
     let radius = CornerRadius::same(9);

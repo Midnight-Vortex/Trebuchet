@@ -883,26 +883,29 @@ impl TrebuchetApp {
     }
 }
 
+/// The screenshot asked for by [`capture_screenshot`] is saved: the window closes.
+static SCREENSHOT_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Asks for a screenshot after a few frames (`frame` counts them), saves it to `path` as PNG and closes the window.
 pub fn capture_screenshot(ui: &Ui, path: &std::path::Path, frame: u32) {
+    use std::sync::atomic::Ordering;
     ui.ctx().request_repaint();
     if frame == 12 {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        let path = path.to_path_buf();
+        let callback = egui::ScreenshotCallback::new(move |image| {
+            let bytes: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            match image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, bytes)
+                .map(|img| img.save(&path))
+            {
+                Some(Ok(())) => tracing::info!("screenshot saved to {}", path.display()),
+                Some(Err(e)) => tracing::error!("cannot save screenshot: {e}"),
+                None => tracing::error!("screenshot has an unexpected size"),
+            }
+            SCREENSHOT_SAVED.store(true, Ordering::Relaxed);
+        });
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
     }
-    let image = ui.input(|i| {
-        i.raw.events.iter().find_map(|e| match e {
-            egui::Event::Screenshot { image, .. } => Some(image.clone()),
-            _ => None,
-        })
-    });
-    if let Some(image) = image {
-        let [w, h] = image.size;
-        let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-        match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|img| img.save(path)) {
-            Some(Ok(())) => tracing::info!("screenshot saved to {}", path.display()),
-            Some(Err(e)) => tracing::error!("cannot save screenshot: {e}"),
-            None => tracing::error!("screenshot has an unexpected size"),
-        }
+    if SCREENSHOT_SAVED.load(Ordering::Relaxed) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
@@ -1592,6 +1595,7 @@ mod tests {
                     unit: egui::MouseWheelUnit::Point,
                     delta: vec2(0.0, -delta),
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                     modifiers: egui::Modifiers::NONE,
                 });
             }

@@ -348,7 +348,7 @@ mod tests {
         assert!(backups.join("Server.Other.1.zip").exists());
         let mut archive = zip::ZipArchive::new(File::open(&zip).unwrap()).unwrap();
         let mut names: Vec<String> =
-            (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().to_string()).collect();
+            (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["Config/Empty/", "Config/Game.ini", "game.db"]);
         assert!(!backups.join(format!("Server.Main.{}.zip.tmp", now.timestamp())).exists());

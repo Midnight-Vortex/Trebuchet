@@ -226,7 +226,7 @@ fn body(ui: &mut Ui, s: &mut AppState, instance: usize, end: f32) {
     }
     // What follows the log (the gap and the send box) as tall as it was in the last frame, so that the panel fits the
     // window exactly and the page has nothing to scroll.
-    let tail_id = egui::Id::new(("console-tail", instance));
+    let tail_id = egui::Id::unique(("console-tail", instance));
     let tail = ui.data(|d| d.get_temp::<f32>(tail_id)).unwrap_or(SEND_BOX_HEIGHT);
     let height = fill_height(ui, end, tail);
     match tab {
@@ -568,7 +568,7 @@ fn send_box(ui: &mut Ui, s: &mut AppState, instance: usize) {
                     segmented(ui, ("console-method", instance), &methods, &mut console.method)
                         .on_hover_text(l.tr("ConsoleMethodTip"));
                 });
-                let id = egui::Id::new(("console-command", instance));
+                let id = egui::Id::unique(("console-command", instance));
                 // Up and Down browse the history while the box has the focus.
                 let mut browsed = false;
                 if ui.memory(|m| m.has_focus(id)) {

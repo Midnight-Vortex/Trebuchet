@@ -515,7 +515,7 @@ fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, allowed: (bool, bool
             p.text_faint
         });
         if can_drag {
-            ui.dnd_drag_source(egui::Id::new(("mod-row", index)), index, |ui| {
+            ui.dnd_drag_source(egui::Id::unique(("mod-row", index)), index, |ui| {
                 ui.label(handle);
             })
             .response

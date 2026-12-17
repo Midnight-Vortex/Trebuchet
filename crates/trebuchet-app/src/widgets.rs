@@ -383,7 +383,7 @@ pub fn segmented(
         slots.push(Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(*w, rect.height() - 6.0)));
         x += w;
     }
-    let id = ui.id().with(id);
+    let id = ui.scope_id().with(id);
     let target = slots[(*selected).min(slots.len() - 1)];
     let left = ui.ctx().animate_value_with_time(id.with("x"), target.left(), 0.15);
     let width = ui.ctx().animate_value_with_time(id.with("w"), target.width(), 0.15);
@@ -607,5 +607,5 @@ pub fn slider<N: egui::emath::Numeric>(
 
 /// An ID for widget state that is stable across frames.
 pub fn sid(parts: impl std::hash::Hash + std::fmt::Debug) -> Id {
-    Id::new(("trebuchet", parts))
+    Id::unique(("trebuchet", parts))
 }

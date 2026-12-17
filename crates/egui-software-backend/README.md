@@ -6,15 +6,19 @@ softbuffer, without OpenGL or Direct3D. Trebuchet draws its window with it on co
 
 This is a copy of [egui_software_backend 0.0.3](https://github.com/DGriffin91/egui_software_backend) by Griffin and
 contributors, licensed MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). The published crate is made for egui 0.34;
-Trebuchet uses egui 0.36.
+Trebuchet uses egui 0.38.
 
 ## What was changed
 
 - egui 0.36: `ahash` as a dependency of its own (egui no longer re-exports it), several texture updates per frame
   (`TexturesDelta::set`), the new `ViewportBuilder::monitor` and `ViewportCommand::SetMonitor`.
+- egui 0.38: screenshots go to a `ScreenshotCallback` instead of an event, `ColorImage` pixels through `pixels()`,
+  `ImageData::resolution`, `ViewportCommand::RequestPaintWhileHidden` (nothing to do: every frame is drawn), and
+  `Primitive::Clear` is skipped (it clears to transparent for native content; the window buffer is opaque and Trebuchet
+  draws no `Shape::Clear`).
 - Window runner (`src/winit.rs`):
   - `ViewportCommand::StartDrag` and `BeginResize` move and resize the window (Trebuchet has its own title bar).
-  - `ViewportCommand::Screenshot` answers with the drawn picture.
+  - `ViewportCommand::Screenshot` hands the drawn picture to its callback.
   - A frame egui asks for "in n seconds" is drawn then, not at once (a clock that asked for a frame a second drew
     frames without end).
   - At most 40 frames a second (nothing else limits a window drawn by the CPU).

@@ -236,7 +236,7 @@ pub fn int_slider(
 /// `ComboBoxField`: one of the options (stored as its index, like the enums of the profiles).
 pub fn combo(ui: &mut Ui, lang: Lang, f: Field<'_>, value: &mut usize, options: &[&str], default: usize) -> bool {
     let is_default = *value == default;
-    let id = ui.id().with(("combo", f.title));
+    let id = ui.scope_id().with(("combo", f.title));
     let r = row(ui, lang, f, is_default, |ui| {
         let before = *value;
         egui::ComboBox::from_id_salt(id).width(260.0).selected_text(*options.get(*value).unwrap_or(&"–")).show_ui(
@@ -332,7 +332,7 @@ pub fn time_list(ui: &mut Ui, lang: Lang, f: Field<'_>, values: &mut Vec<Duratio
 /// `MapField`: a preset map or a custom map path (`maps.json`).
 pub fn map(ui: &mut Ui, lang: Lang, f: Field<'_>, value: &mut String, presets: &[(&str, &str)], default: &str) -> bool {
     let is_default = value == default;
-    let id = ui.id().with(("map", f.title));
+    let id = ui.scope_id().with(("map", f.title));
     let r = row(ui, lang, f, is_default, |ui| {
         let before = value.clone();
         let current = presets.iter().find(|(_, path)| *path == value.as_str()).map(|(n, _)| *n);

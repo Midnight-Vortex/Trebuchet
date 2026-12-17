@@ -498,6 +498,9 @@ impl EguiSoftwareRender {
                     log::error!("egui::epaint::Primitive::Callback(PaintCallback) not supported");
                     continue;
                 }
+                // Trebuchet: `Shape::Clear` (egui 0.38) punches transparent holes for native content; the window
+                // buffer is opaque and Trebuchet draws no such shape.
+                egui::epaint::Primitive::Clear(_) => continue,
             };
 
             if input_mesh.vertices.is_empty() || input_mesh.indices.is_empty() {
@@ -632,6 +635,8 @@ impl EguiSoftwareRender {
                         log::error!("egui::epaint::Primitive::Callback(PaintCallback) not supported");
                         return CacheUpdate::None;
                     }
+                    // Trebuchet: see the direct path above.
+                    egui::epaint::Primitive::Clear(_) => return CacheUpdate::None,
                 };
 
                 if input_mesh.vertices.is_empty() || input_mesh.indices.is_empty() {
@@ -897,11 +902,11 @@ impl EguiSoftwareRender {
             }
             let pixels = match &delta.image {
                 egui::ImageData::Color(image) => {
-                    assert_eq!(image.width() * image.height(), image.pixels.len());
-                    Cow::Borrowed(&image.pixels)
+                    assert_eq!(image.width() * image.height(), image.pixels().len());
+                    Cow::Borrowed(image.pixels())
                 }
             };
-            let size = delta.image.size();
+            let size = delta.image.resolution();
             if let Some(pos) = delta.pos {
                 if let Some(texture) = self.textures.get_mut(id) {
                     for y in 0..size[1] {
