@@ -117,6 +117,9 @@ struct CancellableFetcher<F> {
     cancel: CancellationToken,
     /// Told the size of every chunk that came from the CDN.
     on_fetched: Box<dyn Fn(u64) + Send + Sync>,
+    /// The limit shared with the other items of the operation: a request waits for a free one and holds it only
+    /// while the CDN answers (a retry of the job asks again).
+    limit: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl<F: ChunkFetcher> ChunkFetcher for CancellableFetcher<F> {
@@ -125,10 +128,21 @@ impl<F: ChunkFetcher> ChunkFetcher for CancellableFetcher<F> {
         if self.cancel.is_cancelled() {
             return Err("cancelled".into());
         }
+        let _permit = match &self.limit {
+            Some(limit) => tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err("cancelled".into()),
+                permit = limit.clone().acquire_owned() => Some(permit.map_err(|e| -> BoxError { Box::new(e) })?),
+            },
+            None => None,
+        };
         let chunk = tokio::select! {
             biased;
             () = self.cancel.cancelled() => return Err("cancelled".into()),
-            chunk = self.inner.fetch_chunk(depot_id, chunk_id) => chunk,
+            chunk = tokio::time::timeout(CHUNK_TIMEOUT, self.inner.fetch_chunk(depot_id, chunk_id)) => match chunk {
+                Ok(chunk) => chunk,
+                Err(_) => Err(format!("no answer from the CDN in {} s", CHUNK_TIMEOUT.as_secs()).into()),
+            },
         };
         if let Ok(bytes) = &chunk {
             (self.on_fetched)(bytes.len() as u64);
@@ -170,6 +184,45 @@ fn from_cm(e: CmError) -> BackendError {
 /// steamroom backend; all its requests share one [`SteamroomSession`].
 pub struct SteamroomBackend {
     session: Arc<SteamroomSession>,
+    /// Depot keys of the workshop apps (one per app, the same for every mod; they never change).
+    depot_keys: tokio::sync::Mutex<HashMap<u32, DepotKey>>,
+    /// CDN servers and one HTTP client for the workshop items of an operation (see [`WorkshopCdn`]).
+    workshop_cdn: tokio::sync::Mutex<Option<WorkshopCdn>>,
+}
+
+/// How long the CDN servers of the workshop downloads are kept: the items of one update share them.
+const WORKSHOP_CDN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Longest wait for one chunk from the CDN: reqwest has no limit of its own, so a hanging request held its download
+/// slot for good. Generous, for slow lines with all slots busy; the job asks again after it.
+const CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// The CDN of the workshop items: one fetcher (HTTP client with its connections, server pool with its cool-downs)
+/// shared by every item, instead of two new clients and one server list per item. Workshop chunks need no token.
+struct WorkshopCdn {
+    fetched_at: std::time::Instant,
+    fetcher: Arc<CdnChunkFetcher>,
+}
+
+/// A fetcher of its own for one depot of the server files (with the token its manifest came with).
+fn own_fetcher(servers: &[CdnServer], fetched: &FetchedManifest) -> Result<JobFetcher, BackendError> {
+    let client = CdnClient::new().map_err(failed)?;
+    Ok(JobFetcher::Own(CdnChunkFetcher::new(client, CdnServerPool::new(servers.to_vec()), fetched.auth_token.clone())))
+}
+
+/// The chunk source of a job: the shared workshop fetcher, or one of its own (server files, with a token).
+enum JobFetcher {
+    Shared(Arc<CdnChunkFetcher>),
+    Own(CdnChunkFetcher),
+}
+
+impl ChunkFetcher for JobFetcher {
+    async fn fetch_chunk(&self, depot_id: DepotId, chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
+        match self {
+            Self::Shared(fetcher) => fetcher.fetch_chunk(depot_id, chunk_id).await,
+            Self::Own(fetcher) => fetcher.fetch_chunk(depot_id, chunk_id).await,
+        }
+    }
 }
 
 impl Default for SteamroomBackend {
@@ -186,7 +239,55 @@ impl SteamroomBackend {
 
     /// Backend on a connection that the other Steam requests use too (one session, like the C# version).
     pub fn with_session(session: Arc<SteamroomSession>) -> Self {
-        Self { session }
+        Self { session, depot_keys: Default::default(), workshop_cdn: Default::default() }
+    }
+
+    /// The depot key of a workshop app, asked for once.
+    async fn workshop_depot_key(&self, app: u32) -> Result<DepotKey, BackendError> {
+        let mut keys = self.depot_keys.lock().await;
+        if let Some(key) = keys.get(&app) {
+            return Ok(key.clone());
+        }
+        let key = self.session.depot_key(app, app).await.map_err(from_cm)?;
+        keys.insert(app, key.clone());
+        Ok(key)
+    }
+
+    /// The shared workshop CDN, fetched again after [`WORKSHOP_CDN_FOR`] (items waiting meanwhile get the new one).
+    async fn workshop_cdn(&self) -> Result<Arc<CdnChunkFetcher>, BackendError> {
+        let mut cdn = self.workshop_cdn.lock().await;
+        if let Some(cached) = cdn.as_ref().filter(|c| c.fetched_at.elapsed() < WORKSHOP_CDN_FOR) {
+            return Ok(cached.fetcher.clone());
+        }
+        let servers = self.cdn_servers().await?;
+        let client = CdnClient::new().map_err(failed)?;
+        let fetcher = Arc::new(CdnChunkFetcher::new(client, CdnServerPool::new(servers), None));
+        *cdn = Some(WorkshopCdn { fetched_at: std::time::Instant::now(), fetcher: fetcher.clone() });
+        Ok(fetcher)
+    }
+
+    /// Version (manifest), app and title of a workshop item from Steam (`PublishedFile.GetDetails`).
+    async fn cm_details(&self, item: &WorkshopItem, ctx: &JobContext) -> Result<(u64, u32, String), BackendError> {
+        let details = cancellable(ctx, async {
+            self.session.published_file_details(item.consumer_app_id, &[item.published_file_id]).await.map_err(from_cm)
+        })
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| failed(format!("workshop item {} is unknown", item.published_file_id)))?;
+        let manifest_id = details.hcontent_file.unwrap_or(0);
+        if manifest_id == 0 {
+            // Old items that are a single file behind `file_url` have no manifest. Not seen for Conan Exiles
+            // mods; DepotDownloader handles them, so the fallback takes over.
+            return Err(failed(format!("workshop item {} has no depot content", item.published_file_id)));
+        }
+        let app = details.consumer_appid.filter(|&a| a != 0).unwrap_or(item.consumer_app_id);
+        Ok((manifest_id, app, details.title.unwrap_or_default()))
+    }
+
+    /// After a failed workshop download the next item asks Steam for CDN servers again.
+    async fn forget_workshop_cdn(&self) {
+        *self.workshop_cdn.lock().await = None;
     }
 
     /// The connection of this backend.
@@ -213,39 +314,54 @@ impl SteamroomBackend {
         ctx.report(ProgressEvent::Started { label: item.published_file_id.to_string(), total_bytes: 0 });
         // The Steam requests of the preparation end with a cancel too (they can stall); the download handles its own
         // cancel, which also waits for its progress forwarding to stop.
-        let details = cancellable(ctx, async {
-            self.session.published_file_details(item.consumer_app_id, &[item.published_file_id]).await.map_err(from_cm)
-        })
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| failed(format!("workshop item {} is unknown", item.published_file_id)))?;
-
-        let manifest_id = details.hcontent_file.unwrap_or(0);
-        if manifest_id == 0 {
-            // Old items that are a single file behind `file_url` have no manifest. Not seen for Conan Exiles
-            // mods; DepotDownloader handles them, so the fallback takes over.
-            return Err(failed(format!("workshop item {} has no depot content", item.published_file_id)));
-        }
-        let app = details.consumer_appid.filter(|&a| a != 0).unwrap_or(item.consumer_app_id);
-        let title = details.title.unwrap_or_default();
+        // The Web API told the version and app of the update already (with the title in the context): Steam is asked
+        // again only when it did not, or when that manifest cannot be fetched (a newer version came out since).
+        let from_web_api = item.manifest_id != 0;
+        let (mut manifest_id, mut app, mut title) = if from_web_api {
+            (item.manifest_id, item.consumer_app_id, ctx.label.clone().unwrap_or_default())
+        } else {
+            self.cm_details(item, ctx).await?
+        };
         debug!("workshop item {} \"{title}\": manifest {manifest_id}", item.published_file_id);
 
-        let depot_key = cancellable(ctx, async { self.session.depot_key(app, app).await.map_err(from_cm) }).await?;
-        let servers = cancellable(ctx, self.cdn_servers()).await?;
+        let cdn = cancellable(ctx, self.workshop_cdn()).await?;
+        let mut depot_key = cancellable(ctx, self.workshop_depot_key(app)).await?;
+        let fetch = async |app: u32, manifest_id: u64, key: DepotKey| {
+            let depot = DepotPlan { depot_id: app, manifest_id, key, containing_app: app, branch: None };
+            cancellable(ctx, self.fetch_manifest(&cdn.cdn, &cdn.pool, None, &depot)).await
+        };
         // The manifest of the installed version is kept in the folder of the item (each item has its own): files the
         // update no longer has are deleted, unchanged ones are kept.
-        let old = load_installed_manifest(dir, app, &depot_key);
-        let depot = DepotPlan { depot_id: app, manifest_id, key: depot_key, containing_app: app, branch: None };
-        let fetched = match old {
+        let installed = load_installed_manifest(dir, app, &depot_key);
+        let first_app = app;
+        let fetched = match installed {
             Some((installed, ref manifest)) if installed == manifest_id => {
                 FetchedManifest { manifest: manifest.clone(), bytes: None, auth_token: None }
             }
-            _ => {
-                let cdn = CdnClient::new().map_err(failed)?;
-                cancellable(ctx, self.fetch_manifest(&cdn, &servers, &depot, false)).await?
-            }
+            _ => match fetch(app, manifest_id, depot_key.clone()).await {
+                Ok(fetched) => fetched,
+                Err(e) if from_web_api && !matches!(e, BackendError::Cancelled) => {
+                    let (cm_manifest, cm_app, cm_title) = self.cm_details(item, ctx).await?;
+                    if (cm_manifest, cm_app) == (manifest_id, app) {
+                        // The same version: the CDN failed, the next item asks for servers again.
+                        self.forget_workshop_cdn().await;
+                        return Err(e);
+                    }
+                    debug!("workshop item {}: manifest {cm_manifest} from Steam instead", item.published_file_id);
+                    (manifest_id, app, title) = (cm_manifest, cm_app, cm_title);
+                    depot_key = cancellable(ctx, self.workshop_depot_key(app)).await?;
+                    fetch(app, manifest_id, depot_key.clone()).await?
+                }
+                Err(e) => {
+                    if !matches!(e, BackendError::Cancelled) {
+                        self.forget_workshop_cdn().await;
+                    }
+                    return Err(e);
+                }
+            },
         };
+        let depot = DepotPlan { depot_id: app, manifest_id, key: depot_key.clone(), containing_app: app, branch: None };
+        let old = if app == first_app { installed } else { load_installed_manifest(dir, app, &depot_key) };
         let old = old.as_ref().filter(|(installed, _)| *installed != manifest_id).map(|(_, manifest)| manifest);
 
         let label = if title.is_empty() { item.published_file_id.to_string() } else { title };
@@ -254,7 +370,16 @@ impl SteamroomBackend {
         // A real update (another version was installed): the files differ, hashing them first would only take time
         // with the bar at 0 %. Their unchanged chunks are still taken from the old file and count in the progress.
         let verify = old.is_none();
-        let stats = self.run_depot_job(&depot, &fetched, old, dir, ctx, &servers, (0, total), verify).await?;
+        let source = JobFetcher::Shared(cdn.clone());
+        let stats = match self.run_depot_job(&depot, &fetched, old, dir, ctx, source, (0, total), verify).await {
+            Ok(stats) => stats,
+            Err(e) => {
+                if !matches!(e, BackendError::Cancelled) {
+                    self.forget_workshop_cdn().await;
+                }
+                return Err(e);
+            }
+        };
         if let Some(bytes) = &fetched.bytes
             && let Err(e) = store_cached_manifest(dir, app, manifest_id, bytes)
         {
@@ -277,11 +402,11 @@ impl SteamroomBackend {
     async fn fetch_manifest(
         &self,
         cdn: &CdnClient,
-        servers: &[CdnServer],
+        pool: &CdnServerPool,
+        // The server to ask for a CDN token for (server files); workshop items need none.
+        auth_host: Option<&str>,
         depot: &DepotPlan,
-        with_auth_token: bool,
     ) -> Result<FetchedManifest, BackendError> {
-        let pool = CdnServerPool::new(servers.to_vec());
         let request_code = match self
             .session
             .manifest_request_code(depot.containing_app, depot.depot_id, depot.manifest_id, depot.branch.clone())
@@ -294,14 +419,13 @@ impl SteamroomBackend {
                 0
             }
         };
-        let auth_token = if with_auth_token {
-            self.session.cdn_auth_token(depot.containing_app, depot.depot_id, &servers[0].host).await
-        } else {
-            None
+        let auth_token = match auth_host {
+            Some(host) => self.session.cdn_auth_token(depot.containing_app, depot.depot_id, host).await,
+            None => None,
         };
         let data = cdn
             .download_manifest_pooled(
-                &pool,
+                pool,
                 DepotId(depot.depot_id),
                 ManifestId(depot.manifest_id),
                 request_code,
@@ -324,7 +448,7 @@ impl SteamroomBackend {
         old: Option<&DepotManifest>,
         dir: &Path,
         ctx: &JobContext,
-        servers: &[CdnServer],
+        source: JobFetcher,
         (done_before, grand_total): (u64, u64),
         verify: bool,
     ) -> Result<steamroom_client::download::DownloadStats, BackendError> {
@@ -333,7 +457,8 @@ impl SteamroomBackend {
             .depot_id(DepotId(depot.depot_id))
             .depot_key(depot.key.clone())
             .install_dir(dir.to_path_buf())
-            .max_downloads(ctx.max_downloads.max(1))
+            // With a shared limit the job may use all of it (the limit holds the items together to it).
+            .max_downloads(ctx.chunk_limit.as_ref().map_or(ctx.max_downloads, |limit| limit.slots).max(1))
             // With `verify`, files that already match the manifest are kept untouched (they are hashed first).
             .verify(verify)
             .event_sender(event_tx);
@@ -352,8 +477,6 @@ impl SteamroomBackend {
             progress_ctx.report(ProgressEvent::Bytes { done, total: grand_total });
         })));
 
-        let pool = CdnServerPool::new(servers.to_vec());
-        let cdn = CdnClient::new().map_err(failed)?;
         // A token of this attempt only, cancelled however it ends (failure, cancel, or dropped from outside): the
         // chunk tasks the job started on their own stop fetching, so a failed attempt does not go on downloading
         // beside the fallback or the next mod. A cancel of the whole operation reaches it as well.
@@ -362,7 +485,7 @@ impl SteamroomBackend {
         let network = ctx.clone();
         let this_attempt = attempt.clone();
         let fetcher = Arc::new(CancellableFetcher {
-            inner: CdnChunkFetcher::new(cdn, pool, fetched.auth_token.clone()),
+            inner: source,
             cancel: attempt,
             // Only what comes over the network counts for the speed (chunks taken from the old file do not). A chunk
             // task still running after its attempt ended reports nothing more.
@@ -371,6 +494,7 @@ impl SteamroomBackend {
                     network.report(ProgressEvent::Downloaded { bytes });
                 }
             }),
+            limit: ctx.chunk_limit.as_ref().map(|limit| limit.permits.clone()),
         });
         let result = {
             let download = job.download(&fetched.manifest, fetcher);
@@ -414,6 +538,7 @@ impl SteamroomBackend {
 
         let servers = cancellable(ctx, self.cdn_servers()).await?;
         let cdn = CdnClient::new().map_err(failed)?;
+        let pool = CdnServerPool::new(servers.clone());
         let mut work = Vec::new();
         for depot in &plan.depots {
             if ctx.cancel.is_cancelled() {
@@ -433,7 +558,7 @@ impl SteamroomBackend {
                     info!("Already have manifest {} for depot {}.", depot.manifest_id, depot.depot_id);
                     FetchedManifest { manifest: old.clone(), bytes: None, auth_token: None }
                 }
-                _ => cancellable(ctx, self.fetch_manifest(&cdn, &servers, depot, true)).await?,
+                _ => cancellable(ctx, self.fetch_manifest(&cdn, &pool, Some(&servers[0].host), depot)).await?,
             };
             let fetched = if !request.validate && installed == Some(depot.manifest_id) {
                 match keep_if_present(dir.clone(), depot, fetched).await? {
@@ -460,7 +585,16 @@ impl SteamroomBackend {
             store.installed_manifest_ids.insert(depot.depot_id, INVALID_MANIFEST_ID);
             save(&store);
             let stats = self
-                .run_depot_job(depot, &fetched, old.as_ref(), dir, ctx, &servers, (done, grand_total), true)
+                .run_depot_job(
+                    depot,
+                    &fetched,
+                    old.as_ref(),
+                    dir,
+                    ctx,
+                    own_fetcher(&servers, &fetched)?,
+                    (done, grand_total),
+                    true,
+                )
                 .await?;
             debug!(
                 "depot {}: {} files written, {} kept, {} removed",
@@ -846,8 +980,12 @@ mod tests {
     async fn an_ended_attempt_stops_its_chunks_but_not_the_operation() {
         let operation = CancellationToken::new();
         let attempt = operation.child_token();
-        let fetcher =
-            CancellableFetcher { inner: Counting::default(), cancel: attempt.clone(), on_fetched: Box::new(|_| {}) };
+        let fetcher = CancellableFetcher {
+            inner: Counting::default(),
+            cancel: attempt.clone(),
+            on_fetched: Box::new(|_| {}),
+            limit: None,
+        };
         {
             let _stop_chunks = attempt.drop_guard();
             assert!(fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await.is_ok());
@@ -869,6 +1007,7 @@ mod tests {
             on_fetched: Box::new(move |bytes| {
                 sink.fetch_add(bytes, std::sync::atomic::Ordering::SeqCst);
             }),
+            limit: None,
         };
         fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await.unwrap();
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), b"chunk".len() as u64);
@@ -878,9 +1017,81 @@ mod tests {
     async fn after_a_cancel_the_cdn_is_not_asked() {
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let fetcher = CancellableFetcher { inner: Counting::default(), cancel, on_fetched: Box::new(|_| {}) };
+        let fetcher =
+            CancellableFetcher { inner: Counting::default(), cancel, on_fetched: Box::new(|_| {}), limit: None };
         assert!(fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await.is_err());
         assert_eq!(fetcher.inner.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Counts the chunk requests that run at the same time.
+    #[derive(Default)]
+    struct Concurrent {
+        now: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    /// A handle on one shared [`Concurrent`].
+    struct Shared(Arc<Concurrent>);
+
+    impl ChunkFetcher for Shared {
+        async fn fetch_chunk(&self, _depot_id: DepotId, _chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.0.now.fetch_add(1, SeqCst) + 1;
+            self.0.peak.fetch_max(now, SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            self.0.now.fetch_sub(1, SeqCst);
+            Ok(bytes::Bytes::from_static(b"chunk"))
+        }
+    }
+
+    // Each item got a fixed share of the slots (2 of 8 for 4 items), also the big one left alone at the end. The
+    // items now share one limit: together never more than it, alone all of it.
+    #[tokio::test]
+    async fn the_items_share_one_limit_of_chunk_requests() {
+        let limit = crate::backend::ChunkLimit::new(3);
+        let counter = Arc::new(Concurrent::default());
+        let fetchers: Vec<Arc<CancellableFetcher<Shared>>> = (0..4)
+            .map(|_| {
+                Arc::new(CancellableFetcher {
+                    inner: Shared(counter.clone()),
+                    cancel: CancellationToken::new(),
+                    on_fetched: Box::new(|_| {}),
+                    limit: Some(limit.permits.clone()),
+                })
+            })
+            .collect();
+        let mut chunks = tokio::task::JoinSet::new();
+        for (i, fetcher) in fetchers.iter().cycle().take(24).enumerate() {
+            let fetcher = fetcher.clone();
+            chunks.spawn(async move { fetcher.fetch_chunk(DepotId(1), &ChunkId([i as u8; 20])).await });
+        }
+        while let Some(result) = chunks.join_next().await {
+            assert!(result.unwrap().is_ok());
+        }
+        assert_eq!(counter.peak.load(std::sync::atomic::Ordering::SeqCst), 3, "all of the limit, never more");
+        assert_eq!(limit.permits.available_permits(), 3, "every request gave its permit back");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_a_request_waiting_for_the_limit() {
+        let limit = crate::backend::ChunkLimit::new(1);
+        let _taken = limit.permits.clone().acquire_owned().await.unwrap();
+        let cancel = CancellationToken::new();
+        let fetcher = Arc::new(CancellableFetcher {
+            inner: Counting::default(),
+            cancel: cancel.clone(),
+            on_fetched: Box::new(|_| {}),
+            limit: Some(limit.permits.clone()),
+        });
+        let waiting = {
+            let fetcher = fetcher.clone();
+            tokio::spawn(async move { fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await })
+        };
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.unwrap().unwrap();
+        assert!(result.is_err());
+        assert_eq!(fetcher.inner.0.load(std::sync::atomic::Ordering::SeqCst), 0, "the CDN was not asked");
     }
 
     #[tokio::test]
@@ -898,8 +1109,12 @@ mod tests {
     #[tokio::test]
     async fn a_cancel_ends_chunks_that_are_still_fetched() {
         let cancel = CancellationToken::new();
-        let fetcher =
-            Arc::new(CancellableFetcher { inner: Hanging, cancel: cancel.clone(), on_fetched: Box::new(|_| {}) });
+        let fetcher = Arc::new(CancellableFetcher {
+            inner: Hanging,
+            cancel: cancel.clone(),
+            on_fetched: Box::new(|_| {}),
+            limit: None,
+        });
         let pending = {
             let fetcher = fetcher.clone();
             tokio::spawn(async move { fetcher.fetch_chunk(DepotId(1), &ChunkId([1; 20])).await })

@@ -332,11 +332,14 @@ impl Steam {
         let ctx = self.job_context(guard.token());
         let mod_progress = ModProgress::new(self.progress.clone());
         self.progress.set_mods_total(items.len());
+        let titles: std::collections::HashMap<u64, &str> =
+            details.iter().map(|m| (m.published_file_id, m.title.as_str())).collect();
         let outcomes = self
             .downloader()
             .update_workshop_items_with(&self.layout, &items, &ctx, |item, ctx| {
                 let mut item_ctx = ctx.clone();
                 item_ctx.progress = Some(mod_progress.item_sink(item.published_file_id));
+                item_ctx.label = titles.get(&item.published_file_id).filter(|t| !t.is_empty()).map(|t| t.to_string());
                 item_ctx
             })
             .await;

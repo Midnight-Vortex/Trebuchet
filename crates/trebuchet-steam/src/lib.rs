@@ -35,8 +35,8 @@ pub mod workshop_search;
 
 pub use app_info::{AppInfo, DepotFilter};
 pub use backend::{
-    AppInstall, AppRequest, BackendError, BackendKind, BackendSettings, ContentBackend, JobContext, ProgressEvent,
-    UgcInstall, WorkshopItem,
+    AppInstall, AppRequest, BackendError, BackendKind, BackendSettings, ChunkLimit, ContentBackend, JobContext,
+    ProgressEvent, UgcInstall, WorkshopItem,
 };
 pub use cm::{CmError, SteamCm};
 pub use depot_config::{DepotConfigStore, UgcStatus};

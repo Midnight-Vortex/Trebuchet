@@ -79,8 +79,9 @@ pub fn start_actions(s: &AppState) {
     let ask_language = s.store.ui.ui_culture.is_empty();
     let first_launch = !s.store.config_existed;
     s.spawn(move |dialogs, events| async move {
-        match start_steps(&dialogs, &mut cx, ask_language, first_launch).await {
-            Ok(true) => {}
+        let mut later = None;
+        match start_steps(&dialogs, &mut cx, ask_language, first_launch, &mut later).await {
+            Ok(true) => watch_for_updates(&dialogs, &cx, later).await,
             Ok(false) => tracing::info!("the start actions ended for a restart or an update"),
             Err(Cancelled) => {
                 let l = cx.lang;
@@ -92,14 +93,20 @@ pub fn start_actions(s: &AppState) {
 }
 
 /// The steps of [`start_actions`]; `Ok(false)`: Trebuchet restarts or updates, stop here.
-async fn start_steps(dialogs: &Dialogs, cx: &mut Context, ask_language: bool, first_launch: bool) -> Flow<bool> {
+async fn start_steps(
+    dialogs: &Dialogs,
+    cx: &mut Context,
+    ask_language: bool,
+    first_launch: bool,
+    later: &mut Option<Declined>,
+) -> Flow<bool> {
     if ask_language {
         let lang = dialogs.language(cx.lang).await.ok_or(Cancelled)?;
         tracing::info!(language = lang.code(), "Changing language");
         cx.lang = lang;
         let _ = cx.events.send(AppEvent::Language(lang));
     }
-    if update_on_start(dialogs, cx).await {
+    if update_on_start(dialogs, cx, later).await {
         return Ok(false);
     }
     if !upgrade_old_installation(dialogs, cx).await? {
@@ -115,25 +122,92 @@ async fn start_steps(dialogs: &Dialogs, cx: &mut Context, ask_language: bool, fi
     Ok(true)
 }
 
+/// How often a running Trebuchet looks for a newer version (new in Rust: the original looked only at the start).
+const UPDATE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// After "Later", the same version is offered again only after this time (a newer one at once).
+const UPDATE_REMIND_AFTER: std::time::Duration = std::time::Duration::from_secs(12 * 60 * 60);
+
+/// A version the user put off with "Later", and when.
+type Declined = (trebuchet_support::update::AppVersion, std::time::Instant);
+
+/// The updater of the Rust releases and the version that runs.
+fn rust_updater() -> (
+    trebuchet_support::update::GithubUpdater<trebuchet_support::update::ReqwestTransport>,
+    trebuchet_support::update::AppVersion,
+) {
+    use trebuchet_support::update::{AppVersion, GithubUpdater, ReqwestTransport};
+    (GithubUpdater::rust_channel(ReqwestTransport::new()), AppVersion::from_package_version(env!("CARGO_PKG_VERSION")))
+}
+
 /// `OnBoardingCheckForUpdate` (Windows only, as in the original): a newer release of the Rust version is offered with
-/// its notes; accepted, the setup is downloaded with progress and started. `true`: Trebuchet closes for it.
-async fn update_on_start(dialogs: &Dialogs, cx: &Context) -> bool {
-    use trebuchet_support::update::{
-        AppVersion, GithubUpdater, ReqwestTransport, check_for_update_on_start, download_and_start_installer,
+/// its notes; accepted, the setup is downloaded with progress and started. `true`: Trebuchet closes for it. "Later" is
+/// kept in `later`, so the check while running does not ask again at once.
+async fn update_on_start(dialogs: &Dialogs, cx: &Context, later: &mut Option<Declined>) -> bool {
+    let (updater, current) = rust_updater();
+    let Some(update) = trebuchet_support::update::check_for_update_on_start(&updater, current).await else {
+        return false;
     };
+    if offer_update(dialogs, cx, &updater, &update).await {
+        return true;
+    }
+    *later = Some((update.version, std::time::Instant::now()));
+    false
+}
+
+/// While Trebuchet runs, it looks for a newer version every hour and offers it as at the start; a version put off
+/// with "Later" again after [`UPDATE_REMIND_AFTER`]. Ends when an update is installed. Windows only.
+async fn watch_for_updates(dialogs: &Dialogs, cx: &Context, mut later: Option<Declined>) {
+    if !cfg!(windows) {
+        return;
+    }
+    let (updater, current) = rust_updater();
+    loop {
+        tokio::time::sleep(UPDATE_CHECK_INTERVAL).await;
+        let Some(update) = trebuchet_support::update::check_for_update(&updater, current).await else { continue };
+        if !should_offer(later, update.version, std::time::Instant::now()) {
+            continue;
+        }
+        if offer_update(dialogs, cx, &updater, &update).await {
+            return;
+        }
+        later = Some((update.version, std::time::Instant::now()));
+    }
+}
+
+/// False while `version` is the one put off with "Later" less than [`UPDATE_REMIND_AFTER`] ago.
+fn should_offer(
+    later: Option<Declined>,
+    version: trebuchet_support::update::AppVersion,
+    now: std::time::Instant,
+) -> bool {
+    !later.is_some_and(|(declined, at)| declined == version && now.duration_since(at) < UPDATE_REMIND_AFTER)
+}
+
+/// Asks with the notes of `update` ("Install" or "Later"); accepted, downloads the setup with progress and starts it.
+/// `true`: the setup runs and Trebuchet closes for it.
+async fn offer_update(
+    dialogs: &Dialogs,
+    cx: &Context,
+    updater: &trebuchet_support::update::GithubUpdater<trebuchet_support::update::ReqwestTransport>,
+    update: &trebuchet_support::update::UpdateInfo,
+) -> bool {
+    use trebuchet_support::update::download_and_start_installer;
     let l = cx.lang;
-    let updater = GithubUpdater::rust_channel(ReqwestTransport::new());
-    let current = AppVersion::from_package_version(env!("CARGO_PKG_VERSION"));
-    let Some(update) = check_for_update_on_start(&updater, current).await else { return false };
     let title = l.tf("OnBoardingUpdate", &[&update.version]);
-    if !dialogs.update(title.clone(), "", update.body.clone()).await {
+    // The setup does not start Trebuchet again (see installer/trebuchet.iss); servers keep running and are attached
+    // again at the next start.
+    let text = l.t(
+        "Trebuchet schließt sich dafür. Laufende Server laufen weiter; starte Trebuchet danach wieder.",
+        "Trebuchet closes for it. Running servers keep running; start Trebuchet again afterwards.",
+    );
+    if !dialogs.update(title.clone(), text, update.body.clone()).await {
         return false;
     }
     let progress = dialogs.progress(title, "", None);
     let report = progress.reporter();
     let size = update.size.max(1) as f64;
     let mut on_bytes = move |bytes: u64| report(bytes as f64 / size);
-    let started = download_and_start_installer(&updater, &update, &std::env::temp_dir(), &mut on_bytes).await;
+    let started = download_and_start_installer(updater, update, &std::env::temp_dir(), &mut on_bytes).await;
     progress.close();
     if started {
         let _ = cx.events.send(AppEvent::Quit);
@@ -963,6 +1037,18 @@ pub fn show_game_crash(s: &AppState, crash: std::sync::Arc<trebuchet_launcher::g
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_put_off_is_offered_again_after_twelve_hours_and_a_newer_one_at_once() {
+        use trebuchet_support::update::AppVersion;
+        let start = std::time::Instant::now();
+        let v13 = AppVersion::parse("0.10.13");
+        assert!(should_offer(None, v13, start), "nothing put off");
+        let later = Some((v13, start));
+        assert!(!should_offer(later, v13, start + std::time::Duration::from_secs(3600)), "an hour after Later");
+        assert!(should_offer(later, v13, start + UPDATE_REMIND_AFTER), "twelve hours after Later");
+        assert!(should_offer(later, AppVersion::parse("0.10.14"), start), "a newer version at once");
+    }
 
     #[test]
     fn sizes_read_like_the_original() {

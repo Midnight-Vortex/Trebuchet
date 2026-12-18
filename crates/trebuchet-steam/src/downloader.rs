@@ -118,7 +118,10 @@ impl ContentDownloader {
         let mut seen = HashSet::new();
         let queue: Vec<WorkshopItem> = items.iter().filter(|i| seen.insert(i.published_file_id)).copied().collect();
         let parallel = PARALLEL_ITEMS.min(ctx.max_downloads).min(queue.len()).max(1);
+        // DepotDownloader (a process per item) gets its share of the slots; steamroom jobs share one limit of chunk
+        // requests instead, so an item running alone (the last, big one) is not held to its share.
         let slots = (ctx.max_downloads / parallel).max(1);
+        let chunk_limit = crate::backend::ChunkLimit::new(ctx.max_downloads);
         let mut results: Vec<Option<Result<(BackendKind, UgcInstall), BackendError>>> =
             queue.iter().map(|_| None).collect();
         let mut running = tokio::task::JoinSet::new();
@@ -143,6 +146,7 @@ impl ContentDownloader {
                 save(&store);
                 let mut item_ctx = item_ctx(&item, ctx);
                 item_ctx.max_downloads = slots;
+                item_ctx.chunk_limit = Some(chunk_limit.clone());
                 contexts.insert(index, item_ctx.clone());
                 let this = self.clone();
                 let task = running.spawn(async move { this.download_workshop_item(&item, &dir, &item_ctx).await });

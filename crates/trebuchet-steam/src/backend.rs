@@ -143,11 +143,38 @@ pub struct JobContext {
     pub cancel: CancellationToken,
     pub progress: Option<ProgressSink>,
     pub max_downloads: usize,
+    /// Chunk requests shared by the items downloaded at the same time (see [`ChunkLimit`]); `None` for a single job.
+    pub chunk_limit: Option<ChunkLimit>,
+    /// Title of the workshop item, when the Web API told it (shown in the progress instead of the id).
+    pub label: Option<String>,
+}
+
+/// One limit of chunk requests for all workshop items downloaded at the same time. Each steamroom job may then use
+/// all `slots` (a big mod running alone gets them all) while together they never ask the CDN for more than that.
+#[derive(Clone, Debug)]
+pub struct ChunkLimit {
+    /// Free requests.
+    pub permits: Arc<tokio::sync::Semaphore>,
+    /// The whole limit (the download slots of the settings).
+    pub slots: usize,
+}
+
+impl ChunkLimit {
+    pub fn new(slots: usize) -> Self {
+        let slots = slots.max(1);
+        Self { permits: Arc::new(tokio::sync::Semaphore::new(slots)), slots }
+    }
 }
 
 impl JobContext {
     pub fn new(cancel: CancellationToken) -> Self {
-        Self { cancel, progress: None, max_downloads: BackendSettings::default().max_downloads }
+        Self {
+            cancel,
+            progress: None,
+            max_downloads: BackendSettings::default().max_downloads,
+            chunk_limit: None,
+            label: None,
+        }
     }
 
     pub fn report(&self, event: ProgressEvent) {
