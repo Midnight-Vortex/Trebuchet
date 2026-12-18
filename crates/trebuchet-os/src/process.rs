@@ -34,7 +34,31 @@ pub struct ProcessInfo {
 /// Processes whose image name is `name`, compared without regard to case (`GetProcessesWithName`, WMI
 /// `Where Name='…'`). The C# version returned an empty list when WMI failed; here the error is returned.
 pub fn processes_by_name(name: &str) -> io::Result<Vec<ProcessInfo>> {
-    imp::list(|candidate_name, _, _| eq_ignore_case(candidate_name, name))
+    processes_by_names(&[name])
+}
+
+/// All requested image names from one snapshot. Query details only for matches.
+pub fn processes_by_names(names: &[&str]) -> io::Result<Vec<ProcessInfo>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    imp::list(|candidate, _, _| names.iter().any(|name| eq_ignore_case(candidate, name)))
+}
+
+/// Recheck the live image and creation time before attaching to a snapshot PID.
+pub fn matches_process(candidate: &ProcessInfo) -> bool {
+    let Some(path) = &candidate.executable else { return false };
+    #[cfg(windows)]
+    let (image, start) = crate::win::process::live_details(candidate.pid);
+    #[cfg(unix)]
+    let (image, start) = {
+        use crate::unix::process;
+        if !process::is_alive(candidate.pid) {
+            return false;
+        }
+        (process::executable(candidate.pid), process::stat(candidate.pid).and_then(|s| process::start_time_of(&s)))
+    };
+    image.as_ref() == Some(path) && candidate.start.is_none_or(|expected| start == Some(expected))
 }
 
 /// The processes whose parent is `parent_pid` (`GetChildProcesses`).
@@ -921,6 +945,11 @@ mod tests {
         let executable = found.executable.clone().expect("own child can be queried");
         assert!(child_processes(std::process::id()).unwrap().iter().any(|p| p.pid == pid));
         assert!(processes_by_name(&found.name).unwrap().iter().any(|p| p.pid == pid));
+        let matches = processes_by_names(&["missing-image", &found.name.to_uppercase(), &found.name]).unwrap();
+        assert_eq!(matches.iter().filter(|p| p.pid == pid).count(), 1);
+        assert!(matches_process(&found));
+        assert!(!matches_process(&ProcessInfo { executable: Some("different".into()), ..found.clone() }));
+        assert!(!matches_process(&ProcessInfo { start: Some(SystemTime::UNIX_EPOCH), ..found.clone() }));
         assert!(is_executable_running(&executable));
         assert!(process_usage(pid).is_some());
         assert!(is_responding(pid), "a process without window responds");
@@ -933,6 +962,7 @@ mod tests {
         assert!(handle.has_exited());
         assert!(handle.wait_timeout(Duration::from_millis(10)));
         assert!(!is_pid_alive(pid));
+        assert!(!matches_process(&found));
         assert!(kill_process_tree(pid).is_ok(), "a process that is gone is not an error");
         assert!(!is_responding(pid));
         assert!(process_by_pid(0).unwrap().is_none());

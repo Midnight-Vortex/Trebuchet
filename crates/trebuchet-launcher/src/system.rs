@@ -118,6 +118,14 @@ impl ProcessOs for SystemOs {
         os_process::processes_by_name(name).unwrap_or_default()
     }
 
+    fn processes_by_names(&self, names: &[&str]) -> Vec<ProcessInfo> {
+        os_process::processes_by_names(names).unwrap_or_default()
+    }
+
+    fn matches_process(&self, candidate: &ProcessInfo) -> bool {
+        os_process::matches_process(candidate)
+    }
+
     fn open(&self, pid: u32) -> Option<Box<dyn WatchedProcess>> {
         match ProcessHandle::open(pid) {
             Ok(Some(handle)) => Some(Box::new(SystemWatched { pid, handle: Some(handle) })),

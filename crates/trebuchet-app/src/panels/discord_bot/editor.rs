@@ -439,8 +439,7 @@ impl DiscordBotSettingsEditor {
     }
 
     /// Writes the edits into the settings and saves them with `write`, only when everything is valid (`Save`). On
-    /// any issue or error the settings stay as they were. The caller holds the lock of the settings the bot shares
-    /// for the whole call, so the check, the copy and the write never interleave with the bot.
+    /// any issue or error the settings stay as they were. The panel edits a private copy under the writer lock.
     ///
     /// Returns the issues that prevented the save (empty: saved), or the error of `write`.
     pub fn save(

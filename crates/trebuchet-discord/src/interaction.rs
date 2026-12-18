@@ -187,6 +187,12 @@ pub trait BotSettings: Send + Sync {
     fn status_message_id(&self, instance: i32) -> u64;
     /// Remembers the status message of an instance (0: forget it).
     fn set_status_message_id(&self, instance: i32, message_id: u64);
+    /// Remember a completed request only while it still belongs to this board.
+    fn set_board_message(&self, _guild: u64, _channel: u64, instance: i32, message_id: u64) {
+        self.set_status_message_id(instance, message_id);
+    }
+    /// Persist the changes of one refresh. In-memory settings need no write.
+    async fn flush_status_messages(&self) {}
 }
 
 /// The kind of an option of a slash command as Discord delivered it (port of `BotRawOptionKind`).

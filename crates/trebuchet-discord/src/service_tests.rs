@@ -410,6 +410,73 @@ async fn a_missing_server_and_failed_commands() {
 }
 
 #[tokio::test]
+async fn status_ids_share_one_write_and_dispose_saves_the_last_round() {
+    let r = rig(|_| {}, false);
+    let settings = r.bot_settings();
+    let path = r.config.lock().unwrap().file_path().to_owned();
+    let status = |id| {
+        BotServerStatus::new(id, "Server", BotServerState::Online, 0, 40, None, BotPendingAction::None, None, None)
+    };
+    let channel = Arc::new(crate::fakes::FakeChannel::default());
+    let board = crate::board::BotStatusBoard::new(
+        FakeActions::with(vec![status(0), status(1)]),
+        channel.clone(),
+        settings.clone(),
+        Arc::new(chrono::Utc::now),
+        Default::default(),
+        None,
+    );
+    board.refresh(&CancellationToken::new(), false).await;
+    board.refresh(&CancellationToken::new(), false).await;
+    let posts = channel.posts();
+    assert_eq!(posts.len(), 2);
+    assert!(!path.with_extension("json.bak").exists(), "no intermediate or redundant write");
+    let first = DiscordBotConfig::load_strict(&path).unwrap();
+    assert_eq!(first.status_message_ids, [(0, posts[0].1), (1, posts[1].1)].into());
+    settings.set_status_message_id(0, 0);
+    settings.set_status_message_id(2, 300);
+    assert_eq!(DiscordBotConfig::load_strict(&path).unwrap(), first);
+    r.bot.dispose().await;
+    let last = DiscordBotConfig::load_strict(&path).unwrap();
+    assert_eq!(last.status_message_ids, [(1, posts[1].1), (2, 300)].into());
+}
+
+#[tokio::test]
+async fn dispose_retries_a_failed_status_write() {
+    let r = rig(|_| {}, false);
+    let path = r.config.lock().unwrap().file_path().to_owned();
+    let blocker = path.with_extension("json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let settings = r.bot_settings();
+    settings.set_status_message_id(0, 123);
+    settings.flush_status_messages().await;
+    assert!(!path.exists());
+    assert_eq!(settings.status_message_id(0), 123);
+    std::fs::remove_dir(blocker).unwrap();
+    r.bot.dispose().await;
+    assert_eq!(DiscordBotConfig::load_strict(&path).unwrap().status_message_ids[&0], 123);
+}
+
+#[tokio::test]
+async fn posts_during_a_panel_save_keep_the_latest_settings_and_ids() {
+    let r = rig(|_| {}, false);
+    let settings = r.bot_settings();
+    crate::service::edit_bot_config(&r.config, |snapshot| {
+        assert!(r.config.try_lock().is_ok(), "readers can access the settings during a write");
+        snapshot.auto_start = true;
+        settings.set_board_message(GUILD, CHANNEL, 0, 123);
+        snapshot.save().unwrap();
+    });
+    settings.set_board_message(OTHER_GUILD, CHANNEL, 0, 456);
+    settings.set_board_message(GUILD, CHANNEL + 1, 0, 789);
+    settings.flush_status_messages().await;
+    let saved = DiscordBotConfig::load_strict(r.config.lock().unwrap().file_path()).unwrap();
+    assert!(saved.auto_start);
+    assert_eq!(saved.status_message_ids, [(0, 123)].into());
+    r.bot.dispose().await;
+}
+
+#[tokio::test]
 async fn the_admin_channel_moves() {
     let r = rig(|_| {}, true);
     let _session = r.connect(vec![GUILD]).await;

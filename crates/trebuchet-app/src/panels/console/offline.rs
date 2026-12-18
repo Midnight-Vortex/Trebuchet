@@ -36,7 +36,7 @@ impl OfflineLogs {
             self.stop(instance);
         }
         let path = log?.to_path_buf();
-        let mut reader = LogReader::new(path.clone(), sink.clone()).with_instance(instance as i32);
+        let mut reader = LogReader::new(path.clone(), sink.clone()).with_instance(instance as i32).with_idle_backoff();
         // Right after a server stopped its log is displayed already: only what comes next.
         if self.had_process.remove(&instance) {
             reader.start_at_end();

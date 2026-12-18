@@ -46,6 +46,10 @@ impl Launcher {
 
     /// `GetServerStatuses`: one status per instance (0 to `ServerInstanceCount - 1`).
     pub fn server_statuses(&self) -> Vec<ServerStatus> {
+        self.with_reads(|| self.collect_statuses())
+    }
+
+    fn collect_statuses(&self) -> Vec<ServerStatus> {
         let count = usize::try_from(self.instance_count()).unwrap_or(0);
         let installed = self.installed_instances(count);
         (0..self.instance_count()).map(|instance| self.server_status(instance, installed)).collect()
@@ -96,11 +100,17 @@ impl Launcher {
             }
         };
         status.save_name = self.instance_save_name(instance);
-        status.server_name = self.instance_server_name(instance);
+        let profile = self.instance_profile(instance);
+        status.server_name = Self::profile_server_name(profile.as_deref());
         if let Some(process) = process.filter(|_| running) {
             status.update_pending = self.is_update_pending(instance, &process);
-            status.next_scheduled_restart_utc = self.next_scheduled_restart_utc(instance, &process, paused);
-            status.restart_warning_lead = self.instance_restart_warning_lead(instance);
+            if let Some(profile) = profile {
+                status.restart_warning_lead = restart_warning_lead(&profile);
+                if profile.auto_restart {
+                    status.next_scheduled_restart_utc =
+                        self.next_scheduled_restart_utc(instance, &process, paused, &profile);
+                }
+            }
         }
         status
     }
@@ -137,15 +147,15 @@ impl Launcher {
         instance: i32,
         process: &ServerProcess,
         paused_until: Option<DateTime<Utc>>,
+        profile: &trebuchet_data::ServerProfile,
     ) -> Option<DateTime<Utc>> {
-        let profile = self.instance_profile(instance).filter(|p| p.auto_restart)?;
-        let mut not_before = process.start_utc() + auto_restart_min_uptime(&profile);
+        let mut not_before = process.start_utc() + auto_restart_min_uptime(profile);
         if let Some(paused) = paused_until.filter(|&p| p > not_before) {
             not_before = paused;
         }
         let max = profile.auto_restart_max_per_day;
         let today_full = max > 0 && self.start_count_today(instance) >= usize::try_from(max).unwrap_or(usize::MAX);
-        let lead = restart_warning_lead(&profile);
+        let lead = restart_warning_lead(profile);
         let clock = &self.deps.clock;
         // The countdown begins one warning lead before the time of the schedule.
         let starts = restart_start_times(&profile.auto_restart_daily_time, lead);
@@ -155,14 +165,18 @@ impl Launcher {
 
     /// The snapshot of this moment.
     pub fn build_snapshot(&self) -> LauncherSnapshot {
-        let statuses = self.server_statuses();
+        self.with_reads(|| self.collect_snapshot())
+    }
+
+    fn collect_snapshot(&self) -> LauncherSnapshot {
+        let statuses = self.collect_statuses();
         let servers = statuses
             .into_iter()
             .map(|status| {
                 let instance = status.instance;
                 let process = self.process(instance);
-                let mod_list_update =
-                    self.resolve_instance_mod_list(instance).is_ok_and(|list| self.has_mod_list_updates(&list));
+                let mod_list_update = !self.state.borrow().mod_lists_need_update.is_empty()
+                    && self.read_mod_list_ref(instance).is_some_and(|list| self.has_mod_list_updates(&list));
                 ServerSnapshot {
                     online: process.as_ref().is_some_and(|p| p.online()),
                     stats: process.as_ref().map(|p| p.stats()),

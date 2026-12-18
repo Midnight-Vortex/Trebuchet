@@ -57,6 +57,7 @@ struct Entry {
 #[derive(Default)]
 struct BoardState {
     entries: HashMap<i32, Entry>,
+    guild_id: u64,
     channel_id: u64,
 }
 
@@ -129,8 +130,9 @@ impl BotStatusBoard {
             return next;
         }
         // The messages of another channel are not ours to edit.
-        if channel_id != state.channel_id {
+        if channel_id != state.channel_id || policy.guild_id != state.guild_id {
             state.entries.clear();
+            state.guild_id = policy.guild_id;
             state.channel_id = channel_id;
         }
         let statuses = self.actions.statuses(token).await;
@@ -142,7 +144,7 @@ impl BotStatusBoard {
         let now = (self.clock)();
         for status in statuses.iter().filter(|x| policy.is_managed(x.instance)).take(25) {
             if token.is_cancelled() {
-                return next;
+                break;
             }
             if let Ok(mut names) = self.names.lock() {
                 names.insert(status.instance, status.name.clone());
@@ -155,8 +157,11 @@ impl BotStatusBoard {
             };
             next = next.min(due);
         }
-        let retired = self.retire_unmanaged(&mut state, &policy, texts, channel_id, now).await;
-        next.min(retired)
+        if !token.is_cancelled() {
+            next = next.min(self.retire_unmanaged(&mut state, &policy, texts, channel_id, now).await);
+        }
+        self.settings.flush_status_messages().await;
+        next
     }
 
     /// A state that holds for the settle time is told once, with the name of the server; a flicker is not. Returns when
@@ -237,7 +242,7 @@ impl BotStatusBoard {
         }
         if message_id == 0 {
             match self.channel.post_status(channel_id, &message).await {
-                Some(new_id) => self.settings.set_status_message_id(status.instance, new_id),
+                Some(new_id) => self.settings.set_board_message(state.guild_id, channel_id, status.instance, new_id),
                 None => return back_off(entry, now),
             }
         }
@@ -283,7 +288,7 @@ impl BotStatusBoard {
                 next = next.min(back_off(entry, now));
                 continue;
             }
-            self.settings.set_status_message_id(current, 0);
+            self.settings.set_board_message(policy.guild_id, channel_id, current, 0);
             state.entries.remove(&current);
         }
         next

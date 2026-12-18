@@ -47,6 +47,7 @@ struct FakeProcess {
 
 #[derive(Default)]
 struct FakeOsState {
+    snapshots: usize,
     next_pid: u32,
     processes: HashMap<u32, FakeProcess>,
     kills: Vec<u32>,
@@ -94,6 +95,10 @@ impl FakeOs {
             .processes
             .insert(pid, FakeProcess { name: name.to_string(), executable, start, alive: true, responding: true });
         pid
+    }
+
+    pub fn snapshots(&self) -> usize {
+        self.state().snapshots
     }
 
     pub fn exit(&self, pid: u32) {
@@ -245,7 +250,17 @@ impl ProcessOs for FakeOs {
     }
 
     fn processes_by_name(&self, name: &str) -> Vec<ProcessInfo> {
+        self.state().snapshots += 1;
         self.list(name)
+    }
+
+    fn processes_by_names(&self, names: &[&str]) -> Vec<ProcessInfo> {
+        self.state().snapshots += usize::from(!names.is_empty());
+        names.iter().flat_map(|name| self.list(name)).collect()
+    }
+
+    fn matches_process(&self, candidate: &ProcessInfo) -> bool {
+        self.list(&candidate.name).contains(candidate)
     }
 
     fn open(&self, pid: u32) -> Option<Box<dyn WatchedProcess>> {
@@ -372,6 +387,7 @@ pub struct FakeWatchers {
     queries: Mutex<HashMap<i32, FakeQuery>>,
     rcon: Mutex<HashMap<i32, Arc<Mutex<Vec<String>>>>>,
     rcon_fails: Arc<Mutex<bool>>,
+    pub rcon_delay: Arc<Mutex<Duration>>,
     logs: Mutex<Vec<(i32, PathBuf, bool)>>,
 }
 
@@ -402,12 +418,17 @@ impl FakeWatchers {
 struct SharedRcon {
     sent: Arc<Mutex<Vec<String>>>,
     fails: Arc<Mutex<bool>>,
+    delay: Arc<Mutex<Duration>>,
 }
 
 #[async_trait(?Send)]
 impl RconClient for SharedRcon {
     async fn send(&self, command: &str) -> Result<RconResponse, RconError> {
         lock(&self.sent).push(command.to_string());
+        let delay = *lock(&self.delay);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         if *lock(&self.fails) {
             return Err(RconError::Timeout);
         }
@@ -425,7 +446,7 @@ impl WatcherFactory for FakeWatchers {
             return None;
         }
         let sent = lock(&self.rcon).entry(instance).or_default().clone();
-        Some(Rc::new(SharedRcon { sent, fails: self.rcon_fails.clone() }))
+        Some(Rc::new(SharedRcon { sent, fails: self.rcon_fails.clone(), delay: self.rcon_delay.clone() }))
     }
 
     fn log_reader(&self, instance: i32, path: &Path, from_beginning: bool, _sink: LogSink) -> Box<dyn Any> {
@@ -449,6 +470,7 @@ struct FakeSteamState {
     /// Mods whose download fails.
     mod_update_failures: Vec<u64>,
     detail_requests: usize,
+    detail_delay: Duration,
 }
 
 /// Steam with mods and builds the test sets.
@@ -530,6 +552,10 @@ impl FakeSteam {
     pub fn detail_requests(&self) -> usize {
         self.state().detail_requests
     }
+
+    pub fn delay_details(&self, delay: Duration) {
+        self.state().detail_delay = delay;
+    }
 }
 
 #[async_trait(?Send)]
@@ -543,8 +569,15 @@ impl SteamService for FakeSteam {
     }
 
     async fn request_mod_details(&self, ids: &[u64], _fresh: bool) -> Vec<PublishedMod> {
-        let mut state = self.state();
-        state.detail_requests += 1;
+        let delay = {
+            let mut state = self.state();
+            state.detail_requests += 1;
+            state.detail_delay
+        };
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let state = self.state();
         if state.no_answer {
             return Vec::new();
         }

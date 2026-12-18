@@ -1,7 +1,7 @@
 //! The console of one server instance (port of `MixedConsoleViewModel`): its log tabs, INI tabs, connected players,
 //! the server process it shows, the send box and the label of the server selector.
 
-use super::buffer::{LineSource, LogBuffer, LogLine};
+use super::buffer::{LogBuffer, LogLine};
 use super::ini::{IniFile, IniTab};
 use super::lines;
 use crate::i18n::Lang;
@@ -307,15 +307,6 @@ impl InstanceConsole {
     pub fn reset_history(&mut self, history_len: usize) {
         self.history_index = history_len;
     }
-
-    /// Whether a line of the Console tab is shown with these source filters (RCon answers and commands always).
-    pub fn console_shows(line: &LogLine, server_log: bool, trebuchet: bool) -> bool {
-        match line.source {
-            LineSource::Server => server_log,
-            LineSource::Trebuchet => trebuchet,
-            LineSource::Rcon | LineSource::Input => true,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -393,9 +384,9 @@ mod tests {
             None,
             "x",
         ));
-        assert!(!InstanceConsole::console_shows(&event, true, false));
-        assert!(InstanceConsole::console_shows(&event, false, true));
-        assert!(InstanceConsole::console_shows(&lines::input_line("x"), false, false));
+        assert!(!event.shown((true, false)));
+        assert!(event.shown((false, true)));
+        assert!(lines::input_line("x").shown((false, false)));
     }
 
     #[test]

@@ -50,6 +50,26 @@ pub const UPDATE_CHECK_RETRY_DELAY: TimeDelta = TimeDelta::minutes(1);
 /// The longest wait for a running Steam operation (`WaitForSteamIdle`).
 pub const STEAM_IDLE_WAIT: TimeDelta = TimeDelta::hours(1);
 
+/// Keep the original entries too: local mods and their order are part of the list.
+#[derive(PartialEq, Eq)]
+struct CheckedList {
+    reference: ProfileRef,
+    contents: Rc<super::reads::ModContents>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ModLists {
+    directories: (String, String),
+    lists: Vec<CheckedList>,
+    server_count: usize,
+    complete: bool,
+}
+
+pub(super) struct StartCheck {
+    lists: ModLists,
+    checked: tokio::time::Instant,
+}
+
 impl Launcher {
     fn steam_idle(&self) -> bool {
         self.deps.steam.status() == SteamStatus::StandBy
@@ -57,7 +77,7 @@ impl Launcher {
 
     /// `PerformCatapultUpdates`: the update before a start. Only what is outdated is downloaded; mods of running
     /// servers and the server files while another server runs or starts are left alone.
-    pub(crate) async fn perform_catapult_updates(self: &Rc<Self>) -> bool {
+    pub(crate) async fn perform_catapult_updates(self: &Rc<Self>, waiting: bool) -> bool {
         if self.config(|c| c.auto_update_status) == auto_update_status::NEVER {
             return true;
         }
@@ -65,10 +85,22 @@ impl Launcher {
             let state = self.state.borrow();
             !state.servers.is_empty() || !state.starting_processes.is_empty()
         };
-        if self.check_mod_updates().await {
+        let lists = self.mod_lists();
+        let shared =
+            waiting
+                && self.start_check.borrow().as_ref().is_some_and(|last| {
+                    last.checked.elapsed() < std::time::Duration::from_secs(60) && last.lists == lists
+                });
+        if shared || self.check_lists(lists, true).await {
             let outdated = self.outdated_mod_ids();
-            if !outdated.is_empty() && !self.update_mods(outdated).await {
-                return false;
+            if !outdated.is_empty() {
+                let report = self.install_mods(outdated, true).await;
+                if !report.ran() || !report.failed.is_empty() {
+                    self.start_check.take();
+                }
+                if !report.ran() {
+                    return false;
+                }
             }
         } else if !servers_busy && !self.update_all_mods().await {
             // No answer from Steam: the full update as before.
@@ -78,7 +110,9 @@ impl Launcher {
             return true;
         }
         // Without an answer from Steam the last known state counts.
-        self.check_server_update().await;
+        if !self.check_server_update().await {
+            self.start_check.take();
+        }
         // This start can install a server update: servers started after it are not restarted again for it.
         let now = self.now();
         let need_update = {
@@ -89,17 +123,16 @@ impl Launcher {
         if !need_update && self.are_instance_copies_current() {
             return true;
         }
-        self.update_servers().await
+        let updated = self.update_servers().await;
+        if !updated {
+            self.start_check.take();
+        }
+        updated
     }
 
     fn outdated_mod_ids(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = Vec::new();
-        for id in self.state.borrow().mods_need_update.iter().map(|m| m.published_file_id) {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-        ids
+        let mut seen = HashSet::new();
+        self.state.borrow().mods_need_update.iter().map(|m| m.published_file_id).filter(|id| seen.insert(*id)).collect()
     }
 
     fn are_instance_copies_current(&self) -> bool {
@@ -163,6 +196,10 @@ impl Launcher {
     /// [`Launcher::update_mods`] with what it did: the window shows what was left for later or failed (the original
     /// only logged it, so a click could look as if nothing happened).
     pub async fn update_mods_report(self: &Rc<Self>, mods: Vec<u64>) -> ModUpdateReport {
+        self.install_mods(mods, false).await
+    }
+
+    async fn install_mods(self: &Rc<Self>, mods: Vec<u64>, prelaunch: bool) -> ModUpdateReport {
         let mut seen = HashSet::new();
         let mods: Vec<u64> = mods.into_iter().filter(|id| seen.insert(*id)).collect();
         let mut report = ModUpdateReport { requested: mods.clone(), ..ModUpdateReport::default() };
@@ -194,7 +231,7 @@ impl Launcher {
                 return report;
             }
         };
-        self.check_mod_updates().await;
+        self.check_lists(self.mod_lists(), prelaunch).await;
         let still_outdated: Vec<PublishedMod> = self
             .state
             .borrow()
@@ -253,35 +290,46 @@ impl Launcher {
                 return false;
             }
         };
-        self.check_server_update().await;
+        if !self.check_server_update().await || !updated {
+            self.start_check.take();
+        }
         if !updated {
             warn!("Server files could not be updated, the servers start with the installed version");
         }
         true
     }
 
-    /// The mod lists the instances run with, also one that was never chosen (`GetServerModLists`).
-    fn server_mod_lists(&self) -> Vec<ProfileRef> {
-        (0..self.instance_count()).filter_map(|instance| self.resolve_instance_mod_list(instance).ok()).collect()
+    /// Resolve each list once, including defaults and a possible client-only list.
+    fn mod_lists(&self) -> ModLists {
+        self.with_reads(|| {
+            let count = self.instance_count();
+            let mut refs: Vec<_> = (0..count).filter_map(|i| self.read_mod_list_ref(i)).collect();
+            let server_count = refs.len();
+            refs.extend(parse_mod_list_ref(&self.config(|c| c.selected_client_modlist.clone())));
+            let lists: Vec<_> = refs
+                .into_iter()
+                .map(|reference| CheckedList { contents: self.read_mod_list(&reference), reference })
+                .collect();
+            let complete = server_count == count as usize && lists.iter().all(|l| l.contents.entries.is_some());
+            ModLists { directories: self.files().key.clone(), lists, server_count, complete }
+        })
     }
 
     /// `CheckModUpdates`: fresh details of the mods of the server and client lists. False without an answer from
     /// Steam (no restart is decided on stale data).
     pub async fn check_mod_updates(self: &Rc<Self>) -> bool {
+        self.check_lists(self.mod_lists(), false).await
+    }
+
+    async fn check_lists(self: &Rc<Self>, input: ModLists, share: bool) -> bool {
+        self.start_check.take();
         info!("Checking mod updates");
         self.state.borrow_mut().mod_lists_need_update.clear();
-        let files = self.files();
-        let mut lists = self.server_mod_lists();
-        let server_mods: HashSet<u64> = lists.iter().flat_map(|list| files.files.mods_from_list(list)).collect();
-        if let Some(list) = parse_mod_list_ref(&self.config(|c| c.selected_client_modlist.clone())) {
-            lists.push(list);
-        }
-        let mut ids: Vec<u64> = Vec::new();
-        for id in lists.iter().flat_map(|list| files.files.mods_from_list(list)) {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
+        let server_mods: HashSet<u64> =
+            input.lists[..input.server_count].iter().flat_map(|l| l.contents.ids.iter().copied()).collect();
+        let mut seen = HashSet::new();
+        let ids: Vec<_> =
+            input.lists.iter().flat_map(|l| l.contents.ids.iter().copied()).filter(|id| seen.insert(*id)).collect();
         if ids.is_empty() {
             self.state.borrow_mut().mods_need_update.clear();
             self.schedule_publish();
@@ -292,6 +340,8 @@ impl Launcher {
         if details.is_empty() {
             return false;
         }
+        let complete =
+            share && input.complete && details.iter().map(|m| m.published_file_id).collect::<HashSet<_>>() == seen;
         let versions: Vec<PublishedMod> =
             details.iter().filter(|m| server_mods.contains(&m.published_file_id)).cloned().collect();
         let _ = self.events.send(LauncherEvent::ModVersionsChecked(Arc::new(versions)));
@@ -299,10 +349,15 @@ impl Launcher {
         let outdated: Vec<PublishedMod> =
             details.into_iter().filter(|m| m.status.status != UgcStatus::UpToDate && m.has_workshop_file).collect();
         let outdated_ids: HashSet<u64> = outdated.iter().map(|m| m.published_file_id).collect();
-        let lists_with_updates: Vec<ProfileRef> = lists
-            .into_iter()
-            .filter(|list| files.files.mods_from_list(list).iter().any(|id| outdated_ids.contains(id)))
+        let lists_with_updates: Vec<ProfileRef> = input
+            .lists
+            .iter()
+            .filter(|list| list.contents.ids.iter().any(|id| outdated_ids.contains(id)))
+            .map(|list| list.reference.clone())
             .collect();
+        if complete {
+            self.start_check.replace(Some(StartCheck { lists: input, checked: tokio::time::Instant::now() }));
+        }
         {
             let mut state = self.state.borrow_mut();
             state.mods_need_update = outdated;
@@ -368,13 +423,14 @@ impl Launcher {
     /// after a minute) and, with automatic updates on, the update rounds for what it found.
     pub(crate) async fn perform_periodic_update_check(self: &Rc<Self>) {
         // While Steam downloads, half written mods look corrupted: no check and no restart until it is done.
-        if !self.steam_idle() {
+        if !self.steam_idle() || self.prelaunch_gate.available_permits() == 0 {
             return;
         }
         let frequency =
             self.config(|c| span(c.update_check_frequency)).clamp(TimeDelta::minutes(1), TimeDelta::days(365));
         let now = self.now();
         if now >= self.state.borrow().next_update_check_utc {
+            let Ok(_permit) = self.prelaunch_gate.try_acquire() else { return };
             let checked = self.check_mod_updates().await && self.check_server_update().await;
             let now = self.now();
             let mut state = self.state.borrow_mut();
@@ -382,7 +438,7 @@ impl Launcher {
             state.next_update_check_utc = now + if checked { frequency } else { UPDATE_CHECK_RETRY_DELAY };
         }
         // Without an answer from Steam nothing restarts for updates.
-        if self.state.borrow().last_update_check_failed {
+        if self.state.borrow().last_update_check_failed || !self.steam_idle() {
             return;
         }
         if self.config(|c| c.auto_update_status) != auto_update_status::CHECK_FOR_UPDATES {
@@ -417,6 +473,10 @@ impl Launcher {
                     process.instance()
                 );
             }
+        }
+        if self.state.borrow().mods_need_update.is_empty() {
+            self.state.borrow_mut().update_wait_logged = false;
+            return;
         }
         // Mod updates: every server using an outdated mod restarts, together. Mods of listed servers that do not run
         // normally (stopping, hung, still starting) cannot be replaced now.
@@ -469,19 +529,20 @@ impl Launcher {
         .await;
     }
 
-    /// `StartUpdateRound`: these servers restart together for an update (each with its warnings or countdown);
-    /// their starts are held until all of them are stopped. Waits while one of them is paused or busy. True when the
-    /// round was started.
-    async fn start_update_round(
-        self: &Rc<Self>,
-        instances: Vec<i32>,
-        reason_of: impl Fn(i32) -> String,
-        outdated: Option<&HashMap<i32, Vec<PublishedMod>>>,
-    ) -> bool {
+    fn round_ready(&self, instances: &[i32]) -> bool {
         {
             let state = self.state.borrow();
+            if !state.starting_processes.is_empty() {
+                return false;
+            }
             if instances.iter().any(|i| {
-                state.sequences.contains_key(i) || state.restarts_pending.contains(i) || state.update_round.contains(i)
+                state.sequences.contains_key(i)
+                    || state.restarts_pending.contains(i)
+                    || state.update_round.contains(i)
+                    || state.going_down.contains_key(i)
+                    || !state.servers.get(i).is_some_and(|p| {
+                        p.state().is_running() && !p.state().is_stopping() && !p.has_exited() && !p.request_restart()
+                    })
             }) {
                 return false;
             }
@@ -498,6 +559,51 @@ impl Launcher {
             state.update_round_wait_logged = true;
             return false;
         }
+        true
+    }
+
+    /// Announce the mods before reserving any restarts. A pause or stop during RCon cancels the whole round.
+    async fn start_update_round(
+        self: &Rc<Self>,
+        instances: Vec<i32>,
+        reason_of: impl Fn(i32) -> String,
+        outdated: Option<&HashMap<i32, Vec<PublishedMod>>>,
+    ) -> bool {
+        if !self.round_ready(&instances) {
+            return false;
+        }
+        if let Some(outdated) = outdated {
+            let servers = self.state.borrow().servers.clone();
+            let client = self.state.borrow().client.as_ref().map(|p| p.pid());
+            let settings = self.deps.settings.subscribe();
+            let mods = self.outdated_mod_ids();
+            for &instance in &instances {
+                if !self.process(instance).is_some_and(|now| Rc::ptr_eq(&now, &servers[&instance]))
+                    || !self.round_ready(&[instance])
+                {
+                    return false;
+                }
+                let titles = outdated[&instance].iter().map(|m| m.title.as_str()).collect::<Vec<_>>().join(", ");
+                let announcement = self.config(|c| c.notification_mod_update_detected.replace("{modList}", &titles));
+                self.broadcast_message(instance, &announcement, None, "", true, false).await;
+            }
+            if !self.steam_idle()
+                || self.prelaunch_gate.available_permits() == 0
+                || settings.has_changed().unwrap_or(true)
+                || mods != self.outdated_mod_ids()
+                || !self.round_ready(&instances)
+            {
+                return false;
+            }
+            let state = self.state.borrow();
+            if state.servers.len() != servers.len()
+                || !servers.iter().all(|(i, p)| state.servers.get(i).is_some_and(|now| Rc::ptr_eq(now, p)))
+                || client != state.client.as_ref().map(|p| p.pid())
+                || outdated.values().flatten().any(|m| state.failed_mod_updates.contains(&m.published_file_id))
+            {
+                return false;
+            }
+        }
         {
             let mut state = self.state.borrow_mut();
             state.update_round_wait_logged = false;
@@ -505,12 +611,6 @@ impl Launcher {
         }
         let configured = self.update_restart_countdown();
         for &instance in &instances {
-            // Players hear which mods changed first, then the restart warnings of the save count down.
-            if let Some(mods) = outdated.and_then(|o| o.get(&instance)) {
-                let titles = mods.iter().map(|m| m.title.as_str()).collect::<Vec<_>>().join(", ");
-                let announcement = self.config(|c| c.notification_mod_update_detected.replace("{modList}", &titles));
-                self.broadcast_message(instance, &announcement, None, "", true, false).await;
-            }
             let reason = reason_of(instance);
             // A restart that a pause postponed begins with the countdown of the save.
             let postponed_before = self.state.borrow_mut().postponed_restarts.remove(&instance).is_some();
@@ -567,7 +667,7 @@ impl Launcher {
         }
         let gate = self.prelaunch_gate.clone();
         let _permit = gate.try_acquire().ok()?;
-        Some(self.perform_catapult_updates().await)
+        Some(self.perform_catapult_updates(false).await)
     }
 
     /// `CheckForUpdatesNow`: asks Steam now, installs nothing. `None` while a start, an update or a download runs.

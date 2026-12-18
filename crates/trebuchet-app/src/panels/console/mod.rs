@@ -46,18 +46,21 @@ use trebuchet_launcher::{LauncherEvent, LauncherSnapshot, ProcessState, ServerSn
 use trebuchet_net::{GameLogLine, LogLineSink, PlayerSyncSchedule, parse_list_players};
 use trebuchet_support::logging::{InMemoryLog, LogEvent, LogSubscription};
 
-/// How often the saves of the instances are looked up again (the original did it with every tick).
-const RESOLVE_INTERVAL: Duration = Duration::from_secs(2);
 /// Launcher ticks before the offline logs start: the first ticks attach servers that already run, whose log must not
 /// be read twice.
 const OFFLINE_LOG_TICKS: u64 = 2;
 
-/// What arrives from other threads.
-enum ConsoleMsg {
+const LOG_BUDGET: Duration = Duration::from_millis(4);
+
+enum LogMsg {
     /// A line of the log of a stopped server.
     ServerLine(GameLogLine),
     /// Events of Trebuchet's log.
     AppLog(Vec<Arc<LogEvent>>),
+}
+
+/// Replies must not wait behind a burst of log lines.
+enum ConsoleMsg {
     /// The answer of `ListPlayers` (`None`: it failed) for the run that started at `started`.
     Players { instance: usize, started: Option<DateTime<Utc>>, names: Option<Vec<String>> },
     /// A command could not be sent.
@@ -72,6 +75,9 @@ pub struct ConsoleView {
     /// The user chose a console: no more automatic selection of a running one.
     user_selected: bool,
     events: Option<broadcast::Receiver<LauncherEvent>>,
+    logs: mpsc::Sender<LogMsg>,
+    incoming: mpsc::Receiver<LogMsg>,
+    batch: std::vec::IntoIter<Arc<LogEvent>>,
     sender: mpsc::Sender<ConsoleMsg>,
     receiver: mpsc::Receiver<ConsoleMsg>,
     /// Kept for as long as the console lives: dropping it ends the subscription.
@@ -81,13 +87,16 @@ pub struct ConsoleView {
     /// Repaints the window when lines come from another thread.
     repaint: Arc<OnceLock<egui::Context>>,
     last_pass: Option<u64>,
-    next_resolve: Option<Instant>,
+    log_frame: Option<u64>,
+    save_check: Option<(u64, u64)>,
+    save_paths: SavePaths,
     sample_ready: bool,
 }
 
 impl Default for ConsoleView {
     fn default() -> Self {
         let (sender, receiver) = mpsc::channel();
+        let (logs, incoming) = mpsc::channel();
         Self {
             consoles: Vec::new(),
             selected: 0,
@@ -95,12 +104,17 @@ impl Default for ConsoleView {
             events: None,
             sender,
             receiver,
+            logs,
+            incoming,
+            batch: Vec::new().into_iter(),
             _log: None,
             offline: OfflineLogs::default(),
             offline_sink: None,
             repaint: Arc::default(),
             last_pass: None,
-            next_resolve: None,
+            log_frame: None,
+            save_check: None,
+            save_paths: SavePaths::default(),
             sample_ready: false,
         }
     }
@@ -110,12 +124,12 @@ impl ConsoleView {
     /// Shows Trebuchet's own log in the consoles (`InternalLogSink.LogReceived`): the kept events now, then every
     /// batch. Call once, with the log of the app (`AppLogging.memory`).
     pub fn attach_log(&mut self, log: &InMemoryLog) {
-        let _ = self.sender.send(ConsoleMsg::AppLog(log.last_logs()));
-        let sender = self.sender.clone();
+        let _ = self.logs.send(LogMsg::AppLog(log.last_logs()));
+        let sender = self.logs.clone();
         let repaint = Arc::clone(&self.repaint);
         self._log = Some(log.subscribe(move |batch| {
             // Never wait here: the logging thread must not hang on the window.
-            let _ = sender.send(ConsoleMsg::AppLog(batch.to_vec()));
+            let _ = sender.send(LogMsg::AppLog(batch.to_vec()));
             if let Some(ctx) = repaint.get() {
                 ctx.request_repaint();
             }
@@ -152,10 +166,10 @@ impl ConsoleView {
         if let Some(sink) = &self.offline_sink {
             return Arc::clone(sink);
         }
-        let sender = self.sender.clone();
+        let sender = self.logs.clone();
         let repaint = Arc::clone(&self.repaint);
         let sink: LogLineSink = Arc::new(move |line| {
-            let _ = sender.send(ConsoleMsg::ServerLine(line));
+            let _ = sender.send(LogMsg::ServerLine(line));
             if let Some(ctx) = repaint.get() {
                 ctx.request_repaint();
             }
@@ -170,53 +184,73 @@ impl ConsoleView {
         }
     }
 
-    fn route_events(&mut self, events: &[Arc<LogEvent>]) {
-        for event in events {
-            match lines::route_event(event) {
-                EventRoute::Everyone { line, steam } => {
-                    self.consoles.iter_mut().for_each(|console| console.push_trebuchet(&line, steam));
+    /// Route at most one event, keeping the rest of a batch for the next pass.
+    fn next_log(&mut self) -> bool {
+        if self.batch.len() == 0 {
+            match self.incoming.try_recv() {
+                Ok(LogMsg::ServerLine(line)) => {
+                    self.route_server_line(&line);
+                    return true;
                 }
-                EventRoute::Instance { instance, line } => {
-                    if let Some(console) = self.console_mut(instance) {
-                        console.push_instance_event(&line);
-                    }
-                }
-                EventRoute::Skip => {}
+                Ok(LogMsg::AppLog(events)) => self.batch = events.into_iter(),
+                Err(_) => return false,
             }
+        }
+        let Some(event) = self.batch.next() else { return true };
+        match lines::route_event(&event) {
+            EventRoute::Everyone { line, steam } => {
+                self.consoles.iter_mut().for_each(|console| console.push_trebuchet(&line, steam));
+            }
+            EventRoute::Instance { instance, line } => {
+                if let Some(console) = self.console_mut(instance) {
+                    console.push_instance_event(&line);
+                }
+            }
+            EventRoute::Skip => {}
+        }
+        true
+    }
+
+    fn next_launcher(&mut self) -> bool {
+        let Some(receiver) = &mut self.events else { return false };
+        match receiver.try_recv() {
+            Ok(LauncherEvent::ServerLog(line)) => self.route_server_line(&line),
+            Ok(LauncherEvent::Rcon(entry)) => {
+                let instance = entry.instance.and_then(|i| usize::try_from(i).ok());
+                if let Some(console) = instance.and_then(|i| self.console_mut(i)) {
+                    console.push_rcon(&entry);
+                }
+            }
+            Ok(_) => {}
+            Err(broadcast::error::TryRecvError::Empty) => return false,
+            Err(broadcast::error::TryRecvError::Lagged(missed)) => {
+                tracing::debug!("The console missed {missed} launcher events");
+            }
+            Err(broadcast::error::TryRecvError::Closed) => {
+                self.events = None;
+                return false;
+            }
+        }
+        true
+    }
+
+    fn drain_frame(&mut self, frame: u64, budget: Duration) {
+        // A discarded layout pass must not spend the same frame's budget again.
+        if self.log_frame != Some(frame) {
+            self.log_frame = Some(frame);
+            self.drain_logs(budget);
         }
     }
 
-    /// The lines of the launcher (server logs, RCon answers).
-    fn drain_launcher(&mut self) {
-        let Some(receiver) = &mut self.events else { return };
-        let mut received = Vec::new();
-        let mut closed = false;
-        loop {
-            match receiver.try_recv() {
-                Ok(event) => received.push(event),
-                Err(broadcast::error::TryRecvError::Empty) => break,
-                Err(broadcast::error::TryRecvError::Lagged(missed)) => {
-                    tracing::debug!("The console missed {missed} launcher events");
+    /// Give both sources a turn even when one is continuously busy.
+    fn drain_logs(&mut self, budget: Duration) {
+        let start = Instant::now();
+        while self.next_launcher() | self.next_log() {
+            if start.elapsed() >= budget {
+                if let Some(ctx) = self.repaint.get() {
+                    ctx.request_repaint();
                 }
-                Err(broadcast::error::TryRecvError::Closed) => {
-                    closed = true;
-                    break;
-                }
-            }
-        }
-        if closed {
-            self.events = None;
-        }
-        for event in received {
-            match event {
-                LauncherEvent::ServerLog(line) => self.route_server_line(&line),
-                LauncherEvent::Rcon(entry) => {
-                    let instance = entry.instance.and_then(|i| usize::try_from(i).ok());
-                    if let Some(console) = instance.and_then(|i| self.console_mut(i)) {
-                        console.push_rcon(&entry);
-                    }
-                }
-                _ => {}
+                break;
             }
         }
     }
@@ -225,8 +259,6 @@ impl ConsoleView {
     fn drain_messages(&mut self) {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
-                ConsoleMsg::ServerLine(line) => self.route_server_line(&line),
-                ConsoleMsg::AppLog(events) => self.route_events(&events),
                 ConsoleMsg::Players { instance, started, names } => {
                     let Some(console) = self.console_mut(instance) else { continue };
                     let Some(query) = console.process.as_ref().filter(|p| p.started == started).map(|p| p.players)
@@ -257,12 +289,13 @@ pub fn background(ctx: &egui::Context, s: &mut AppState) {
     }
     s.console.last_pass = Some(pass);
     let _ = s.console.repaint.set(ctx.clone());
-    update(s);
+    crate::profile_menu::background(ctx, s);
+    update(s, ctx.cumulative_frame_nr());
     popup::show_windows(ctx, s);
 }
 
 /// `TickPanel` and the log events of `MixedConsoleViewModel`, every frame.
-fn update(s: &mut AppState) {
+fn update(s: &mut AppState, frame: u64) {
     let handle = s.handle();
     let snapshot: Arc<LauncherSnapshot> = handle.as_ref().map(|h| h.snapshot()).unwrap_or_default();
     let count = s.instance_count().max(snapshot.servers.len());
@@ -276,13 +309,15 @@ fn update(s: &mut AppState) {
     {
         s.console.events = Some(handle.subscribe_events());
     }
-    s.console.drain_launcher();
     s.console.drain_messages();
+    s.console.drain_frame(frame, LOG_BUDGET);
 
     let now = Instant::now();
-    if s.console.next_resolve.is_none_or(|next| now >= next) {
-        s.console.next_resolve = Some(now + RESOLVE_INTERVAL);
-        resolve_saves(s);
+    let check = (snapshot.ticks, s.store.config_version);
+    if s.console.save_check != Some(check) {
+        let config_changed = s.console.save_check.is_none_or(|(_, version)| version != check.1);
+        s.console.save_check = Some(check);
+        resolve_saves(s, config_changed);
     }
     follow_processes(s, &snapshot);
 
@@ -312,12 +347,63 @@ fn update(s: &mut AppState) {
     }
 }
 
+/// A tick checks just the common directory for external additions, removals and renames.
+#[derive(Default)]
+struct SavePaths {
+    root: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    references: Vec<String>,
+    configured: i32,
+}
+
+impl SavePaths {
+    fn changed(
+        &mut self,
+        root: &std::path::Path,
+        modified: Option<std::time::SystemTime>,
+        config: &trebuchet_data::Config,
+    ) -> bool {
+        if self.root == root
+            && self.modified == modified
+            && self.configured == config.server_instance_count
+            && self.references == config.selected_server_profiles
+        {
+            return false;
+        }
+        self.root = root.to_path_buf();
+        self.modified = modified;
+        self.configured = config.server_instance_count;
+        self.references.clone_from(&config.selected_server_profiles);
+        true
+    }
+}
+
 /// The save of each configured instance (`ResolveGameLogPath`, `ResolveIniPath`).
-fn resolve_saves(s: &mut AppState) {
-    let files = AppFiles::new(&s.store.paths());
-    let configured = s.store.config.server_instance_count.max(0) as usize;
+fn resolve_saves(s: &mut AppState, config_changed: bool) {
+    // Building AppPaths also asks Windows for the user's folders. Reuse the root on plain ticks.
+    let files = config_changed.then(|| AppFiles::new(&s.store.paths()));
+    let root = files.as_ref().map_or(s.console.save_paths.root.as_path(), |f| f.server.base_folder());
+    let modified = root.metadata().and_then(|m| m.modified()).ok();
+    if !config_changed && modified == s.console.save_paths.modified {
+        return;
+    }
+    let files = files.unwrap_or_else(|| AppFiles::new(&s.store.paths()));
+    let config = &s.store.config;
+    if !s.console.save_paths.changed(files.server.base_folder(), modified, config) {
+        return;
+    }
+    let configured = config.server_instance_count.max(0) as usize;
+    let mut resolved = std::collections::HashMap::new();
     for console in &mut s.console.consoles {
-        console.save = resolve_save(&files, &s.store.config, console.instance, configured);
+        let i = console.instance;
+        console.save = if i < configured {
+            resolved
+                .entry(config.instance_profile(i))
+                .or_insert_with(|| resolve_save(&files, config, i, configured))
+                .clone()
+        } else {
+            None
+        };
     }
 }
 
@@ -598,6 +684,23 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_ticks_reuse_paths_until_the_directory_or_selection_changes() {
+        let mut paths = SavePaths::default();
+        let mut config = trebuchet_data::Config::default();
+        let root = Path::new("servers");
+        let stamp = Some(std::time::SystemTime::UNIX_EPOCH);
+        assert!(paths.changed(root, stamp, &config));
+        assert!(!paths.changed(root, stamp, &config));
+        config.set_instance_profile(0, "trebuchet://servers/A");
+        assert!(paths.changed(root, stamp, &config));
+        assert!(!paths.changed(root, stamp, &config));
+        config.server_instance_count += 1;
+        assert!(paths.changed(root, stamp, &config));
+        assert!(paths.changed(root, None, &config));
+        assert!(paths.changed(Path::new("moved"), None, &config));
+    }
+
+    #[test]
     fn launcher_lines_reach_their_console() {
         let mut view = ConsoleView::default();
         view.ensure(2, 0);
@@ -624,13 +727,13 @@ mod tests {
         ] {
             channels.events.send(event).expect("listener");
         }
-        view.drain_launcher();
+        view.drain_logs(Duration::MAX);
         assert_eq!(view.consoles[1].log(LogTab::Console).lines().len(), 2);
         assert_eq!(view.consoles[1].log(LogTab::Players).lines().len(), 1);
         assert!(view.consoles[0].log(LogTab::Console).lines().is_empty());
         drop(channels);
         drop(handle);
-        view.drain_launcher();
+        view.drain_logs(Duration::MAX);
         assert!(view.events.is_none(), "a closed launcher is let go");
     }
 
@@ -645,12 +748,39 @@ mod tests {
         view.ensure(2, 0);
         log.push(Arc::new(LogEvent::new(LogLevel::Warning, Some("trebuchet_steam::backend"), "Steam is slow")));
         assert!(log.flush(Duration::from_secs(5)));
-        view.drain_messages();
+        view.drain_logs(Duration::MAX);
         for console in &view.consoles {
             assert_eq!(console.log(LogTab::Trebuchet).lines().len(), 2);
             assert_eq!(console.log(LogTab::Console).lines().len(), 2);
             assert_eq!(console.log(LogTab::Steam).lines().len(), 1);
         }
+    }
+
+    #[test]
+    fn log_budget_preserves_batches_and_gives_both_sources_a_turn() {
+        let mut view = ConsoleView::default();
+        view.ensure(1, 0);
+        let (handle, channels) = trebuchet_launcher::handle::handle_channels();
+        view.events = Some(handle.subscribe_events());
+        let event = Arc::new(LogEvent::new(LogLevel::Information, Some("trebuchet_app::app"), "Starting"));
+        view.logs.send(LogMsg::AppLog(vec![event; 3])).unwrap();
+        for id in 0..3 {
+            channels
+                .events
+                .send(LauncherEvent::Rcon(Arc::new(RconLogEntry {
+                    instance: Some(0),
+                    id,
+                    message: "ok".into(),
+                    is_error: false,
+                })))
+                .unwrap();
+        }
+        view.drain_frame(1, Duration::ZERO);
+        view.drain_frame(1, Duration::MAX);
+        assert_eq!(view.batch.len(), 2);
+        assert_eq!(view.consoles[0].log(LogTab::Console).lines().len(), 2);
+        view.drain_frame(2, Duration::MAX);
+        assert_eq!(view.consoles[0].log(LogTab::Console).lines().len(), 6);
     }
 
     #[test]
@@ -666,6 +796,9 @@ mod tests {
             started: started(10),
         }));
         assert!(view.consoles[0].sync.begin(Instant::now(), 2, 0));
+        let event = Arc::new(LogEvent::new(LogLevel::Information, Some("trebuchet_app::app"), "Starting"));
+        view.logs.send(LogMsg::AppLog(vec![event; 100])).unwrap();
+        view.drain_logs(Duration::ZERO);
         let names = Some(vec!["Conan".to_string(), "Valeria".to_string()]);
         let _ = view.sender.send(ConsoleMsg::Players { instance: 0, started: started(9), names: names.clone() });
         view.drain_messages();

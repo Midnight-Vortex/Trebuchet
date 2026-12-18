@@ -390,11 +390,9 @@ fn log_view(ui: &mut Ui, s: &mut AppState, instance: usize, tab: LogTab, height:
             .auto_shrink([false, false])
             .max_height(inner)
             .show_viewport(ui, |ui, viewport| {
-                let shown = |line: &LogLine| {
-                    tab != LogTab::Console || InstanceConsole::console_shows(line, server_log, trebuchet)
-                };
+                let filter = if tab == LogTab::Console { (server_log, trebuchet) } else { (true, true) };
                 let empty = l.t("Noch keine Zeilen.", "No lines yet.");
-                log_lines(ui, buffer, shown, viewport, p, jump, empty);
+                log_lines(ui, buffer, filter, viewport, p, jump, empty);
             });
     });
 }
@@ -415,7 +413,7 @@ fn estimate_rows(line: &LogLine, columns: usize) -> usize {
 fn log_lines(
     ui: &mut Ui,
     buffer: &mut LogBuffer,
-    shown: impl Fn(&LogLine) -> bool,
+    filter: (bool, bool),
     viewport: Rect,
     p: &Palette,
     jump: bool,
@@ -426,35 +424,28 @@ fn log_lines(
     let font = FontId::monospace(LOG_FONT_SIZE);
     let (row, glyph) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
     let columns = ((width / glyph.max(1.0)).floor() as usize).max(1);
-    let (lines, heights) = buffer.layout(width, |line| estimate_rows(line, columns) as f32 * row + LINE_GAP);
-    let visible: Vec<usize> = (0..lines.len()).filter(|&i| shown(&lines[i])).collect();
-    if visible.is_empty() {
+    buffer.layout(width, filter, |line| estimate_rows(line, columns) as f32 * row + LINE_GAP);
+    if buffer.visible_line(0).is_none() {
         ui.label(RichText::new(empty).font(font).color(p.text_faint));
         return;
     }
     // Lines above the visible part.
-    let mut next = 0;
-    let mut top = 0.0;
-    while next < visible.len() && top + heights[visible[next]] <= viewport.min.y {
-        top += heights[visible[next]];
-        next += 1;
-    }
+    let (mut next, top) = buffer.first_at(viewport.min.y);
     ui.add_space(top);
     // The visible lines, laid out (selectable together).
     let mut bottom = top;
-    while next < visible.len() && bottom < viewport.max.y {
-        let index = visible[next];
-        let galley = ui.fonts_mut(|f| f.layout_job(line_job(&lines[index], p, width)));
+    while bottom < viewport.max.y {
+        let Some(line) = buffer.visible_line(next) else { break };
+        let galley = ui.fonts_mut(|f| f.layout_job(line_job(line, p, width)));
         let height = galley.size().y + LINE_GAP;
-        heights[index] = height;
+        buffer.measure(next, height);
         ui.add(egui::Label::new(galley).selectable(true));
         ui.add_space(LINE_GAP);
         bottom += height;
         next += 1;
     }
     // Lines below it.
-    let rest: f32 = visible[next..].iter().map(|&i| heights[i]).sum();
-    ui.add_space(rest);
+    ui.add_space((buffer.total_height() - bottom).max(0.0));
     if jump {
         ui.scroll_to_cursor(Some(Align::BOTTOM));
     }

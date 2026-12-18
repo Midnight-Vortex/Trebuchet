@@ -69,6 +69,25 @@ pub const MAX_INTERACTIONS_IN_FLIGHT: usize = 32;
 /// The settings of the bot, shared with the panel (it edits them; the bot reads them under the lock).
 pub type SharedBotConfig = Arc<Mutex<DiscordBotConfig>>;
 
+// Take the writer before taking a snapshot. Readers and incoming IDs never wait for disk I/O.
+static CONFIG_WRITER: Mutex<()> = Mutex::new(());
+
+/// Edit and save a private copy, then publish it. The editor leaves the copy unchanged on failure.
+pub fn edit_bot_config<T>(shared: &SharedBotConfig, edit: impl FnOnce(&mut DiscordBotConfig) -> T) -> T {
+    let _writer = CONFIG_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut snapshot = shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let result = edit(&mut snapshot);
+    let mut current = shared.lock().unwrap_or_else(|e| e.into_inner());
+    if current.guild_id == snapshot.guild_id
+        && current.allowed_channel_ids.first() == snapshot.allowed_channel_ids.first()
+    {
+        // Posts completed during the save belong to this board and will be flushed with the round.
+        snapshot.status_message_ids = std::mem::take(&mut current.status_message_ids);
+    }
+    *current = snapshot;
+    result
+}
+
 /// What the panel and the host see of the bot (the properties of `IDiscordBotService`). Never holds the token.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DiscordBotStatus {
@@ -167,11 +186,40 @@ struct ConnectionState {
 /// The settings as the handler and the board read them (port of the `IBotSettings` part of `DiscordBotService`).
 struct SettingsCore {
     config: SharedBotConfig,
+    status_dirty: Arc<AtomicBool>,
     view: Mutex<(Option<Arc<BotPolicy>>, Vec<BotConfigIssue>, u64)>,
     bot: Mutex<Weak<Inner>>,
 }
 
 impl SettingsCore {
+    /// Also wait for any earlier write, even if it already took the dirty flag.
+    async fn save_status(&self) {
+        let config = self.config.clone();
+        let dirty = self.status_dirty.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let _writer = CONFIG_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+            let snapshot = {
+                let config = config.lock().unwrap_or_else(|e| e.into_inner());
+                if !dirty.swap(false, Ordering::SeqCst) {
+                    return;
+                }
+                config.clone()
+            };
+            if let Err(error) = snapshot.save() {
+                dirty.store(true, Ordering::SeqCst);
+                tracing::warn!(
+                    "Discord bot: the status messages could not be saved: {}",
+                    clean_line(&error.to_string())
+                );
+            }
+        })
+        .await;
+        if let Err(error) = result {
+            self.status_dirty.store(true, Ordering::SeqCst);
+            tracing::error!("Discord bot: the settings writer failed: {error}");
+        }
+    }
+
     /// A new policy from the settings as they are now (`RebuildPolicy`).
     fn rebuild(&self) -> (bool, Vec<BotConfigIssue>) {
         let (result, admin) = {
@@ -203,23 +251,27 @@ impl BotSettings for SettingsCore {
         if !bot_id::is_valid(channel_id) {
             return Err(BotError::new("Not a Discord channel ID"));
         }
-        let (previous_channel, previous_messages) = {
-            let mut config = self.config.lock().unwrap_or_else(|e| e.into_inner());
-            let old_channels = config.allowed_channel_ids.clone();
-            let old_messages = config.status_message_ids.clone();
-            config.set_admin_channel(channel_id).map_err(|e| BotError::new(e.to_string()))?;
-            if let Err(error) = config.save() {
-                // All or nothing: the old settings stay.
-                config.allowed_channel_ids = old_channels;
-                config.status_message_ids = old_messages;
-                tracing::error!(
-                    "Discord bot: the admin channel could not be saved: {}",
-                    clean_line(&error.to_string())
-                );
-                return Err(BotError::new("The settings of the Discord bot could not be saved."));
-            }
-            (old_channels.first().copied().unwrap_or(0), old_messages)
-        };
+        let config = self.config.clone();
+        let (previous_channel, previous_messages) = tokio::task::spawn_blocking(move || {
+            edit_bot_config(&config, |config| {
+                let old_channels = config.allowed_channel_ids.clone();
+                let old_messages = config.status_message_ids.clone();
+                config.set_admin_channel(channel_id).map_err(|e| BotError::new(e.to_string()))?;
+                if let Err(error) = config.save() {
+                    // All or nothing: the old settings stay.
+                    config.allowed_channel_ids = old_channels;
+                    config.status_message_ids = old_messages;
+                    tracing::error!(
+                        "Discord bot: the admin channel could not be saved: {}",
+                        clean_line(&error.to_string())
+                    );
+                    return Err(BotError::new("The settings of the Discord bot could not be saved."));
+                }
+                Ok((old_channels.first().copied().unwrap_or(0), old_messages))
+            })
+        })
+        .await
+        .map_err(|_| BotError::new("The settings writer failed."))??;
         self.rebuild();
         let bot = self.bot.lock().ok().and_then(|b| b.upgrade());
         if let Some(bot) = bot {
@@ -242,7 +294,28 @@ impl BotSettings for SettingsCore {
     }
 
     fn set_status_message_id(&self, instance: i32, message_id: u64) {
+        self.remember_status(None, instance, message_id);
+    }
+
+    fn set_board_message(&self, guild: u64, channel: u64, instance: i32, message_id: u64) {
+        self.remember_status(Some((guild, channel)), instance, message_id);
+    }
+
+    async fn flush_status_messages(&self) {
+        if self.status_dirty.load(Ordering::SeqCst) {
+            self.save_status().await;
+        }
+    }
+}
+
+impl SettingsCore {
+    fn remember_status(&self, board: Option<(u64, u64)>, instance: i32, message_id: u64) {
         let mut config = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((guild, channel)) = board
+            && (config.guild_id != guild || config.allowed_channel_ids.first() != Some(&channel))
+        {
+            return;
+        }
         let known = config.status_message_ids.get(&instance).copied();
         if (message_id == 0 && known.is_none()) || (message_id != 0 && known == Some(message_id)) {
             return;
@@ -252,10 +325,7 @@ impl BotSettings for SettingsCore {
         } else {
             config.status_message_ids.insert(instance, message_id);
         }
-        if let Err(error) = config.save() {
-            // Kept in memory: after a restart a new status message is posted, nothing worse.
-            tracing::warn!("Discord bot: the status message could not be saved: {}", clean_line(&error.to_string()));
-        }
+        self.status_dirty.store(true, Ordering::SeqCst);
     }
 }
 
@@ -372,6 +442,7 @@ impl DiscordBot {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let settings = Arc::new(SettingsCore {
                 config: parts.config.clone(),
+                status_dirty: Arc::new(AtomicBool::new(false)),
                 view: Mutex::new((None, Vec::new(), 0)),
                 bot: Mutex::new(me.clone()),
             });
@@ -538,7 +609,7 @@ impl DiscordBotService for DiscordBot {
     }
 
     async fn apply_settings(&self) {
-        self.inner.apply_settings();
+        self.inner.apply_settings().await;
     }
 
     async fn check_security(&self) -> Vec<BotCheckItem> {
@@ -560,7 +631,9 @@ impl DiscordBotService for DiscordBot {
         if let Some(listener) = self.inner.listener.lock().ok().and_then(|mut l| l.take()) {
             listener.abort();
         }
+        self.inner.settings.save_status().await;
         self.inner.stop().await;
+        self.inner.settings.save_status().await;
         self.inner.feed.dispose();
         self.inner.community.dispose();
         if let Some(log) = &self.inner.mod_updates {
@@ -789,12 +862,14 @@ impl Inner {
         }
         session.verified.store(false, Ordering::SeqCst);
         session.cancel.cancel();
+        self.settings.save_status().await;
         let tasks: Vec<JoinHandle<()>> = session.tasks.lock().map(|mut t| t.drain(..).collect()).unwrap_or_default();
         for task in tasks {
             if tokio::time::timeout(Duration::from_secs(5), task).await.is_err() {
                 tracing::debug!("Discord bot: a task of the connection did not end in time");
             }
         }
+        self.settings.save_status().await;
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, session.client.stop()).await.is_err() {
             tracing::debug!("Discord bot: stop did not end in time");
         }
@@ -1112,7 +1187,7 @@ impl Inner {
 
     // ---- settings
 
-    fn apply_settings(&self) {
+    async fn apply_settings(&self) {
         let old_channel = self.settings.admin_channel_id();
         let (_, issues) = self.settings.rebuild();
         self.set_issues(issues);
@@ -1125,7 +1200,7 @@ impl Inner {
         {
             // Another server needs a new connection: its commands, its check, leaving the old one.
             tracing::info!("Discord bot: the server changed, reconnecting");
-            self.forget_status_messages_of_old_guild();
+            self.forget_status_messages_of_old_guild().await;
             if let Some(me) = self.me.upgrade() {
                 tokio::spawn(async move {
                     me.stop().await;
@@ -1142,16 +1217,12 @@ impl Inner {
     }
 
     /// The status messages belong to the old server; the admin channel stays (empty would mean every channel).
-    fn forget_status_messages_of_old_guild(&self) {
+    async fn forget_status_messages_of_old_guild(&self) {
         if let Ok(mut config) = self.settings.config.lock() {
             config.status_message_ids.clear();
-            if let Err(error) = config.save() {
-                tracing::error!(
-                    "Discord bot: could not reset the status messages for the new server: {}",
-                    clean_line(&error.to_string())
-                );
-            }
+            self.settings.status_dirty.store(true, Ordering::SeqCst);
         }
+        self.settings.save_status().await;
         self.settings.rebuild();
     }
 

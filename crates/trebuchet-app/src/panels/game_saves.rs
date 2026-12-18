@@ -1,5 +1,5 @@
 //! Game saves (`ClientProfilePanel`): the file menu of the client saves, the settings of the selected one in the
-//! groups and with the defaults of the original (saved after every change), its server connections and its size.
+//! groups and with the defaults of the original (saved shortly after editing), its server connections and its size.
 
 use crate::app::AppState;
 use crate::fields::{self, Field, section};
@@ -49,17 +49,28 @@ pub struct GameSavesView {
 pub fn pinned(ui: &mut Ui, s: &mut AppState) {
     s.client_saves.rescan();
     if let Some(action) = profile_menu::show(ui, s.lang, &s.client_saves) {
+        // Written first; a failed write is shown and never locks the menu.
+        s.client_saves.flush();
         profile_menu::act(s, &s.client_saves, action);
     }
 }
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
+    body(ui, s);
+    s.client_saves.poll_save(ui.ctx(), std::time::Instant::now());
+}
+
+fn body(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
     s.client_saves.rescan();
+    if s.client_saves.busy() {
+        ui.disable();
+    }
     if let Some(error) = &s.client_saves.error {
         widgets::status_card(ui, Tone::Danger.color(p), |ui| {
-            ui.label(RichText::new(format!("Failed to load the profile ({error})")).color(p.text));
+            let action = if s.client_saves.profile.is_some() { "save" } else { "load" };
+            ui.label(RichText::new(format!("Failed to {action} the profile ({error})")).color(p.text));
         });
         return;
     }
@@ -185,7 +196,6 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         changed |= connections(ui, l, &mut v.client_connections, &mut s.game_saves.shown_password);
     });
     if changed {
-        // The original saves the profile on every change (WhenFieldChanged(SaveProfile)).
         s.client_saves.save();
     }
     if let Some(bytes) = s.client_saves.size() {

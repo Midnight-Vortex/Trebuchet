@@ -194,8 +194,7 @@ impl CrashHandler {
     pub fn collect_logs(&self) -> Vec<CrashLogEntry> {
         match &self.memory {
             Some(memory) => {
-                memory.flush(LOG_FLUSH_TIMEOUT);
-                memory.last_logs().iter().map(|event| CrashLogEntry::from(event.as_ref())).collect()
+                memory.crash_logs(LOG_FLUSH_TIMEOUT).iter().map(|event| CrashLogEntry::from(event.as_ref())).collect()
             }
             None => Vec::new(),
         }

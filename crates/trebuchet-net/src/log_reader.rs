@@ -20,6 +20,17 @@ use crate::text::utf16_len;
 /// Poll interval of the reader (C# `Task.Delay(500)` in `LogReader.BackgroundThread`).
 pub const LOG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
+/// Longest wait of a reader with [`LogReader::with_idle_backoff`] while its file stays as it is.
+pub const LOG_IDLE_POLL_MAX: Duration = Duration::from_secs(10);
+
+/// The wait after `idle` reads in a row that brought nothing: 500 ms for the first few, then doubling up to
+/// [`LOG_IDLE_POLL_MAX`] (new in Rust, for the logs of stopped servers).
+pub fn idle_poll_interval(idle: u32) -> Duration {
+    const FULL_SPEED_READS: u32 = 4;
+    let doublings = idle.saturating_sub(FULL_SPEED_READS).min(8);
+    (LOG_POLL_INTERVAL * 2u32.pow(doublings)).min(LOG_IDLE_POLL_MAX)
+}
+
 /// Bytes read at most per poll, and the size of the tail read by [`LogStartMode::LastChunk`] (C# `65536`).
 pub const LOG_CHUNK_SIZE: u64 = 65_536;
 
@@ -306,18 +317,26 @@ pub struct LogReader {
     path: PathBuf,
     instance: Option<i32>,
     sink: LogLineSink,
+    idle_backoff: bool,
     running: Option<(CancellationToken, JoinHandle<()>)>,
 }
 
 impl LogReader {
     /// A reader for `path` (C# `new LogReader(logger, logPath)`); nothing is read before a `start…` call.
     pub fn new(path: impl Into<PathBuf>, sink: LogLineSink) -> Self {
-        Self { path: path.into(), instance: None, sink, running: None }
+        Self { path: path.into(), instance: None, sink, idle_backoff: false, running: None }
     }
 
     /// Tags every line with the server instance (C# `SetContext("instance", …)`).
     pub fn with_instance(mut self, instance: i32) -> Self {
         self.instance = Some(instance);
+        self
+    }
+
+    /// A file that stays as it is is read less often (see [`idle_poll_interval`]); new lines bring it back to 500 ms.
+    /// For the logs of stopped servers.
+    pub fn with_idle_backoff(mut self) -> Self {
+        self.idle_backoff = true;
         self
     }
 
@@ -362,6 +381,7 @@ impl LogReader {
             self.instance,
             Arc::clone(&self.sink),
             LogTail::new(mode),
+            self.idle_backoff,
             cancel.clone(),
         ));
         self.running = Some((cancel, task));
@@ -393,8 +413,16 @@ impl std::fmt::Debug for LogReader {
 }
 
 /// The background loop (C# `LogReader.BackgroundThread`).
-async fn follow(path: PathBuf, instance: Option<i32>, sink: LogLineSink, mut tail: LogTail, cancel: CancellationToken) {
+async fn follow(
+    path: PathBuf,
+    instance: Option<i32>,
+    sink: LogLineSink,
+    mut tail: LogTail,
+    idle_backoff: bool,
+    cancel: CancellationToken,
+) {
     let path = Arc::new(path);
+    let mut idle = 0u32;
     loop {
         if cancel.is_cancelled() {
             return;
@@ -417,6 +445,7 @@ async fn follow(path: PathBuf, instance: Option<i32>, sink: LogLineSink, mut tai
         };
         match result {
             Ok(chunk) if !chunk.is_empty() => {
+                idle = 0;
                 if cancel.is_cancelled() {
                     return;
                 }
@@ -424,18 +453,19 @@ async fn follow(path: PathBuf, instance: Option<i32>, sink: LogLineSink, mut tai
                     sink(GameLogLine::from_line(line, instance, &path));
                 }
             }
-            Ok(_) => {}
+            Ok(_) => idle = idle.saturating_add(1),
             // Not an IOException in .NET (UnauthorizedAccessException): logged, and the reader ends.
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 tracing::error!(treb_source = "ServerLog", file = %path.display(), ?instance, %error, "Could not read logs");
                 return;
             }
             // Missing file, sharing violation…: tried again at the next poll.
-            Err(_) => {}
+            Err(_) => idle = idle.saturating_add(1),
         }
+        let wait = if idle_backoff { idle_poll_interval(idle) } else { LOG_POLL_INTERVAL };
         tokio::select! {
             () = cancel.cancelled() => return,
-            () = tokio::time::sleep(LOG_POLL_INTERVAL) => {}
+            () = tokio::time::sleep(wait) => {}
         }
     }
 }
@@ -446,6 +476,16 @@ mod tests {
     use std::io::Write;
     use std::sync::Mutex;
     use std::time::Instant;
+
+    #[test]
+    fn a_quiet_log_is_read_less_often_up_to_ten_seconds() {
+        assert_eq!(idle_poll_interval(0), LOG_POLL_INTERVAL);
+        assert_eq!(idle_poll_interval(4), LOG_POLL_INTERVAL, "the first reads stay at full speed");
+        assert_eq!(idle_poll_interval(5), Duration::from_secs(1));
+        assert_eq!(idle_poll_interval(8), Duration::from_secs(8));
+        assert_eq!(idle_poll_interval(9), LOG_IDLE_POLL_MAX);
+        assert_eq!(idle_poll_interval(u32::MAX), LOG_IDLE_POLL_MAX);
+    }
 
     fn append(path: &Path, bytes: &[u8]) {
         let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();

@@ -6,12 +6,12 @@
 //! subscriber (the console panels; server console lines included), and the events without a console source go into a
 //! ring of the last 100 events, which the crash reports take.
 
-use super::event::LogEvent;
+use super::event::{LogEvent, LogLevel};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,7 @@ pub const MEMORY_LOG_CAPACITY: usize = 100;
 pub const BATCH_SIZE_LIMIT: usize = 20;
 /// Longest wait before a batch goes out (`BufferingTimeLimit`).
 pub const BATCH_TIME_LIMIT: Duration = Duration::from_millis(500);
+const QUEUE_LIMIT: usize = 1024;
 
 /// A batch of events as the subscribers receive it.
 pub type LogBatch = [Arc<LogEvent>];
@@ -44,18 +45,23 @@ impl Default for BatchOptions {
     }
 }
 
-enum Message {
-    Event(Arc<LogEvent>),
-    Flush(Sender<()>),
+#[derive(Default)]
+struct Backlog {
+    events: VecDeque<Arc<LogEvent>>,
+    ring: VecDeque<Arc<LogEvent>>,
+    dropped: u64,
+    flush_requested: u64,
+    flushed: u64,
 }
 
 struct Shared {
-    ring: Mutex<VecDeque<Arc<LogEvent>>>,
+    backlog: Mutex<Backlog>,
+    progress: Condvar,
     subscribers: Mutex<Vec<(u64, Subscriber)>>,
     next_id: AtomicU64,
     disposed: AtomicBool,
-    sender: Sender<Message>,
-    capacity: usize,
+    wake: SyncSender<()>,
+    options: BatchOptions,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -82,15 +88,18 @@ impl InMemoryLog {
     }
 
     /// A log with other batch limits (tests).
-    pub fn with_options(options: BatchOptions) -> Self {
-        let (sender, receiver) = mpsc::channel();
+    pub fn with_options(mut options: BatchOptions) -> Self {
+        options.size_limit = options.size_limit.clamp(1, QUEUE_LIMIT);
+        // One wake-up covers all pending batches and flush requests.
+        let (wake, receiver) = mpsc::sync_channel(1);
         let shared = Arc::new(Shared {
-            ring: Mutex::new(VecDeque::with_capacity(options.capacity)),
+            backlog: Mutex::new(Backlog::default()),
+            progress: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
             disposed: AtomicBool::new(false),
-            sender,
-            capacity: options.capacity,
+            wake,
+            options,
         });
         let weak = Arc::downgrade(&shared);
         let spawned = thread::Builder::new()
@@ -105,24 +114,68 @@ impl InMemoryLog {
 
     /// Queues an event for the next batch.
     pub fn push(&self, event: Arc<LogEvent>) {
-        if !self.shared.disposed.load(Ordering::SeqCst) {
-            let _ = self.shared.sender.send(Message::Event(event));
+        let shared = &self.shared;
+        let mut backlog = lock(&shared.backlog);
+        if backlog.events.len() >= QUEUE_LIMIT {
+            if event.level < LogLevel::Error {
+                backlog.dropped = backlog.dropped.saturating_add(1);
+                return;
+            }
+            // An error makes room: a lesser line goes first, else the oldest error. Logging never waits (it may run
+            // on the window thread or on the batch thread itself).
+            let index = backlog.events.iter().position(|e| e.level < LogLevel::Error).unwrap_or(0);
+            backlog.events.remove(index);
+            backlog.dropped = backlog.dropped.saturating_add(1);
+        }
+        if self.is_disposed() {
+            return;
+        }
+        backlog.events.push_back(event);
+        if backlog.events.len() == shared.options.size_limit {
+            let _ = shared.wake.try_send(());
         }
     }
 
     /// The kept events, oldest first (`GetLastLogs`).
     pub fn last_logs(&self) -> Vec<Arc<LogEvent>> {
-        lock(&self.shared.ring).iter().cloned().collect()
+        lock(&self.shared.backlog).ring.iter().cloned().collect()
+    }
+
+    /// Include pending events if a subscriber holds up delivery past the crash deadline.
+    pub(crate) fn crash_logs(&self, timeout: Duration) -> Vec<Arc<LogEvent>> {
+        if self.flush(timeout) {
+            return self.last_logs();
+        }
+        let backlog = lock(&self.shared.backlog);
+        let mut logs = backlog
+            .ring
+            .iter()
+            .chain(&backlog.events)
+            .rev()
+            .filter(|e| e.console_source().is_none())
+            .take(self.shared.options.capacity)
+            .cloned()
+            .collect::<Vec<_>>();
+        logs.reverse();
+        logs
     }
 
     /// Sends out the queued events now and waits until that is done, at most `timeout`. Returns false when the
     /// batch did not go out in time (e.g. a subscriber blocks).
     pub fn flush(&self, timeout: Duration) -> bool {
-        let (ack, done) = mpsc::channel();
-        if self.shared.sender.send(Message::Flush(ack)).is_err() {
+        let mut backlog = lock(&self.shared.backlog);
+        if self.is_disposed() {
             return false;
         }
-        done.recv_timeout(timeout).is_ok()
+        backlog.flush_requested += 1;
+        let request = backlog.flush_requested;
+        let _ = self.shared.wake.try_send(());
+        let (backlog, _) = self
+            .shared
+            .progress
+            .wait_timeout_while(backlog, timeout, |b| b.flushed < request && !self.is_disposed())
+            .unwrap_or_else(|e| e.into_inner());
+        backlog.flushed >= request
     }
 
     /// Calls `callback` with every batch, on the batch thread. The callback must not block (post to the UI thread
@@ -137,7 +190,11 @@ impl InMemoryLog {
     pub fn dispose(&self) {
         self.shared.disposed.store(true, Ordering::SeqCst);
         lock(&self.shared.subscribers).clear();
-        lock(&self.shared.ring).clear();
+        let mut backlog = lock(&self.shared.backlog);
+        backlog.ring.clear();
+        backlog.events.clear();
+        self.shared.progress.notify_all();
+        let _ = self.shared.wake.try_send(());
     }
 
     /// True after [`InMemoryLog::dispose`].
@@ -168,57 +225,61 @@ impl Drop for LogSubscription {
     }
 }
 
-fn run_batches(receiver: Receiver<Message>, shared: Weak<Shared>, options: BatchOptions) {
+fn run_batches(receiver: Receiver<()>, shared: Weak<Shared>, options: BatchOptions) {
+    let mut deadline = Instant::now() + options.time_limit;
     loop {
-        let deadline = Instant::now() + options.time_limit;
-        let mut batch = Vec::new();
-        let mut acks = Vec::new();
-        let mut closed = false;
-        while batch.len() < options.size_limit.max(1) {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            match receiver.recv_timeout(wait) {
-                Ok(Message::Event(event)) => batch.push(event),
-                Ok(Message::Flush(ack)) => {
-                    acks.push(ack);
-                    break;
-                }
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => {
-                    closed = true;
-                    break;
-                }
-            }
-        }
-        if !batch.is_empty() {
-            match shared.upgrade() {
-                Some(shared) => emit_batch(&shared, &batch),
-                None => return,
-            }
-        }
-        for ack in acks {
-            let _ = ack.send(());
-        }
-        if closed {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if receiver.recv_timeout(wait) == Err(RecvTimeoutError::Disconnected) {
             return;
+        }
+        let Some(shared) = shared.upgrade() else { return };
+        let mut backlog = lock(&shared.backlog);
+        if shared.disposed.load(Ordering::SeqCst) {
+            return;
+        }
+        let request = backlog.flush_requested;
+        let flush = request != backlog.flushed;
+        let elapsed = Instant::now() >= deadline;
+        let dropped = std::mem::take(&mut backlog.dropped);
+        if dropped != 0 {
+            backlog.events.push_back(Arc::new(LogEvent::new(
+                LogLevel::Warning,
+                None,
+                format!("{dropped} log lines dropped"),
+            )));
+        }
+        let mut count = backlog.events.len();
+        if !flush && !elapsed && dropped == 0 {
+            count -= count % options.size_limit;
+        }
+        let events: Vec<_> = backlog.events.drain(..count).collect();
+        for event in events.iter().filter(|e| e.console_source().is_none()) {
+            if backlog.ring.len() == options.capacity {
+                backlog.ring.pop_front();
+            }
+            if options.capacity > 0 {
+                backlog.ring.push_back(event.clone());
+            }
+        }
+        drop(backlog);
+        shared.progress.notify_all();
+        for batch in events.chunks(options.size_limit) {
+            emit_batch(&shared, batch);
+        }
+        if flush {
+            lock(&shared.backlog).flushed = request;
+            shared.progress.notify_all();
+        }
+        if elapsed || flush || count != 0 {
+            deadline = Instant::now() + options.time_limit;
         }
     }
 }
 
-/// `EmitBatchAsync`: ring without the console lines, then every subscriber with the whole batch.
+/// Subscribers run directly on the batch thread, without another queue.
 fn emit_batch(shared: &Shared, batch: &[Arc<LogEvent>]) {
     if shared.disposed.load(Ordering::SeqCst) {
         return;
-    }
-    {
-        let mut ring = lock(&shared.ring);
-        for event in batch.iter().filter(|event| event.console_source().is_none()) {
-            if ring.len() == shared.capacity {
-                ring.pop_front();
-            }
-            if shared.capacity > 0 {
-                ring.push_back(event.clone());
-            }
-        }
     }
     let subscribers: Vec<Subscriber> = lock(&shared.subscribers).iter().map(|(_, s)| s.clone()).collect();
     for subscriber in subscribers {
@@ -234,6 +295,71 @@ mod tests {
 
     fn event(message: &str) -> Arc<LogEvent> {
         Arc::new(LogEvent::new(LogLevel::Information, Some("Test"), message))
+    }
+
+    #[test]
+    fn overflow_counts_lost_lines_and_keeps_errors_even_when_delivery_stalls() {
+        let log = InMemoryLog::with_options(BatchOptions { size_limit: 1, ..Default::default() });
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let (resume, paused) = mpsc::sync_channel(1);
+        let paused = Mutex::new(paused);
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let seen = received.clone();
+        let _subscription = log.subscribe(move |batch| {
+            if batch[0].message == "pause" {
+                entered.send(()).unwrap();
+                let _ = lock(&paused).recv_timeout(Duration::from_secs(5));
+            }
+            lock(&seen).extend_from_slice(batch);
+        });
+        log.push(event("pause"));
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        let line = event("line");
+        for _ in 0..QUEUE_LIMIT + 7 {
+            log.push(line.clone());
+        }
+        let error = Arc::new(LogEvent::new(LogLevel::Error, None, "error"));
+        let fatal = Arc::new(LogEvent::new(LogLevel::Fatal, None, "fatal"));
+        log.push(error.clone());
+        log.push(fatal.clone());
+        assert_eq!(lock(&log.shared.backlog).events.len(), QUEUE_LIMIT);
+        let crash = log.crash_logs(Duration::ZERO);
+        assert_eq!(crash.len(), MEMORY_LOG_CAPACITY);
+        assert!(crash.ends_with(&[error.clone(), fatal.clone()]));
+        resume.send(()).unwrap();
+        assert!(log.flush(Duration::from_secs(5)));
+        let received = lock(&received);
+        assert_eq!(received.len(), QUEUE_LIMIT + 2);
+        assert!(received.contains(&error) && received.contains(&fatal));
+        let warning = received.last().unwrap();
+        assert_eq!(warning.level, LogLevel::Warning);
+        assert_eq!(warning.message, "9 log lines dropped");
+        assert_eq!(log.last_logs().last(), Some(warning));
+    }
+
+    #[test]
+    fn an_error_only_burst_never_waits_and_keeps_the_newest_in_order() {
+        let log = InMemoryLog::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let received = seen.clone();
+        let _subscription = log.subscribe(move |batch| lock(&received).extend_from_slice(batch));
+        let errors: Vec<_> =
+            (0..QUEUE_LIMIT * 3).map(|i| Arc::new(LogEvent::new(LogLevel::Error, None, i.to_string()))).collect();
+        for error in &errors {
+            log.push(error.clone());
+        }
+        assert!(log.flush(Duration::from_secs(5)));
+        let seen = lock(&seen);
+        let numbers: Vec<usize> =
+            seen.iter().filter(|e| e.level == LogLevel::Error).map(|e| e.message.parse().unwrap()).collect();
+        assert!(numbers.windows(2).all(|w| w[0] < w[1]), "in order");
+        assert_eq!(numbers.last(), Some(&(QUEUE_LIMIT * 3 - 1)), "the newest error is kept");
+        let dropped: usize = seen
+            .iter()
+            .filter(|e| e.level == LogLevel::Warning)
+            .map(|e| e.message.trim_end_matches(" log lines dropped").parse::<usize>().unwrap())
+            .sum();
+        assert_eq!(numbers.len() + dropped, QUEUE_LIMIT * 3, "every lost line is counted");
     }
 
     #[test]

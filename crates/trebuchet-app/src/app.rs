@@ -254,6 +254,8 @@ pub struct AppState {
     pub events: (std::sync::mpsc::Sender<AppEvent>, std::sync::mpsc::Receiver<AppEvent>),
     /// The game, a server or a download runs: saves and folders must not change (`TaskBlocker`).
     pub busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// While true the launcher starts no server on its own: the start still asks whether to install an update.
+    pub catapult_hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What a flow reports back to the window.
@@ -550,6 +552,7 @@ fn start_launcher(
     options: &Options,
     lang: Lang,
     steam: std::sync::Arc<trebuchet_steam::Steam>,
+    catapult_hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> (Option<trebuchet_launcher::LauncherThread>, Option<trebuchet_launcher::SettingsStore>) {
     let settings = match store.path(File::Config) {
         Some(path) => trebuchet_launcher::SettingsStore::with_path(store.config.clone(), path),
@@ -558,6 +561,7 @@ fn start_launcher(
     let mut launcher_options = trebuchet_launcher::LauncherOptions::new(options.edition);
     launcher_options.catapult = options.catapult;
     launcher_options.experiment = options.experiment || store.ui.experiments;
+    launcher_options.hold_catapult = catapult_hold;
     launcher_options.culture = match lang {
         Lang::De => "de-DE",
         Lang::Fr => "fr-FR",
@@ -581,7 +585,7 @@ fn prepare_server_saves(
     store: &mut Store,
     servers: &trebuchet_data::files::ProfileStore<trebuchet_data::ServerProfile>,
     lang: Lang,
-) {
+) -> Vec<String> {
     let language = trebuchet_data::UiLanguage::from_culture(lang.code());
     if !store.ui.example_server_profile_created {
         match trebuchet_data::example_profile::create_example_if_missing(servers, language) {
@@ -598,15 +602,17 @@ fn prepare_server_saves(
     if trebuchet_data::localized::localize_config(&mut store.config, language) {
         store.changed(File::Config);
     }
-    for name in servers.list() {
-        let Ok(mut profile) = servers.load(&name) else { continue };
+    let names = servers.list();
+    for name in &names {
+        let Ok(mut profile) = servers.load(name) else { continue };
         if trebuchet_data::localized::localize_profile(&mut profile, language)
             | trebuchet_data::log_filters::ensure_required_server_filters(&mut profile.log_filters)
-            && let Err(e) = servers.save(&name, &profile)
+            && let Err(e) = servers.save(name, &profile)
         {
             tracing::warn!("Could not update the stored default texts and log filters of {name}: {e}");
         }
     }
+    names
 }
 
 /// Start options (`--theme`, `--panel`, `--screenshot` …), see `main.rs`.
@@ -666,28 +672,43 @@ impl AppState {
             )
         } else {
             let files = trebuchet_data::files::AppFiles::new(&store.paths());
-            prepare_server_saves(&mut store, &files.server, lang);
+            let servers = prepare_server_saves(&mut store, &files.server, lang);
             let steam = crate::steam_service::create(&store, options.edition);
             (
                 crate::profile_menu::ProfileMenu::new(files.client, &store.ui.current_client_profile, false),
-                crate::profile_menu::ProfileMenu::new(files.server, &store.ui.current_server_profile, false),
+                crate::profile_menu::ProfileMenu::with_list(
+                    files.server,
+                    servers,
+                    &store.ui.current_server_profile,
+                    false,
+                ),
                 crate::profile_menu::ProfileMenu::new(files.mods, &store.ui.current_modlist_profile, false),
                 crate::profile_menu::ProfileMenu::new(files.sync, &store.ui.current_sync_profile, true),
                 steam,
             )
         };
+        // The start actions ask for an update first (Windows only): no server starts on its own until then.
+        let catapult_hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            cfg!(windows) && startup.is_ok() && store.is_persistent(),
+        ));
         // The launcher, on the settings of the edition and the shared Steam service.
         let (launcher, launcher_settings) = match (&steam, &startup, options.demo) {
-            (Some(steam), Ok(()), false) => start_launcher(&store, options, lang, steam.clone()),
+            (Some(steam), Ok(()), false) => start_launcher(&store, options, lang, steam.clone(), catapult_hold.clone()),
             _ => (None, None),
         };
-        // The window shows a new state of the launcher at once, and draws nothing in between.
+        // The window shows a new state of the launcher at once, and draws nothing in between. A tick that only moved
+        // the clock of the launcher on (every 2 s, also with nothing running) draws nothing.
         if let Some(thread) = &launcher {
             let mut snapshots = thread.handle.subscribe_snapshot();
             let ctx = ctx.clone();
             rt.spawn(async move {
+                let mut shown: Option<std::sync::Arc<trebuchet_launcher::LauncherSnapshot>> = None;
                 while snapshots.changed().await.is_ok() {
-                    ctx.request_repaint();
+                    let snapshot = snapshots.borrow_and_update().clone();
+                    if shown.as_deref().is_none_or(|before| snapshot_shows_change(before, &snapshot)) {
+                        ctx.request_repaint();
+                    }
+                    shown = Some(snapshot);
                 }
             });
         }
@@ -784,6 +805,7 @@ impl AppState {
             rt,
             events: std::sync::mpsc::channel(),
             busy: Default::default(),
+            catapult_hold,
         };
         // The Mod API settings; sample data saves nothing.
         let modapi_dir = (!state.sample && state.store.is_persistent()).then(|| state.store.config_dir.clone());
@@ -884,6 +906,31 @@ impl TrebuchetApp {
         self.frame += 1;
         capture_screenshot(ui, &path, self.frame);
     }
+}
+
+/// The first ticks always repaint: the consoles wait for them before they read the logs of the stopped servers.
+const STARTUP_TICKS: u64 = 4;
+
+/// False when `now` differs from `before` only in the clock of the launcher (its tick count and time): nothing on
+/// screen changes then.
+fn snapshot_shows_change(
+    before: &trebuchet_launcher::LauncherSnapshot,
+    now: &trebuchet_launcher::LauncherSnapshot,
+) -> bool {
+    if now.ticks <= STARTUP_TICKS {
+        return true;
+    }
+    let clockless = |s: &trebuchet_launcher::LauncherSnapshot| trebuchet_launcher::LauncherSnapshot {
+        ticks: 0,
+        updated_utc: None,
+        ..s.clone()
+    };
+    clockless(before) != clockless(now)
+}
+
+/// Uptimes and countdowns move on: a server or the game runs, starts, stops or waits for a restart.
+fn clocks_run(snapshot: &trebuchet_launcher::LauncherSnapshot) -> bool {
+    snapshot.anything_running_or_starting || snapshot.client.is_some() || snapshot.client_crash_window
 }
 
 /// The screenshot asked for by [`capture_screenshot`] is saved: the window closes.
@@ -1007,9 +1054,11 @@ impl crate::window::WindowApp for TrebuchetApp {
         if let Some(text) = crate::panels::dashboard::take_pending_copy() {
             ui.ctx().copy_text(text);
         }
-        if self.state.launcher.is_some() {
+        if let Some(thread) = &self.state.launcher
+            && clocks_run(&thread.handle.snapshot())
+        {
             // A new state of the launcher repaints at once (see `AppState::new`); this only moves the clocks on
-            // (uptime, countdowns).
+            // (uptime, countdowns), so only while something runs.
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
         if let Some(wait) = self.state.store.flush_due() {
@@ -1056,8 +1105,9 @@ impl AppState {
         }
         let Some(steam) = &self.steam else { return SteamInfo { connected: false, download: None } };
         let status = steam.status();
-        let view = steam.progress().view();
+        // The view copies the progress of every mod of the last download: only taken while one runs.
         let download = (status != trebuchet_steam::SteamStatus::StandBy).then(|| {
+            let view = steam.progress().view();
             let active: Vec<u64> = view.active_items().map(|(id, _)| id).collect();
             let title = match status {
                 trebuchet_steam::SteamStatus::UpdatingServers => l.t("Server-Update", "Server update").to_string(),
@@ -1568,6 +1618,23 @@ mod tests {
             AppState::new(&Options { demo: true, ..Default::default() }, egui::Context::default(), rt.handle().clone());
         std::mem::forget(rt);
         state
+    }
+
+    #[test]
+    fn a_tick_that_only_moves_the_clock_draws_nothing_and_idle_clocks_rest() {
+        use trebuchet_launcher::{LauncherSnapshot, ServerSnapshot};
+        let before = LauncherSnapshot { servers: vec![ServerSnapshot::default()], ticks: 10, ..Default::default() };
+        let tick = LauncherSnapshot { ticks: 11, updated_utc: Some(chrono::Utc::now()), ..before.clone() };
+        assert!(!snapshot_shows_change(&before, &tick), "only the clock moved");
+        let online =
+            LauncherSnapshot { servers: vec![ServerSnapshot { online: true, ..Default::default() }], ..tick.clone() };
+        assert!(snapshot_shows_change(&tick, &online), "a server came online");
+        let early = LauncherSnapshot { ticks: 2, ..before.clone() };
+        assert!(snapshot_shows_change(&before, &early), "the first ticks always draw");
+
+        assert!(!clocks_run(&before), "nothing runs: no clock to move");
+        let running = LauncherSnapshot { anything_running_or_starting: true, ..before };
+        assert!(clocks_run(&running));
     }
 
     #[test]

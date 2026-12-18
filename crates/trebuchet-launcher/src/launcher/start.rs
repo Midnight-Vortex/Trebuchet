@@ -292,8 +292,9 @@ impl Launcher {
         }
         {
             let gate = self.prelaunch_gate.clone();
+            let waiting = gate.available_permits() == 0;
             let _permit = gate.acquire().await.map_err(|_| LauncherError::Stopped)?;
-            if !self.perform_catapult_updates().await {
+            if !self.perform_catapult_updates(waiting).await {
                 return Err(LauncherError::PrelaunchUpdateFailed);
             }
             self.state.borrow_mut().starting_processes.insert(instance);
@@ -677,37 +678,60 @@ impl Launcher {
 
     /// `FindClientProcess`: the newest game process below the client install.
     pub fn find_client_process(&self) -> Option<ProcessInfo> {
+        if self.config(|c| c.client_path.trim().is_empty()) {
+            return None;
+        }
+        self.client_from(&self.deps.os.processes_by_name(self.edition().client_bin()))
+    }
+
+    fn client_from(&self, processes: &[ProcessInfo]) -> Option<ProcessInfo> {
         let client_folder = self.config(|c| c.client_path.clone());
         if client_folder.trim().is_empty() {
             return None;
         }
         let root = trebuchet_os::path::full_path(Path::new(&client_folder)).ok()?;
         let location = ExecutableLocation::UnderRoot(root);
-        let mut processes = self.deps.os.processes_by_name(self.edition().client_bin());
-        processes.sort_by_key(|p| std::cmp::Reverse(p.start));
-        processes.into_iter().find(|p| p.pid != 0 && location.matches(p.executable.as_deref()))
+        processes
+            .iter()
+            .filter(|p| {
+                p.name.eq_ignore_ascii_case(self.edition().client_bin())
+                    && p.pid != 0
+                    && location.matches(p.executable.as_deref())
+            })
+            .min_by_key(|p| std::cmp::Reverse(p.start))
+            .cloned()
     }
 
     /// The crash windows of the game (`CrashReportClient.exe` below the client install). The game opens one when it
     /// crashes and ends; the window stays and looks like the game.
     pub(crate) fn find_client_crash_windows(&self) -> Vec<ProcessInfo> {
+        if self.config(|c| c.client_path.trim().is_empty()) {
+            return Vec::new();
+        }
+        self.crash_windows_from(&self.deps.os.processes_by_name(FILE_CRASH_REPORTER_BIN))
+    }
+
+    fn crash_windows_from(&self, processes: &[ProcessInfo]) -> Vec<ProcessInfo> {
         let client_folder = self.config(|c| c.client_path.clone());
         if client_folder.trim().is_empty() {
             return Vec::new();
         }
         let Ok(root) = trebuchet_os::path::full_path(Path::new(&client_folder)) else { return Vec::new() };
         let location = ExecutableLocation::UnderRoot(root);
-        self.deps
-            .os
-            .processes_by_name(FILE_CRASH_REPORTER_BIN)
-            .into_iter()
-            .filter(|p| p.pid != 0 && location.matches(p.executable.as_deref()))
+        processes
+            .iter()
+            .filter(|p| {
+                p.name.eq_ignore_ascii_case(FILE_CRASH_REPORTER_BIN)
+                    && p.pid != 0
+                    && location.matches(p.executable.as_deref())
+            })
+            .cloned()
             .collect()
     }
 
     /// Notes whether a crash window of the game is open (looked for while no game is attached).
-    pub(crate) fn scan_client_crash_window(self: &Rc<Self>) {
-        let open = self.state.borrow().client.is_none() && !self.find_client_crash_windows().is_empty();
+    pub(crate) fn scan_client_crash_window(self: &Rc<Self>, processes: &[ProcessInfo]) {
+        let open = self.state.borrow().client.is_none() && !self.crash_windows_from(processes).is_empty();
         let changed = std::mem::replace(&mut self.state.borrow_mut().client_crash_window, open) != open;
         if changed {
             self.state_changed();
@@ -716,34 +740,46 @@ impl Launcher {
 
     /// `FindServerProcesses`: the shipping processes of the instances.
     pub fn find_server_processes(&self) -> Vec<FoundServer> {
+        self.servers_from(&self.deps.os.processes_by_name(FILE_SERVER_BIN))
+    }
+
+    fn servers_from(&self, processes: &[ProcessInfo]) -> Vec<FoundServer> {
         let files = self.files();
         let count = usize::try_from(self.instance_count()).unwrap_or(0);
-        self.deps
-            .os
-            .processes_by_name(FILE_SERVER_BIN)
-            .into_iter()
+        processes
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case(FILE_SERVER_BIN))
             .filter_map(|process| {
                 let executable = process.executable.as_ref()?.to_string_lossy().into_owned();
                 let instance = files.paths.instance_index_from_path(&executable, count)?;
                 let game_log = join_windows(&files.paths.instance_path(instance), FOLDER_GAME_SAVE)
                     .join(FOLDER_GAME_SAVE_LOG)
                     .join(FILE_GAME_LOG);
-                Some(FoundServer { process, instance: i32::try_from(instance).ok()?, game_log })
+                Some(FoundServer { process: process.clone(), instance: i32::try_from(instance).ok()?, game_log })
             })
             .collect()
     }
 
-    /// `CountServerProcessesByName`.
-    pub(crate) fn count_server_processes(&self) -> usize {
-        self.deps.os.processes_by_name(FILE_SERVER_BIN).len()
+    pub(super) fn discovery_snapshot(&self, client: bool, servers: bool) -> Vec<ProcessInfo> {
+        let mut names = Vec::new();
+        if client && !self.is_client_running() && self.config(|c| !c.client_path.trim().is_empty()) {
+            names.extend([self.edition().client_bin(), FILE_CRASH_REPORTER_BIN]);
+        }
+        if servers {
+            names.push(FILE_SERVER_BIN);
+        }
+        self.deps.os.processes_by_names(&names)
     }
 
     /// `FindExistingClient`: attaches the game when it runs (not while it is being started: the start attaches it).
-    pub(crate) async fn find_existing_client(self: &Rc<Self>) {
+    pub(crate) fn find_existing_client(self: &Rc<Self>, processes: &[ProcessInfo]) {
         if self.is_client_running() || self.state.borrow().client_launching {
             return;
         }
-        let Some(process) = self.find_client_process() else { return };
+        let Some(process) = self.client_from(processes) else { return };
+        if !self.deps.os.matches_process(&process) {
+            return;
+        }
         let start = system_time_utc(process.start).unwrap_or_else(|| self.now());
         let client = Rc::new(ClientProcess::new(process.pid, start, self.deps.os.clone()));
         self.state.borrow_mut().client = Some(client);
@@ -753,7 +789,11 @@ impl Launcher {
     /// `FindExistingServers` (`AttachRunningServers`): attaches the servers that already run. A server whose INI
     /// files cannot be read is tried again with the next scan.
     pub async fn find_existing_servers(self: &Rc<Self>) {
-        for found in self.find_server_processes() {
+        self.attach_servers(&self.deps.os.processes_by_name(FILE_SERVER_BIN));
+    }
+
+    pub(super) fn attach_servers(self: &Rc<Self>, processes: &[ProcessInfo]) {
+        for found in self.servers_from(processes) {
             let instance = found.instance;
             let busy = {
                 let state = self.state.borrow();
@@ -769,6 +809,9 @@ impl Launcher {
                     continue;
                 }
             };
+            if !self.deps.os.matches_process(&found.process) {
+                continue;
+            }
             let start = system_time_utc(found.process.start).unwrap_or_else(|| self.now());
             let use_rcon = infos.rcon_port > 0;
             let server = self.build_server_watcher(found.process.pid, start, infos, &found.game_log, false, use_rcon);

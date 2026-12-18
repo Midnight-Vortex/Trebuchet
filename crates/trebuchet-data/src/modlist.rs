@@ -75,53 +75,31 @@ pub fn mods_from_list<S: AsRef<str>>(entries: &[S]) -> Vec<u64> {
     entries.iter().filter_map(|m| try_parse_mod_id(m.as_ref())).collect()
 }
 
-/// Files of `folder` whose name matches `matches`, sorted like an NTFS listing.
-fn files_in(folder: &Path, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .filter(|e| e.path().is_file())
-        .filter(|e| matches(&e.file_name().to_string_lossy()))
-        .map(|e| e.path())
-        .collect();
-    files.sort_by(|a, b| {
-        crate::text::cmp_ignore_case(
-            &a.file_name().unwrap_or_default().to_string_lossy(),
-            &b.file_name().unwrap_or_default().to_string_lossy(),
-        )
-    });
-    files
-}
-
 fn has_extension(name: &str, extension: &str) -> bool {
-    name.len() > extension.len() && name[name.len() - extension.len()..].eq_ignore_ascii_case(extension)
+    name.len() > extension.len()
+        && name.as_bytes()[name.len() - extension.len()..].eq_ignore_ascii_case(extension.as_bytes())
 }
 
-/// Port of `AppFilesEx.ResolveMod` for one app: the file to give the game for `entry`.
-fn resolve_mod(workshop_folder: &Path, app_id: u32, entry: &str) -> Option<String> {
-    let file = if parse_i64(entry).is_some() {
-        workshop_folder.join(app_id.to_string()).join(entry).join("none").to_string_lossy().into_owned()
-    } else {
-        entry.to_string()
-    };
-    let folder = path::directory_name(&file)?;
-    if parse_i64(path::file_name(folder)).is_none() {
-        return Path::new(&file).is_file().then(|| entry.to_string());
+/// Keep the first PAK in NTFS order, or the first file of a complete IoStore mod.
+fn resolve_mod_folder(folder: &Path) -> Option<String> {
+    let mut pak: Option<String> = None;
+    let mut first: Option<String> = None;
+    let (mut ucas, mut utoc) = (false, false);
+    for entry in fs::read_dir(folder).ok()?.flatten() {
+        if !entry.path().is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        ucas |= has_extension(&name, ".ucas");
+        utoc |= has_extension(&name, ".utoc");
+        let candidate = if has_extension(&name, PAK_EXTENSION) { &mut pak } else { &mut first };
+        if candidate.as_ref().is_none_or(|old| crate::text::cmp_ignore_case(&name, old).is_lt()) {
+            *candidate = Some(name.into_owned());
+        }
     }
-    let folder = Path::new(folder);
-    if !folder.is_dir() {
-        return None;
-    }
-    // Legacy: *.pak. Enhanced (IoStore): a .ucas and .utoc pair, then any file of the folder.
-    if let Some(pak) = files_in(folder, |name| has_extension(name, ".pak")).into_iter().next() {
-        return Some(pak.to_string_lossy().into_owned());
-    }
-    let io_store = !files_in(folder, |name| has_extension(name, ".ucas")).is_empty()
-        && !files_in(folder, |name| has_extension(name, ".utoc")).is_empty();
-    if !io_store {
-        return None;
-    }
-    files_in(folder, |_| true).into_iter().next().map(|p| p.to_string_lossy().into_owned())
+    let name = pak.or(first.filter(|_| ucas && utoc))?;
+    Some(folder.join(name).to_string_lossy().into_owned())
 }
 
 /// Port of `AppFilesEx.TryGetModPath`: the file of a mod list entry. A workshop ID is looked up in
@@ -129,8 +107,17 @@ fn resolve_mod(workshop_folder: &Path, app_id: u32, entry: &str) -> Option<Strin
 /// mod); a path in a numbered folder is resolved the same way; any other path must exist.
 /// `workshop_folder` is `AppPaths::workshop_folder` (`<data directory>/Workshop`).
 pub fn resolve_mod_path(workshop_folder: &Path, entry: &str) -> Option<String> {
-    resolve_mod(workshop_folder, APP_ID_LIVE_CLIENT, entry)
-        .or_else(|| resolve_mod(workshop_folder, APP_ID_PTC_CLIENT, entry))
+    if parse_i64(entry).is_some() {
+        return [APP_ID_LIVE_CLIENT, APP_ID_PTC_CLIENT]
+            .into_iter()
+            .find_map(|app_id| resolve_mod_folder(&workshop_folder.join(app_id.to_string()).join(entry)));
+    }
+    let folder = path::directory_name(entry)?;
+    if parse_i64(path::file_name(folder)).is_some() {
+        resolve_mod_folder(Path::new(folder))
+    } else {
+        Path::new(entry).is_file().then(|| entry.to_string())
+    }
 }
 
 /// The workshop folder below a data directory (`AppSetup.GetWorkshopFolder`).
@@ -186,6 +173,23 @@ mod tests {
         assert_eq!(from_json_str::<ModListProfile>(&json).unwrap(), profile);
         assert_eq!(profile.workshop_mods(), [123]);
         assert_eq!(from_json_str::<ModListProfile>(r#"{"Modlist":null}"#).unwrap(), ModListProfile::default());
+    }
+
+    #[test]
+    fn mod_folder_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let expected = |name: &str| Some(folder.join(name).to_string_lossy().into_owned());
+        assert_eq!(resolve_mod_folder(folder), None);
+        fs::create_dir(folder.join("ignored.pak")).unwrap();
+        fs::write(folder.join("a.txt"), "").unwrap();
+        fs::write(folder.join("Z.UCAS"), "").unwrap();
+        assert_eq!(resolve_mod_folder(folder), None);
+        fs::write(folder.join("Z.utoc"), "").unwrap();
+        assert_eq!(resolve_mod_folder(folder), expected("a.txt"));
+        fs::write(folder.join("Z.pak"), "").unwrap();
+        fs::write(folder.join("b.PAK"), "").unwrap();
+        assert_eq!(resolve_mod_folder(folder), expected("b.PAK"));
     }
 
     #[test]

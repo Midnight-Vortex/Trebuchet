@@ -12,6 +12,7 @@
 //! | `tick` | The tick and its stages, the aftermath of a stop |
 //! | `status` | `GetServerStatuses` and the snapshot |
 
+mod reads;
 mod start;
 mod status;
 mod stop;
@@ -123,6 +124,9 @@ pub struct LauncherOptions {
     pub default_data_root: PathBuf,
     /// Folder of the mod list files given to the game (`Path.GetTempPath`).
     pub temp_dir: PathBuf,
+    /// While true, the first tick starts no server (`--catapult`, "restart when down"): the window still asks whether
+    /// to install an update, and Trebuchet may close for it. Servers already running are attached as always.
+    pub hold_catapult: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LauncherOptions {
@@ -137,6 +141,7 @@ impl LauncherOptions {
             default_profile_root: trebuchet_data::files::default_profile_root(),
             default_data_root: trebuchet_data::files::default_data_root(),
             temp_dir: std::env::temp_dir(),
+            hold_catapult: Default::default(),
         }
     }
 }
@@ -263,9 +268,13 @@ pub struct Launcher {
     pub(crate) state_events: mpsc::UnboundedSender<StateEvent>,
     files: RefCell<Option<Rc<Files>>>,
     profiles: RefCell<HashMap<PathBuf, CachedProfile>>,
+    tick_reads: Rc<RefCell<reads::Reads>>,
     publish_scheduled: Cell<bool>,
     /// One pre-launch update at a time (`_prelaunchUpdateGate`).
     pub(crate) prelaunch_gate: Rc<Semaphore>,
+    /// Covers the periodic Steam requests and all announcements of one round.
+    periodic_gate: Arc<Semaphore>,
+    start_check: RefCell<Option<updates::StartCheck>>,
     /// `KeepSystemAwake` of the GUI.
     pub(crate) keep_awake: Cell<bool>,
     pub(crate) ticks: Cell<u64>,
@@ -339,8 +348,11 @@ impl Launcher {
             state_events,
             files: RefCell::new(None),
             profiles: RefCell::new(HashMap::new()),
+            tick_reads: Rc::default(),
             publish_scheduled: Cell::new(false),
             prelaunch_gate: Rc::new(Semaphore::new(1)),
+            periodic_gate: Arc::new(Semaphore::new(1)),
+            start_check: RefCell::new(None),
             keep_awake: Cell::new(false),
             ticks: Cell::new(0),
         });
@@ -432,13 +444,14 @@ impl Launcher {
 
     /// The save of the instance when its reference names an existing save (`GetInstanceProfile`, `TryResolve`).
     pub(crate) fn instance_profile_name(&self, instance: i32) -> Option<String> {
-        self.files().files.server.try_resolve(&self.instance_profile_uri(instance))
+        let name = self.instance_save_name(instance);
+        (!name.is_empty() && self.save_exists(&name)).then_some(name)
     }
 
     /// The save of the instance (`GetInstanceProfile`).
     pub(crate) fn instance_profile(&self, instance: i32) -> Option<Rc<ServerProfile>> {
         let name = self.instance_profile_name(instance)?;
-        match self.load_server_profile(&name) {
+        match self.read_save(&name) {
             Ok(profile) => Some(profile),
             Err(error) => {
                 debug!("Could not read the save of instance {instance}: {error}");
@@ -459,18 +472,16 @@ impl Launcher {
 
     /// The workshop ids of the mod list of the instance (`GetModsFromList`).
     pub(crate) fn instance_mods(&self, instance: i32) -> Vec<u64> {
-        match self.resolve_instance_mod_list(instance) {
-            Ok(reference) => self.files().files.mods_from_list(&reference),
-            Err(error) => {
-                debug!("Could not read the mod list of instance {instance}: {error}");
-                Vec::new()
-            }
-        }
+        self.read_mod_list_ref(instance).map(|reference| self.read_mod_list(&reference).ids.clone()).unwrap_or_default()
     }
 
     /// The "Server name" of the save the instance runs, empty while it keeps the default name.
     pub(crate) fn instance_server_name(&self, instance: i32) -> String {
-        let name = self.instance_profile(instance).map(|p| p.server_name.trim().to_string()).unwrap_or_default();
+        Self::profile_server_name(self.instance_profile(instance).as_deref())
+    }
+
+    fn profile_server_name(profile: Option<&ServerProfile>) -> String {
+        let name = profile.map(|p| p.server_name.trim().to_string()).unwrap_or_default();
         if name == ServerProfile::SERVER_NAME_DEFAULT { String::new() } else { name }
     }
 
@@ -548,11 +559,12 @@ impl Launcher {
             return;
         }
         let launcher = self.clone();
-        tokio::task::spawn_local(async move {
+        let reads = reads::READS.try_with(Rc::clone).unwrap_or_default();
+        tokio::task::spawn_local(reads::READS.scope(reads, async move {
             tokio::task::yield_now().await;
             launcher.publish_scheduled.set(false);
             launcher.publish();
-        });
+        }));
     }
 
     /// `IProgress<SequenceProgress>.Report`.

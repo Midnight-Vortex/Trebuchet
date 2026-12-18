@@ -24,6 +24,8 @@ use trebuchet_launcher::{LauncherSnapshot, ProcessState};
 
 /// Samples of the load kept for the sparklines.
 const HISTORY: usize = 40;
+/// External edits are picked up while the dashboard stays open.
+const PROFILE_REFRESH: Duration = Duration::from_secs(10);
 
 /// What the dashboard keeps between frames.
 #[derive(Default)]
@@ -38,14 +40,34 @@ pub struct DashView {
     /// seconds, at once when the settings changed. Drawing must not look at the disk every frame.
     resolved: HashMap<String, (Instant, Option<String>)>,
     resolved_version: u64,
+    last_frame: Option<u64>,
+    selected_entries: Vec<String>,
     /// The workshop mods of the mod lists the cards show, read again after a few seconds.
     list_mods: HashMap<String, (Instant, Vec<u64>)>,
 }
 
-/// The workshop mods of the mod list `uri` (from the cache when younger than 2 s).
+impl DashView {
+    /// Other panels edit profiles without changing the settings. Refresh when returning from them.
+    fn begin_frame(&mut self, frame: u64, version: u64, entries: &[String]) {
+        if self.resolved_version != version || self.last_frame.is_some_and(|last| frame > last + 1) {
+            self.resolved_version = version;
+            self.resolved.clear();
+            self.saves.clear();
+            self.list_mods.clear();
+        }
+        self.last_frame = Some(frame);
+        // A workshop request can also finish while the dashboard is visible.
+        if self.selected_entries != entries {
+            self.selected_entries = entries.to_vec();
+            self.list_mods.clear();
+        }
+    }
+}
+
+/// The workshop mods of the mod list `uri`.
 fn list_mods(view: &mut DashView, files: &trebuchet_data::files::AppFiles, uri: &str) -> Vec<u64> {
     if let Some((at, ids)) = view.list_mods.get(uri)
-        && at.elapsed() < Duration::from_secs(2)
+        && at.elapsed() < PROFILE_REFRESH
     {
         return ids.clone();
     }
@@ -67,10 +89,10 @@ fn outdated_of(details: &HashMap<u64, trebuchet_steam::PublishedMod>, ids: &[u64
         .collect()
 }
 
-/// A resolved reference of the cache, or `resolve` when it is older than 2 s.
+/// A cached reference, or `resolve` when the entry expired.
 fn cached(view: &mut DashView, key: String, resolve: impl FnOnce() -> Option<String>) -> Option<String> {
     if let Some((at, value)) = view.resolved.get(&key)
-        && at.elapsed() < Duration::from_secs(2)
+        && at.elapsed() < PROFILE_REFRESH
     {
         return value.clone();
     }
@@ -196,7 +218,13 @@ enum Act {
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
-    let model = if s.sample { sample_model(s) } else { real_model(s) };
+    let model = if s.sample {
+        sample_model(s)
+    } else {
+        let entries = s.mod_lists.profile.as_ref().map_or(&[][..], |p| p.modlist.as_slice());
+        s.dash.begin_frame(ui.ctx().cumulative_frame_nr(), s.store.config_version, entries);
+        real_model(s)
+    };
     let mut acts: Vec<Act> = Vec::new();
 
     tiles(ui, l, &model);
@@ -919,10 +947,6 @@ fn real_model(s: &mut AppState) -> Model {
     let snapshot: std::sync::Arc<LauncherSnapshot> =
         s.launcher.as_ref().map(|t| t.handle.snapshot()).unwrap_or_default();
     record_load(&mut s.dash, &snapshot);
-    if s.dash.resolved_version != s.store.config_version {
-        s.dash.resolved_version = s.store.config_version;
-        s.dash.resolved.clear();
-    }
     let paths = s.store.paths();
     let config = s.store.config.clone();
     let server_saves: Vec<Choice> = s
@@ -1081,7 +1105,7 @@ fn save_info(view: &mut DashView, store: &ProfileStore<ServerProfile>, name: &st
         return None;
     }
     if let Some((at, info)) = view.saves.get(name)
-        && at.elapsed() < Duration::from_secs(5)
+        && at.elapsed() < PROFILE_REFRESH
     {
         return info.clone();
     }
@@ -1536,6 +1560,27 @@ mod tests {
             consumer_app_id: 440_900,
             tags: Vec::new(),
         }
+    }
+
+    #[test]
+    fn dashboard_refreshes_on_edits_return_and_expiry() {
+        let mut view = DashView::default();
+        view.begin_frame(1, 0, &[]);
+        let read = |view: &mut DashView| cached(view, "save".into(), || Some("A".into()));
+        read(&mut view);
+        view.begin_frame(2, 0, &[]);
+        assert_eq!(cached(&mut view, "save".into(), || panic!("cache miss")).as_deref(), Some("A"));
+        view.resolved.get_mut("save").unwrap().0 = Instant::now() - PROFILE_REFRESH;
+        assert_eq!(cached(&mut view, "save".into(), || Some("B".into())).as_deref(), Some("B"));
+        view.saves.insert("A".into(), (Instant::now(), None));
+        view.begin_frame(3, 1, &[]);
+        assert!(view.saves.is_empty() && view.resolved.is_empty());
+        view.list_mods.insert("Mods".into(), (Instant::now(), vec![1]));
+        view.begin_frame(4, 1, &["2".into()]);
+        assert!(view.list_mods.is_empty());
+        read(&mut view);
+        view.begin_frame(6, 1, &["2".into()]);
+        assert!(view.resolved.is_empty());
     }
 
     // A mod just added in the Mods panel is missing: the card shows "Update mods" at once.

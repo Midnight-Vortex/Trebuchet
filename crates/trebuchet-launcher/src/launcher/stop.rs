@@ -124,12 +124,23 @@ impl Launcher {
     /// background. Until the server is stopping the instance counts as pending, so the next ticks do not request it
     /// again. `countdown` > 0: the players are warned that long ahead (restarts for updates).
     pub(crate) fn restart_server(self: &Rc<Self>, instance: i32, countdown: TimeDelta, reason: String) {
+        let Some(expected) = self.process(instance) else { return };
         if !self.state.borrow_mut().restarts_pending.insert(instance) {
             return;
         }
         let launcher = self.clone();
         tokio::task::spawn_local(async move {
-            if countdown > TimeDelta::zero() {
+            // A stop or pause can arrive between reserving the restart and polling this task.
+            if !launcher.process(instance).is_some_and(|now| Rc::ptr_eq(&now, &expected))
+                || expected.has_exited()
+                || !expected.state().is_running()
+                || expected.state().is_stopping()
+                || launcher.has_sequence(instance)
+                || launcher.are_automatic_restarts_paused(instance)
+                || launcher.state.borrow().going_down.contains_key(&instance)
+            {
+                launcher.leave_update_round(instance);
+            } else if countdown > TimeDelta::zero() {
                 launcher.restart_server_in(instance, countdown, Some(reason), false).await;
             } else {
                 launcher.restart_server_async(instance, false, reason).await;
@@ -765,8 +776,30 @@ impl Launcher {
         instance: i32,
         command: &str,
     ) -> Result<trebuchet_net::RconResponse, super::LauncherError> {
+        self.rcon_command_since(instance, command, tokio::time::Instant::now()).await
+    }
+
+    pub(crate) async fn rcon_command_since(
+        &self,
+        instance: i32,
+        command: &str,
+        queued: tokio::time::Instant,
+    ) -> Result<trebuchet_net::RconResponse, super::LauncherError> {
         let rcon = self.server_rcon(instance)?.ok_or(super::LauncherError::NotRunning(instance))?;
-        rcon.send(command).await.map_err(|e| super::LauncherError::Io(e.to_string()))
+        // The UI can drop its receiver while this job is still queued. Dropping send closes an unfinished exchange.
+        let result = if command.trim().eq_ignore_ascii_case("ListPlayers") {
+            let deadline = queued + trebuchet_net::PlayerSyncSchedule::REQUEST_TIMEOUT;
+            if tokio::time::Instant::now() >= deadline {
+                Err(trebuchet_net::RconError::Timeout)
+            } else {
+                tokio::time::timeout_at(deadline, rcon.send(command))
+                    .await
+                    .unwrap_or(Err(trebuchet_net::RconError::Timeout))
+            }
+        } else {
+            rcon.send(command).await
+        };
+        result.map_err(|e| super::LauncherError::Io(e.to_string()))
     }
 }
 

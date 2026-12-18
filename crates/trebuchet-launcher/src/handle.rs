@@ -388,7 +388,8 @@ impl LauncherHandle {
 
     /// A raw RCon command to a running server (the console).
     pub async fn rcon(&self, instance: i32, command: String) -> Result<RconResponse, LauncherError> {
-        self.call(move |l| async move { l.rcon_command(instance, &command).await }).await?
+        let queued = tokio::time::Instant::now();
+        self.call(move |l| async move { l.rcon_command_since(instance, &command, queued).await }).await?
     }
 
     /// `SendRConTestMessage`: the test button of a save.

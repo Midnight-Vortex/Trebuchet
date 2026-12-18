@@ -39,6 +39,8 @@ struct Context {
     sample: bool,
     /// Downloads the servers (`None`: no Steam service).
     steam: Option<Arc<trebuchet_steam::Steam>>,
+    /// Holds the automatic server starts of the launcher until the update question is answered.
+    catapult_hold: Arc<AtomicBool>,
 }
 
 impl Context {
@@ -51,6 +53,7 @@ impl Context {
             busy: s.busy.clone(),
             sample: s.sample,
             steam: s.steam.clone(),
+            catapult_hold: s.catapult_hold.clone(),
         }
     }
 
@@ -107,8 +110,11 @@ async fn start_steps(
         let _ = cx.events.send(AppEvent::Language(lang));
     }
     if update_on_start(dialogs, cx, later).await {
+        // The setup runs and Trebuchet closes: the servers that start on their own stay stopped.
         return Ok(false);
     }
+    // No update, or "Later": the launcher may start the servers that start on their own.
+    cx.catapult_hold.store(false, std::sync::atomic::Ordering::SeqCst);
     if !upgrade_old_installation(dialogs, cx).await? {
         return Ok(false);
     }

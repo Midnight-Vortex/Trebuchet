@@ -54,6 +54,14 @@ pub trait ProcessOs: Send + Sync {
     async fn find_real_process(&self, query: &RealProcessQuery) -> Option<RealProcess>;
     /// Processes with this image name (`GetProcessesWithName`); empty on errors.
     fn processes_by_name(&self, name: &str) -> Vec<ProcessInfo>;
+    /// One discovery pass for all requested images.
+    fn processes_by_names(&self, names: &[&str]) -> Vec<ProcessInfo> {
+        names.iter().flat_map(|name| self.processes_by_name(name)).collect()
+    }
+    /// Confirm the process still belongs to the same executable before attaching.
+    fn matches_process(&self, candidate: &ProcessInfo) -> bool {
+        candidate.executable.is_some() && self.processes_by_name(&candidate.name).iter().any(|p| p == candidate)
+    }
     /// Opens a process to watch it (`Process.GetProcessById`); `None` when it is gone.
     fn open(&self, pid: u32) -> Option<Box<dyn WatchedProcess>>;
     /// The process runs (`IsPidAlive`).

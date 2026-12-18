@@ -114,6 +114,14 @@ pub(crate) fn details(pid: u32) -> (Option<PathBuf>, Option<SystemTime>) {
     }
 }
 
+/// Check liveness and identity on the same handle, without another snapshot.
+pub(crate) fn live_details(pid: u32) -> (Option<PathBuf>, Option<SystemTime>) {
+    match open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        Ok(Some(handle)) if !has_exited(&handle) => (image_path(&handle), handle_start_time(&handle)),
+        _ => (None, None),
+    }
+}
+
 /// Start time only.
 pub(crate) fn start_time(pid: u32) -> Option<SystemTime> {
     let handle = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()??;

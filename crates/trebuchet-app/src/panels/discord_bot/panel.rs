@@ -240,8 +240,9 @@ impl Panel {
         }
         let result = {
             let settings = self.settings.clone();
-            let mut config = settings.lock();
-            self.editor.save(&mut config, |c| settings.write(c))
+            trebuchet_discord::service::edit_bot_config(&settings.config, |config| {
+                self.editor.save(config, |c| settings.write(c))
+            })
         };
         match result {
             Ok(issues) if !issues.is_empty() => {

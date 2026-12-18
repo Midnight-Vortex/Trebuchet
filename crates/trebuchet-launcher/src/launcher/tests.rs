@@ -699,6 +699,28 @@ async fn a_timed_stop_warns_and_can_be_postponed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_first_start_waits_while_the_window_asks_for_an_update() {
+    local(async {
+        use std::sync::atomic::Ordering;
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |p| p.restart_when_down = true);
+        let hold = h.launcher.deps.options.hold_catapult.clone();
+        hold.store(true, Ordering::SeqCst);
+        h.launcher.tick().await;
+        h.launcher.tick().await;
+        settle().await;
+        assert!(!h.launcher.server_statuses()[0].starting, "nothing starts while the update question is open");
+        assert!(h.os.spawned().is_empty());
+        hold.store(false, Ordering::SeqCst);
+        assert!(
+            h.tick_until(5, |h| !h.os.spawned().is_empty()).await,
+            "\"Later\": the save with restart when down starts"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn kill_cancels_the_sequence_and_ends_the_failed_start_retries() {
     local(async {
         let h = Harness::new(1, auto_update_status::NEVER);
@@ -807,6 +829,199 @@ async fn connection_info_of_an_instance_or_a_save() {
         let other = ServerProfile { server_name: "Other".into(), game_client_port: 7790, ..ServerProfile::default() };
         let text = h.launcher.connection_info(0, Some(&other)).await;
         assert!(text.contains("Name: Other") && text.contains("1.2.3.4:7790") && !text.contains("Password"), "{text}");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_starts_share_only_a_successful_check_of_unchanged_lists() {
+    local(async {
+        for (fail, change, expected) in [(false, false, 1), (true, false, 2), (false, true, 2)] {
+            let h = Harness::new(3, auto_update_status::ONLY_ON_START);
+            h.save(0, "A", |_| {});
+            h.save(1, "B", |_| {});
+            h.save(2, "C", |_| {});
+            h.mod_list("Mods", &[111, 222]);
+            h.steam.set_mods(&[(111, "A", true), (222, "B", true)]);
+            h.start(0).await;
+            let before = h.steam.detail_requests();
+            h.steam.set_no_answer(fail);
+            h.steam.delay_details(Duration::from_secs(2));
+            let launcher = h.launcher.clone();
+            let first = tokio::task::spawn_local(async move { launcher.catapult_server(1).await });
+            settle().await;
+            let launcher = h.launcher.clone();
+            let second = tokio::task::spawn_local(async move { launcher.catapult_server(2).await });
+            settle().await;
+            assert!(!first.is_finished() && !second.is_finished());
+            assert_eq!(h.steam.detail_requests(), before + 1);
+            if change {
+                h.mod_list("Mods", &[222, 111]);
+            }
+            first.await.unwrap().unwrap();
+            second.await.unwrap().unwrap();
+            assert_eq!(h.steam.detail_requests(), before + expected, "fail={fail}, change={change}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_checks_expire_and_do_not_apply_to_independent_starts() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::ONLY_ON_START);
+        h.save(0, "A", |_| {});
+        h.mod_list("Mods", &[111]);
+        h.steam.set_mods(&[(111, "Hats", true)]);
+        assert!(h.launcher.perform_catapult_updates(false).await);
+        assert!(h.launcher.perform_catapult_updates(false).await);
+        assert_eq!(h.steam.detail_requests(), 2);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(h.launcher.perform_catapult_updates(true).await);
+        assert_eq!(h.steam.detail_requests(), 3);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn tick_reads_are_shared_across_instances_and_expire_between_rounds() {
+    local(async {
+        let h = Harness::new(2, auto_update_status::NEVER);
+        h.save(0, "A", |p| p.server_name = "Old".into());
+        h.select(1, "A", "Mods");
+        h.mod_list("Mods", &[111]);
+        h.launcher.with_reads(|| {
+            assert_eq!(h.launcher.tick_profile(0).unwrap().server_name, "Old");
+            assert_eq!(h.launcher.instance_mods(0), [111]);
+            h.save(0, "A", |p| p.server_name = "New name".into());
+            h.mod_list("Mods", &[222]);
+            assert_eq!(h.launcher.build_snapshot().servers[1].status.server_name, "Old");
+            assert_eq!(h.launcher.instance_mods(1), [111]);
+        });
+        assert_eq!(h.launcher.build_snapshot().servers[1].status.server_name, "New name");
+        assert_eq!(h.launcher.instance_mods(1), [222]);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn player_list_deadline_includes_queue_time_and_spares_admin_commands() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |_| {});
+        h.start(0).await;
+        *h.watchers.rcon_delay.lock().unwrap() = Duration::from_secs(8);
+        let queued = tokio::time::Instant::now();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        let result = h.launcher.rcon_command_since(0, "ListPlayers", queued).await;
+        assert_eq!(result, Err(LauncherError::Io(trebuchet_net::RconError::Timeout.to_string())));
+        assert_eq!(queued.elapsed(), Duration::from_secs(5));
+        assert!(h.launcher.rcon_command_since(0, "ListPlayers", queued).await.is_err());
+        assert!(h.launcher.rcon_command(0, "shutdown").await.is_ok());
+        assert_eq!(h.rcon(0), ["ListPlayers", "shutdown"]);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_update_round_clears_the_wait_without_resolving_a_default_list() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::CHECK_FOR_UPDATES);
+        h.save(0, "A", |_| {});
+        h.start(0).await;
+        let files = h.launcher.files();
+        std::fs::remove_file(files.files.mods.path("Mods")).unwrap();
+        h.launcher.state.borrow_mut().update_wait_logged = true;
+        h.launcher.state.borrow_mut().next_update_check_utc = h.launcher.now() + TimeDelta::minutes(1);
+        h.launcher.perform_periodic_update_check().await;
+        assert!(!h.launcher.state.borrow().update_wait_logged);
+        assert!(files.files.mods.list().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_steam_check_runs_once_while_ticks_detect_a_crash() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::CHECK_FOR_UPDATES);
+        h.save(0, "A", |_| {});
+        h.mod_list("Mods", &[111]);
+        h.steam.set_mods(&[(111, "Hats", true)]);
+        h.start(0).await;
+        let before = h.steam.detail_requests();
+        h.steam.delay_details(Duration::from_secs(30));
+        tokio::time::timeout(Duration::from_secs(1), h.launcher.tick()).await.unwrap();
+        h.exit(0);
+        tokio::time::timeout(Duration::from_secs(1), h.launcher.tick()).await.unwrap();
+        settle().await;
+        assert_eq!(h.state(0), Some(ProcessState::Crashed));
+        assert_eq!(h.steam.detail_requests(), before + 1);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_before_the_reserved_restart_runs_keeps_the_server_up() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::CHECK_FOR_UPDATES);
+        h.save(0, "A", |_| {});
+        h.start(0).await;
+        h.launcher.state.borrow_mut().update_round.insert(0);
+        h.launcher.restart_server(0, TimeDelta::zero(), "Update".into());
+        h.launcher.pause_automatic_restarts(0, TimeDelta::minutes(5), false).await;
+        settle().await;
+        assert_eq!(h.state(0), Some(ProcessState::Running));
+        assert!(h.launcher.state.borrow().restarts_pending.is_empty());
+        assert!(h.launcher.state.borrow().update_round.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crash_during_the_last_announcement_cancels_the_whole_round() {
+    local(async {
+        let h = Harness::new(2, auto_update_status::CHECK_FOR_UPDATES);
+        h.save(0, "A", |_| {});
+        h.save(1, "B", |_| {});
+        h.mod_list("Mods", &[111]);
+        h.steam.set_mods(&[(111, "Hats", true)]);
+        h.start(0).await;
+        h.start(1).await;
+        h.steam.set_mods(&[(111, "Hats", false)]);
+        *h.watchers.rcon_delay.lock().unwrap() = Duration::from_secs(5);
+        h.launcher.tick().await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        settle().await;
+        assert_eq!(h.rcon(1).len(), 1);
+        h.exit(0);
+        h.launcher.tick().await;
+        advance(1).await;
+        assert_eq!(h.state(0), Some(ProcessState::Crashed));
+        assert_eq!(h.state(1), Some(ProcessState::Running));
+        assert!(h.launcher.state.borrow().update_round.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_during_announcement_leaves_no_restart_reserved() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::CHECK_FOR_UPDATES);
+        h.save(0, "A", |_| {});
+        h.mod_list("Mods", &[111]);
+        h.steam.set_mods(&[(111, "Hats", true)]);
+        h.start(0).await;
+        h.steam.set_mods(&[(111, "Hats", false)]);
+        *h.watchers.rcon_delay.lock().unwrap() = Duration::from_secs(10);
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(1), h.launcher.tick()).await.unwrap();
+        }
+        assert_eq!(h.rcon(0).len(), 1);
+        h.launcher.pause_automatic_restarts(0, TimeDelta::minutes(5), false).await;
+        advance(1).await;
+        assert_eq!(h.state(0), Some(ProcessState::Running));
+        assert!(h.launcher.state.borrow().update_round.is_empty());
+        assert!(h.launcher.state.borrow().restarts_pending.is_empty());
     })
     .await;
 }
@@ -985,6 +1200,29 @@ async fn the_game_client_starts_with_its_save_and_is_watched() {
         );
         h.launcher.kill_client().await;
         assert!(h.tick_until(3, |h| !h.launcher.is_client_running()).await, "the killed client is removed");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_shares_one_snapshot_and_rejects_stale_client_paths() {
+    local(async {
+        let h = Harness::new(1, auto_update_status::NEVER);
+        h.save(0, "A", |_| {});
+        h.launcher.tick().await;
+        assert_eq!(h.os.snapshots(), 1);
+        h.launcher.tick().await;
+        assert_eq!(h.os.snapshots(), 2);
+        let bin = h.launcher.edition().client_bin();
+        let pid = h.os.add_process(bin, Some(h.root.join("client").join(bin)));
+        let mut stale = h.launcher.discovery_snapshot(true, true);
+        stale[0].executable = Some(h.root.join("client").join("old").join(bin));
+        h.launcher.find_existing_client(&stale);
+        assert!(!h.launcher.is_client_running());
+        let gone = h.launcher.discovery_snapshot(true, true);
+        h.os.exit(pid);
+        h.launcher.find_existing_client(&gone);
+        assert!(!h.launcher.is_client_running());
     })
     .await;
 }
@@ -1329,7 +1567,7 @@ async fn a_second_client_start_while_the_game_launches_does_nothing() {
         assert_eq!(h.os.spawned().len(), 1, "the second start launches nothing");
         let game_bin = GameEdition::Enhanced.client_bin();
         let game = h.os.add_process(game_bin, Some(binary.join(game_bin)));
-        h.launcher.find_existing_client().await;
+        h.launcher.find_existing_client(&h.launcher.discovery_snapshot(true, false));
         assert!(!h.launcher.is_client_running(), "the scan leaves the game to its start");
         tokio::time::sleep(Duration::from_millis(200)).await;
         settle().await;

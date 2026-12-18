@@ -3,6 +3,7 @@
 //! (`PerformAutomaticRestarts`), `RequiresRestart.txt` (`PerformRequiresRestartCheck`), the external IP
 //! (`PerformExternalIpCheck`) and the enforced process settings (`EnforceProcessSettings`).
 
+use super::reads::READS;
 use super::start::{INITIAL_SCAN_MAX_RETRIES, join_windows};
 use super::{Launcher, ShutdownTask};
 use crate::backup::perform_shutdown_backup;
@@ -36,15 +37,29 @@ const REQUIRES_RESTART_REASON_LENGTH: usize = 200;
 impl Launcher {
     /// `Tick`: one round of the automation. Each stage is isolated: a failing stage is logged and the next one runs.
     pub async fn tick(self: &Rc<Self>) {
+        // A periodic request still in flight will see the new tick's files when it resumes.
+        self.tick_reads.take();
+        READS.scope(self.tick_reads.clone(), self.tick_stages()).await;
+    }
+
+    async fn tick_stages(self: &Rc<Self>) {
         // Servers that kept running while Trebuchet was closed are attached before deciding what to start.
         let has_catapulted = self.state.borrow().has_catapulted;
-        if !has_catapulted {
-            self.find_existing_servers().await;
+        // While the window still asks whether to install an update, nothing starts on its own (see
+        // LauncherOptions::hold_catapult); the running servers are attached all the same, below.
+        let held = self.deps.options.hold_catapult.load(std::sync::atomic::Ordering::SeqCst);
+        let initial = (!has_catapulted && !held).then(|| self.discovery_snapshot(true, true));
+        if let Some(processes) = &initial {
+            self.attach_servers(processes);
             // A scan that missed servers would start a second server on a running one: wait a few ticks while more
             // server processes run than were attached.
             let attached = self.state.borrow().servers.len();
             let retries = self.state.borrow().initial_scan_retries;
-            if retries < INITIAL_SCAN_MAX_RETRIES && self.count_server_processes() > attached {
+            let found = processes
+                .iter()
+                .filter(|p| p.name.eq_ignore_ascii_case(trebuchet_core::constants::FILE_SERVER_BIN))
+                .count();
+            if retries < INITIAL_SCAN_MAX_RETRIES && found > attached {
                 self.state.borrow_mut().initial_scan_retries += 1;
                 return;
             }
@@ -58,10 +73,10 @@ impl Launcher {
                     self.catapult_server_in_background(instance);
                     continue;
                 }
-                match self.resolve_instance_profile(instance).map(|name| self.load_server_profile(&name)) {
-                    Ok(Ok(profile)) if profile.restart_when_down => self.catapult_server_in_background(instance),
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) | Err(e) => error!("Launcher tick stage CatapultServer failed: {e}"),
+                match self.tick_profile(instance) {
+                    Ok(profile) if profile.restart_when_down => self.catapult_server_in_background(instance),
+                    Ok(_) => {}
+                    Err(e) => error!("Launcher tick stage CatapultServer failed: {e}"),
                 }
             }
         }
@@ -76,19 +91,32 @@ impl Launcher {
             let count = usize::try_from(self.config(|c| c.server_instance_count).max(0)).unwrap_or(0);
             (state.client.is_none(), state.servers.len() < count, state.tick_counter)
         };
-        if client_missing || counter % 2 == 0 {
-            self.find_existing_client().await;
-            self.scan_client_crash_window();
+        let client_due = client_missing || counter % 2 == 0;
+        let servers_due = servers_missing || counter % 2 == 0;
+        // The first round attached the servers above already.
+        let attached_above = initial.is_some();
+        let processes = initial.unwrap_or_else(|| self.discovery_snapshot(client_due, servers_due));
+        if client_due {
+            self.find_existing_client(&processes);
+            self.scan_client_crash_window(&processes);
         }
-        if servers_missing || counter % 2 == 0 {
-            self.find_existing_servers().await;
+        if !attached_above && servers_due {
+            self.attach_servers(&processes);
         }
 
-        self.perform_periodic_update_check().await;
+        if let Ok(permit) = self.periodic_gate.clone().try_acquire_owned() {
+            let launcher = self.clone();
+            tokio::task::spawn_local(READS.scope(self.tick_reads.clone(), async move {
+                let _permit = permit;
+                launcher.perform_periodic_update_check().await;
+            }));
+        }
         self.perform_automatic_restarts();
         self.perform_requires_restart_check();
         let launcher = self.clone();
-        tokio::task::spawn_local(async move { launcher.perform_external_ip_check().await });
+        tokio::task::spawn_local(
+            READS.scope(self.tick_reads.clone(), async move { launcher.perform_external_ip_check().await }),
+        );
 
         let mut refreshes = Vec::new();
         let client = self.state.borrow().client.clone();
@@ -97,11 +125,7 @@ impl Launcher {
         }
         let servers: Vec<Rc<ServerProcess>> = self.state.borrow().servers.values().cloned().collect();
         for server in servers {
-            let profile = self
-                .resolve_instance_profile(server.instance())
-                .ok()
-                .filter(|name| self.files().files.server.exists(name))
-                .and_then(|name| self.load_server_profile(&name).ok());
+            let profile = self.tick_profile(server.instance()).ok();
             if let Some(profile) = &profile {
                 server.set_zombie_settings(profile.kill_zombies, profile.zombie_check_seconds);
             }
@@ -390,9 +414,9 @@ impl Launcher {
                 self.run_postponed_restart(instance, false);
                 continue;
             }
-            let profile = match self.resolve_instance_profile(instance).map(|name| self.load_server_profile(&name)) {
-                Ok(Ok(profile)) => profile,
-                Ok(Err(e)) | Err(e) => {
+            let profile = match self.tick_profile(instance) {
+                Ok(profile) => profile,
+                Err(e) => {
                     error!("Launcher tick stage PerformAutomaticRestarts failed: {e}");
                     continue;
                 }
@@ -439,7 +463,7 @@ impl Launcher {
                 continue;
             }
             let Some(name) = self.instance_profile_name(instance) else { continue };
-            let Ok(profile) = self.load_server_profile(&name) else { continue };
+            let Ok(profile) = self.read_save(&name) else { continue };
             if !profile.requires_restart_file_check {
                 continue;
             }
