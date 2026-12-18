@@ -48,8 +48,9 @@ steamroom = "0.3"
 steamroom-client = "0.3"
 
 # GUI: egui/eframe (MIT/Apache), Phosphor icons (MIT; the crate gives the names, the fonts are in
-# crates/trebuchet-app/assets/fonts), Inter font (OFL, same folder).
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# crates/trebuchet-app/assets/fonts), Inter font (OFL, same folder). "clipboard" is a default feature of eframe:
+# without it nothing can be pasted or copied.
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui = "0.38"
 egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }

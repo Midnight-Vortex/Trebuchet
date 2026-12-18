@@ -416,8 +416,9 @@ impl Dialogs {
                 // the room is set here, else a dialog could never grow past that and its buttons stayed scrolled away.
                 let max_height = dialog_max_height(ui.ctx());
                 ui.set_max_height(max_height);
+                let width = dialog_width(ui.ctx(), matches!(dialog.body, Body::Input { multiline: true, .. }));
                 egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-                    ui.set_width(520.0);
+                    ui.set_width(width);
                     body(ui, dialog, lang)
                 })
             })
@@ -433,6 +434,13 @@ impl Dialogs {
 /// Height of the content of a dialog: the window less the margins of the frame and around it, at least 160.
 fn dialog_max_height(ctx: &egui::Context) -> f32 {
     (ctx.content_rect().height() - 2.0 * (24.0 + 16.0)).max(160.0)
+}
+
+/// Width of the content of a dialog: 640, a block of text to edit (a mod list of long paths) 960; never wider than
+/// the window less the margins of the frame and around it, at least 280.
+fn dialog_width(ctx: &egui::Context, text_block: bool) -> f32 {
+    let wanted: f32 = if text_block { 960.0 } else { 640.0 };
+    wanted.min(ctx.content_rect().width() - 2.0 * (24.0 + 16.0)).max(280.0)
 }
 
 /// What [`footer`] takes below the notes of the update dialog: the spacing, its gap and the 34 px buttons.
@@ -510,7 +518,7 @@ fn body(ui: &mut Ui, d: &mut Pending, lang: Lang) -> bool {
         }
         Body::Input { value, placeholder, multiline, validate, error, reply } => {
             let edit = if *multiline {
-                egui::TextEdit::multiline(value).desired_rows(12).code_editor()
+                egui::TextEdit::multiline(value).desired_rows(20).code_editor()
             } else {
                 egui::TextEdit::singleline(value).hint_text(placeholder.as_str())
             };
