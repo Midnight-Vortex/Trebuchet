@@ -56,6 +56,37 @@ pub fn read_game_crash(log: &Path, started: DateTime<Utc>) -> Option<GameCrash> 
     Some(GameCrash { reason, kind, log: log.to_path_buf() })
 }
 
+/// A server refused the game for its mods (new in Rust): the list of the server from the log of the game, the list
+/// the game was started with, and how they differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientModMismatch {
+    pub report: trebuchet_data::mismatch::ModMismatchReport,
+    /// The mod list the game was started with.
+    pub list: trebuchet_data::files::ProfileRef,
+    pub difference: trebuchet_data::mismatch::ModListDifference,
+    /// The entries of the list at the start: the list of the server only replaces them while they are unchanged.
+    pub entries: Vec<String>,
+}
+
+/// The last refusal for mods of the game that started at `started`, compared with the `entries` of `list` it was
+/// started with. `None` when the log has none since this start.
+pub fn read_mod_mismatch(
+    log: &Path,
+    started: DateTime<Utc>,
+    list: trebuchet_data::files::ProfileRef,
+    entries: &[String],
+) -> Option<ClientModMismatch> {
+    let modified = std::fs::metadata(log).and_then(|m| m.modified()).ok()?;
+    if modified + START_SLACK < SystemTime::from(started) {
+        return None;
+    }
+    // The game starts a new log with every start (the old one is kept as a backup), so a log written since this start
+    // holds only this run. Its time stamps are not compared: they need not be UTC.
+    let report = trebuchet_data::mismatch::find_last_in(log).ok()??;
+    let difference = trebuchet_data::mismatch::compare_with_server(&report, entries);
+    Some(ClientModMismatch { report, list, difference, entries: entries.to_vec() })
+}
+
 /// The end of the file, as text.
 fn read_tail(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;

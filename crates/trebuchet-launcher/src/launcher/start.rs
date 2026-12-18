@@ -581,6 +581,7 @@ impl Launcher {
         let Some(entries) = files.files.mod_list_entries(&list) else {
             return Err(LauncherError::ModListNotFound(list.name));
         };
+        let launch_list = (list.clone(), entries.clone());
         if self.is_client_profile_locked(&name) {
             return Err(LauncherError::ProfileLocked(name));
         }
@@ -640,6 +641,7 @@ impl Launcher {
         };
         let started = self.real_process(&query, &launched).await.ok_or(LauncherError::GameNotLaunched)?;
         self.configure_process(profile.process_priority, profile.cpu_thread_affinity, started.pid);
+        self.state.borrow_mut().client_mod_list = Some(launch_list);
         Ok(started)
     }
 
@@ -782,7 +784,11 @@ impl Launcher {
         }
         let start = system_time_utc(process.start).unwrap_or_else(|| self.now());
         let client = Rc::new(ClientProcess::new(process.pid, start, self.deps.os.clone()));
-        self.state.borrow_mut().client = Some(client);
+        let mut state = self.state.borrow_mut();
+        state.client = Some(client);
+        // Not started by Trebuchet: its mod list is unknown.
+        state.client_mod_list = None;
+        drop(state);
         self.state_changed();
     }
 

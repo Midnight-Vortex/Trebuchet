@@ -1074,9 +1074,170 @@ pub fn show_game_crash(s: &AppState, crash: std::sync::Arc<trebuchet_launcher::g
         }
     });
 }
+/// At most this many mods are named per kind of difference; the rest is counted.
+const MISMATCH_LINES: usize = 12;
+
+/// Whether the list of the server can replace the list the game was started with: a mod list (a sync list comes from
+/// its address) and every mod of the server has a workshop ID. A name with ", " may hide a mod without one in front
+/// of it ("Local, Name (id)" reads as one mod): then the list is only shown.
+fn mismatch_adoptable(mismatch: &trebuchet_launcher::game_crash::ClientModMismatch) -> bool {
+    mismatch.list.kind == trebuchet_data::files::ProfileKind::ModList
+        && mismatch.report.entries_without_id().is_empty()
+        && !mismatch.report.modlist().is_empty()
+        && !mismatch.report.mods.iter().any(|m| m.name.contains(", "))
+}
+
+/// What a refusal for mods means for the list: which mods stand elsewhere, which are missing and which the server
+/// does not have. `title` names an entry of the list (a workshop ID or a path).
+pub fn mod_mismatch_text(
+    l: Lang,
+    mismatch: &trebuchet_launcher::game_crash::ClientModMismatch,
+    title: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    fn section<T>(out: &mut String, l: Lang, heading: &str, items: &[T], line: impl Fn(&T) -> String) {
+        if items.is_empty() {
+            return;
+        }
+        out.push_str("\n\n");
+        out.push_str(heading);
+        for item in items.iter().take(MISMATCH_LINES) {
+            out.push_str("\n• ");
+            out.push_str(&line(item));
+        }
+        if items.len() > MISMATCH_LINES {
+            let more = (items.len() - MISMATCH_LINES).to_string();
+            out.push_str("\n• ");
+            out.push_str(&l.t("… und {n} weitere", "… and {n} more").replace("{n}", &more));
+        }
+    }
+    let d = &mismatch.difference;
+    let server = if mismatch.report.server.trim().is_empty() {
+        l.t("Der Server", "The server").to_string()
+    } else {
+        l.t("Der Server {s}", "The server {s}").replace("{s}", &mismatch.report.server)
+    };
+    let mut text = l
+        .t(
+            "{server} hat das Spiel abgelehnt, weil die Mods nicht passen. Verglichen mit deiner Liste „{list}“:",
+            "{server} refused the game because the mods do not match. Compared with your list “{list}”:",
+        )
+        .replace("{server}", &server)
+        .replace("{list}", &mismatch.list.name);
+    section(
+        &mut text,
+        l,
+        l.t(
+            "An anderer Stelle (der Server verlangt genau seine Reihenfolge):",
+            "At another place (the server wants exactly its order):",
+        ),
+        &d.moved,
+        |(m, here, there)| {
+            l.t(
+                "{name}: bei dir Stelle {here}, beim Server Stelle {there}",
+                "{name}: place {here} here, {there} at the server",
+            )
+            .replace("{name}", &m.name)
+            .replace("{here}", &here.to_string())
+            .replace("{there}", &there.to_string())
+        },
+    );
+    section(&mut text, l, l.t("Fehlen in deiner Liste:", "Missing from your list:"), &d.missing, |(place, m)| {
+        let id = if m.workshop_id == 0 { String::new() } else { format!(" ({})", m.workshop_id) };
+        l.t("{name}{id}, beim Server Stelle {place}", "{name}{id}, place {place} at the server")
+            .replace("{name}", &m.name)
+            .replace("{id}", &id)
+            .replace("{place}", &place.to_string())
+    });
+    section(&mut text, l, l.t("Hat der Server nicht:", "Not on the server:"), &d.extra, |(place, entry)| {
+        let name = title(entry).map_or_else(|| entry.clone(), |t| format!("{t} ({entry})"));
+        l.t("{name}, bei dir Stelle {place}", "{name}, place {place} here")
+            .replace("{name}", &name)
+            .replace("{place}", &place.to_string())
+    });
+    text.push_str("\n\n");
+    let update = l.tr("UpdateMods");
+    if d.is_empty() {
+        text.push_str(&l.t(
+            "Die Liste hat dieselben Mods in derselben Reihenfolge wie der Server: wahrscheinlich hat eine Mod eine andere Version. „{update}“ ausführen; hat der Server die neue Version noch nicht, muss er neu starten.",
+            "The list has the same mods in the same order as the server: most likely a mod has another version. Run “{update}”; when the server does not have the new version yet, it has to restart.",
+        ).replace("{update}", update));
+    } else if mismatch_adoptable(mismatch) {
+        text.push_str(&l.t(
+            "„Liste des Servers übernehmen“ setzt deine Liste genau auf die des Servers. Fehlende Mods lädt danach „{update}“ herunter.",
+            "“Take the list of the server” sets your list to exactly the one of the server. Missing mods are then downloaded by “{update}”.",
+        ).replace("{update}", update));
+    } else if mismatch.list.kind == trebuchet_data::files::ProfileKind::Sync {
+        text.push_str(l.t(
+            "Das ist eine Sync-Liste: ihre Quelle (Sammlung oder Adresse) muss angepasst werden.",
+            "This is a sync list: its source (collection or address) has to be changed.",
+        ));
+    }
+    text
+}
+
+/// Tells why the server refused the game and offers to take its list.
+pub fn show_mod_mismatch(s: &AppState, mismatch: std::sync::Arc<trebuchet_launcher::game_crash::ClientModMismatch>) {
+    let l = s.lang;
+    let titles: std::collections::HashMap<String, String> =
+        s.mod_details.iter().map(|(id, d)| (id.to_string(), d.title.clone())).collect();
+    let text = mod_mismatch_text(l, &mismatch, &|entry| titles.get(entry).cloned());
+    let adoptable = mismatch_adoptable(&mismatch) && !mismatch.difference.is_empty();
+    s.spawn(move |dialogs, events| async move {
+        let title = l.t("Mods passen nicht zum Server", "The mods do not match the server");
+        if !adoptable {
+            dialogs.message(title, text).await;
+            return;
+        }
+        if dialogs.confirm(title, text, l.t("Liste des Servers übernehmen", "Take the list of the server")).await {
+            let _ = events.send(AppEvent::ModListReplace {
+                list: mismatch.list.name.clone(),
+                expected: mismatch.entries.clone(),
+                entries: mismatch.report.modlist(),
+            });
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_for_mods_names_the_mod_at_the_wrong_place() {
+        use trebuchet_data::files::{ProfileKind, ProfileRef};
+        use trebuchet_data::mismatch::{ModMismatchEntry, ModMismatchReport, compare_with_server};
+        let ids: Vec<u64> = (1..=69).collect();
+        let report = ModMismatchReport {
+            log_file: String::new(),
+            time_utc: None,
+            server: "54.38.92.192".into(),
+            mods: ids.iter().map(|id| ModMismatchEntry::new(format!("Mod {id}"), *id)).collect(),
+        };
+        let mut list: Vec<String> = (1..=68).map(|id: u64| id.to_string()).collect();
+        list.insert(62, "69".into());
+        list.push("777".into());
+        let difference = compare_with_server(&report, &list);
+        let mismatch = trebuchet_launcher::game_crash::ClientModMismatch {
+            report,
+            list: ProfileRef { kind: ProfileKind::ModList, name: "SchattenundLicht".into() },
+            difference,
+            entries: list,
+        };
+        let text = mod_mismatch_text(Lang::De, &mismatch, &|e| (e == "777").then(|| "Extra".to_string()));
+        assert!(text.contains("Mod 69: bei dir Stelle 63, beim Server Stelle 69"), "{text}");
+        assert!(text.contains("Extra (777), bei dir Stelle 70"), "{text}");
+        assert!(text.contains("„SchattenundLicht“") && text.contains("54.38.92.192"), "{text}");
+        assert!(mismatch_adoptable(&mismatch));
+        assert!(text.contains(Lang::De.tr("UpdateMods")), "{text}");
+        let mut unclear = mismatch.clone();
+        unclear.report.mods[0].name = "Local, Mod 1".into();
+        assert!(!mismatch_adoptable(&unclear), "a name with a comma may hide a mod without ID");
+        let sync = trebuchet_launcher::game_crash::ClientModMismatch {
+            list: ProfileRef { kind: ProfileKind::Sync, name: "S".into() },
+            ..mismatch
+        };
+        assert!(!mismatch_adoptable(&sync) && mod_mismatch_text(Lang::En, &sync, &|_| None).contains("sync list"));
+    }
 
     #[test]
     fn a_version_put_off_is_offered_again_after_twelve_hours_and_a_newer_one_at_once() {

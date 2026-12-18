@@ -304,6 +304,122 @@ pub fn find_newest(
     Ok(None)
 }
 
+/// The last mod mismatch in one client log (the log of the game that just ended), new in Rust. `None` for a missing
+/// file. Call it off the UI thread: a client log can be large.
+pub fn find_last_in(file: &Path) -> Result<Option<ModMismatchReport>, MismatchScanError> {
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let mut lines = Vec::new();
+    for_each_line(file, |line| {
+        if server_of(line).is_some() || list_text(line).is_some() {
+            lines.push(line.to_string());
+        }
+        Ok(())
+    })?;
+    Ok(find_last(&lines, &file.to_string_lossy()))
+}
+
+/// How the mod list the game loaded differs from the list of the server that refused it, new in Rust: the game only
+/// says "mod mismatch", which a wrong order and a missing mod both cause. Positions count from 1.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModListDifference {
+    /// Mods of the server the list does not have: `(position at the server, mod)`.
+    pub missing: Vec<(usize, ModMismatchEntry)>,
+    /// Entries of the list the server does not have: `(position in the list, entry)`.
+    pub extra: Vec<(usize, String)>,
+    /// Mods of both that stand elsewhere: `(mod, position in the list, position at the server)`, in server order. The
+    /// fewest that explain the order: moving these to the place of the server gives its order.
+    pub moved: Vec<(ModMismatchEntry, usize, usize)>,
+}
+
+impl ModListDifference {
+    /// No difference was found (the server refused for another reason, for example another version of a mod).
+    pub fn is_empty(&self) -> bool {
+        self.missing.is_empty() && self.extra.is_empty() && self.moved.is_empty()
+    }
+}
+
+/// Compares the entries of a mod list (workshop IDs or paths) with the mods of the server in `report`.
+pub fn compare_with_server(report: &ModMismatchReport, entries: &[String]) -> ModListDifference {
+    let mut server: Vec<(usize, &ModMismatchEntry)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut difference = ModListDifference::default();
+    for (index, entry) in report.mods.iter().enumerate() {
+        if entry.workshop_id == 0 {
+            // A local mod of the server: it has no ID to look for in the list.
+            difference.missing.push((index + 1, entry.clone()));
+        } else if seen.insert(entry.workshop_id) {
+            server.push((index + 1, entry));
+        }
+    }
+    let server_ids: std::collections::HashSet<u64> = server.iter().map(|(_, e)| e.workshop_id).collect();
+    let mut list: Vec<(usize, u64)> = Vec::new();
+    let mut listed = std::collections::HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        match crate::modlist::try_parse_mod_id(entry) {
+            // A second entry of the same mod counts as one the server does not have.
+            Some(id) if server_ids.contains(&id) && listed.insert(id) => list.push((index + 1, id)),
+            _ => difference.extra.push((index + 1, entry.clone())),
+        }
+    }
+    difference
+        .missing
+        .extend(server.iter().filter(|(_, e)| !listed.contains(&e.workshop_id)).map(|(p, e)| (*p, (*e).clone())));
+    difference.missing.sort_by_key(|(position, _)| *position);
+    // The mods of both, once in the order of the list and once in that of the server: those outside their longest
+    // common order are the ones that moved.
+    let common: Vec<(usize, &ModMismatchEntry)> =
+        server.iter().filter(|(_, e)| listed.contains(&e.workshop_id)).copied().collect();
+    let kept = longest_common_order(&list, &common);
+    let in_list: std::collections::HashMap<u64, usize> = list.iter().map(|(p, id)| (*id, *p)).collect();
+    difference.moved = common
+        .iter()
+        .filter(|(_, e)| !kept.contains(&e.workshop_id))
+        .map(|(position, e)| ((*e).clone(), in_list[&e.workshop_id], *position))
+        .collect();
+    difference
+}
+
+/// The IDs of the longest subsequence the list and the server share (both hold the same IDs). Of equally long ones
+/// the one with the most mods at the same place is taken, so a mod is not named as moved from a place to itself.
+fn longest_common_order(
+    list: &[(usize, u64)],
+    server: &[(usize, &ModMismatchEntry)],
+) -> std::collections::HashSet<u64> {
+    let (n, m) = (list.len(), server.len());
+    let mut table = vec![vec![(0u32, 0u32); m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if list[i].1 == server[j].1.workshop_id {
+                let (length, same) = table[i + 1][j + 1];
+                (length + 1, same + u32::from(list[i].0 == server[j].0))
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut kept) = (0, 0, std::collections::HashSet::new());
+    while i < n && j < m {
+        let matched = list[i].1 == server[j].1.workshop_id;
+        if matched {
+            let (length, same) = table[i + 1][j + 1];
+            if table[i][j] == (length + 1, same + u32::from(list[i].0 == server[j].0)) {
+                kept.insert(list[i].1);
+                i += 1;
+                j += 1;
+                continue;
+            }
+        }
+        if table[i + 1][j] >= table[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +561,74 @@ mod tests {
         assert!(matches!(find_newest(dir.path(), DEFAULT_MAX_FILES, &|| true), Err(MismatchScanError::Cancelled)));
 
         assert_eq!(client_log_folder(Path::new("C")), Path::new("C").join(r"ConanSandbox\Saved").join("Logs"));
+    }
+
+    fn report_of(ids: &[u64]) -> ModMismatchReport {
+        ModMismatchReport {
+            log_file: String::new(),
+            time_utc: None,
+            server: String::new(),
+            mods: ids.iter().map(|id| ModMismatchEntry::new(format!("Mod {id}"), *id)).collect(),
+        }
+    }
+
+    fn list_of(ids: &[u64]) -> Vec<String> {
+        ids.iter().map(u64::to_string).collect()
+    }
+
+    // A player could not join (2026-12-18): one mod stood six places too early, and the game only said "mismatch".
+    #[test]
+    fn one_mod_at_the_wrong_place_is_named_with_both_places() {
+        let server: Vec<u64> = (1..=69).collect();
+        let mut list: Vec<u64> = (1..=68).collect();
+        list.insert(62, 69);
+        let difference = compare_with_server(&report_of(&server), &list_of(&list));
+        assert!(difference.missing.is_empty() && difference.extra.is_empty());
+        assert_eq!(difference.moved, [(ModMismatchEntry::new("Mod 69", 69), 63, 69)]);
+        assert!(compare_with_server(&report_of(&server), &list_of(&server)).is_empty());
+    }
+
+    #[test]
+    fn missing_and_extra_mods_are_named_and_do_not_count_as_moved() {
+        let mut report = report_of(&[10, 20, 30, 40]);
+        report.mods.push(ModMismatchEntry::new("Local Thing", 0));
+        let list = vec!["10".into(), r"C:\Mods\mine.pak".into(), "30".into(), "99".into(), "40".into(), "10".into()];
+        let difference = compare_with_server(&report, &list);
+        assert_eq!(
+            difference.missing,
+            [(2, ModMismatchEntry::new("Mod 20", 20)), (5, ModMismatchEntry::new("Local Thing", 0))]
+        );
+        assert_eq!(
+            difference.extra,
+            [(2, r"C:\Mods\mine.pak".to_string()), (4, "99".to_string()), (6, "10".to_string())]
+        );
+        assert!(difference.moved.is_empty(), "{:?}", difference.moved);
+    }
+
+    #[test]
+    fn swapped_mods_name_the_fewest_moves() {
+        let difference = compare_with_server(&report_of(&[1, 2, 3, 4, 5]), &list_of(&[2, 1, 3, 4, 5]));
+        assert_eq!(difference.moved.len(), 1);
+        let difference = compare_with_server(&report_of(&[1, 2, 3, 4, 5]), &list_of(&[5, 4, 3, 2, 1]));
+        assert_eq!(difference.moved.len(), 4);
+        assert!(!difference.moved.iter().any(|(m, _, _)| m.workshop_id == 3), "3 stands at its place");
+        let difference = compare_with_server(&report_of(&[1, 2, 3]), &list_of(&[3, 2, 1]));
+        assert!(difference.moved.iter().all(|(_, here, there)| here != there), "{:?}", difference.moved);
+    }
+
+    #[test]
+    fn a_mod_listed_twice_is_one_too_many() {
+        let difference = compare_with_server(&report_of(&[1, 2]), &list_of(&[1, 1, 2]));
+        assert_eq!(difference.extra, [(2, "1".to_string())]);
+        assert!(!difference.is_empty());
+    }
+
+    #[test]
+    fn the_last_refusal_of_one_log_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ConanSandbox.log");
+        assert_eq!(find_last_in(&file).unwrap(), None);
+        std::fs::write(&file, format!("\u{feff}Log file open\r\n{CLOSE_LINE}\r\n")).unwrap();
+        assert!(find_last_in(&file).unwrap().is_some_and(|r| r.mods.len() == 5));
     }
 }

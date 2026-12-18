@@ -7,7 +7,7 @@ use super::reads::READS;
 use super::start::{INITIAL_SCAN_MAX_RETRIES, join_windows};
 use super::{Launcher, ShutdownTask};
 use crate::backup::perform_shutdown_backup;
-use crate::game_crash::read_game_crash;
+use crate::game_crash::{read_game_crash, read_mod_mismatch};
 use crate::process::ServerProcess;
 use crate::schedule::{
     auto_restart_min_uptime, in_restart_window, restart_start_times, restart_warning_lead, since_midnight,
@@ -228,11 +228,41 @@ impl Launcher {
         let log =
             join_windows(Path::new(&client_folder), FOLDER_GAME_SAVE).join(FOLDER_GAME_SAVE_LOG).join(FILE_GAME_LOG);
         let events = self.events.clone();
+        let launched = self.state.borrow_mut().client_mod_list.take();
         tokio::task::spawn_local(async move {
-            let read = tokio::task::spawn_blocking(move || read_game_crash(&log, started)).await;
-            if let Ok(Some(crash)) = read {
+            let read = tokio::task::spawn_blocking(move || {
+                let crash = read_game_crash(&log, started);
+                // A refused join is no crash: the game stays in its menu until the player ends it.
+                let mismatch = match (&crash, launched) {
+                    (None, Some((list, entries))) => read_mod_mismatch(&log, started, list, &entries),
+                    _ => None,
+                };
+                (crash, mismatch)
+            })
+            .await;
+            let Ok((crash, mismatch)) = read else { return };
+            if let Some(crash) = crash {
                 warn!("The game crashed: {} (log {})", crash.reason.join(" | "), crash.log.display());
                 let _ = events.send(LauncherEvent::GameCrashed(Arc::new(crash)));
+            }
+            if let Some(mismatch) = mismatch {
+                let d = &mismatch.difference;
+                warn!(
+                    "The server {} refused the game for its mods (list {}): {} missing, {} extra, {} at another place{}",
+                    mismatch.report.server,
+                    mismatch.list.name,
+                    d.missing.len(),
+                    d.extra.len(),
+                    d.moved.len(),
+                    d.moved
+                        .iter()
+                        .map(|(m, here, there)| format!(
+                            "; {} ({}) at {here} instead of {there}",
+                            m.name, m.workshop_id
+                        ))
+                        .collect::<String>()
+                );
+                let _ = events.send(LauncherEvent::ModMismatch(Arc::new(mismatch)));
             }
         });
     }

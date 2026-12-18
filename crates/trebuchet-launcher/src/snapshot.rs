@@ -157,6 +157,8 @@ pub enum LauncherEvent {
     TickHung { since_utc: DateTime<Utc> },
     /// The game ended with a crash; its log says why (read when the process is gone).
     GameCrashed(Arc<crate::game_crash::GameCrash>),
+    /// A server refused the game for its mods; how its list differs (read from the log when the game is gone).
+    ModMismatch(Arc<crate::game_crash::ClientModMismatch>),
     /// A tick failed; `in_a_row` failures so far (the GUI shows its crash window after 30).
     TickFailed { in_a_row: u32, message: String },
 }

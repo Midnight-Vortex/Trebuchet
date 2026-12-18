@@ -1306,6 +1306,64 @@ async fn a_crash_of_the_game_is_reported_from_its_log() {
     .await;
 }
 
+/// The server refused the game for its mods: the list of the server in the log is compared with the list the game
+/// was started with, even when the list changed meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_for_mods_is_compared_with_the_list_of_the_start() {
+    local(async {
+        let mut h = Harness::new(0, auto_update_status::NEVER);
+        let files = h.launcher.files();
+        files.files.client.save("Me", &trebuchet_data::ClientProfile::default()).unwrap();
+        let uri = files.files.client.reference("Me").uri();
+        let workshop = files.paths.workshop_folder();
+        for id in ["111", "222", "333"] {
+            let folder = workshop.join("440900").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("m.pak"), "pak").unwrap();
+        }
+        let list = trebuchet_data::ModListProfile { modlist: vec!["333".into(), "111".into(), "222".into()] };
+        files.files.mods.save("L", &list).unwrap();
+        let list_uri = files.files.mods.reference("L").uri();
+        h.settings.update(|c| {
+            c.selected_client_profile = uri;
+            c.selected_client_modlist = list_uri;
+        });
+        let binary = h.root.join("client").join("ConanSandbox").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&binary).unwrap();
+        std::fs::write(binary.join(GameEdition::Enhanced.client_bin()), "exe").unwrap();
+        let logs = h.root.join("client").join("ConanSandbox").join("Saved").join("Logs");
+
+        h.launcher.catapult_client(false, None).await.unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("ConanSandbox.log"),
+            "LogNet: NetConnection::Close() [PendingNetDriver] [NoPC] [No Owner] from NMT_Failure ModMismatch: \
+             One (111), Two (222), Three (333)\n",
+        )
+        .unwrap();
+        files.files.mods.save("L", &trebuchet_data::ModListProfile::default()).unwrap();
+        while h.events.try_recv().is_ok() {}
+        h.launcher.kill_client().await;
+        assert!(h.tick_until(3, |h| !h.launcher.is_client_running()).await);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut found = Vec::new();
+        while let Ok(event) = h.events.try_recv() {
+            if let LauncherEvent::ModMismatch(mismatch) = event {
+                found.push(mismatch);
+            }
+        }
+        assert_eq!(found.len(), 1, "one report");
+        assert_eq!(found[0].list.name, "L");
+        let moved: Vec<(u64, usize, usize)> =
+            found[0].difference.moved.iter().map(|(m, here, there)| (m.workshop_id, *here, *there)).collect();
+        assert_eq!(moved, [(333, 1, 3)], "Three stood first at the start");
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn rcon_test_messages_and_broadcasts() {
     local(async {

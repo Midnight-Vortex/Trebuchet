@@ -192,6 +192,8 @@ pub(crate) struct State {
     pub client: Option<Rc<ClientProcess>>,
     /// The game is being started (`catapult_client`): a second start and the process scan leave it alone.
     pub client_launching: bool,
+    /// The mod list the game was started with and its entries: a refusal of the server is compared with it.
+    pub client_mod_list: Option<(trebuchet_data::files::ProfileRef, Vec<String>)>,
     /// The crash window of the game is open (it outlives the crashed game; `Kill` closes it too).
     pub client_crash_window: bool,
     pub has_catapulted: bool,
@@ -295,6 +297,7 @@ impl Launcher {
                 sequences: HashMap::new(),
                 client: None,
                 client_launching: false,
+                client_mod_list: None,
                 client_crash_window: false,
                 has_catapulted: false,
                 tick_counter: 0,

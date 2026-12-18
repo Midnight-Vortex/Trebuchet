@@ -298,6 +298,10 @@ pub enum AppEvent {
     MigrationRefresh,
     /// The game crashed; its log says why.
     GameCrashed(std::sync::Arc<trebuchet_launcher::game_crash::GameCrash>),
+    /// A server refused the game for its mods: how the list differs.
+    ModMismatch(std::sync::Arc<trebuchet_launcher::game_crash::ClientModMismatch>),
+    /// The entries of a mod list are replaced (the list of the server after a refusal).
+    ModListReplace { list: String, expected: Vec<String>, entries: Vec<String> },
     /// A newer Trebuchet is offered (`version`; `running`: the version of now): told in the audit channel of the bot.
     UpdateOffered { version: String, running: String },
     /// The network field of a server save (or its RCon test) found something.
@@ -357,6 +361,31 @@ impl AppState {
                 AppEvent::WorkshopPage { request, page } => self.workshop.page_loaded(request, page),
                 AppEvent::Network(event) => self.server_view.network.apply(event),
                 AppEvent::GameCrashed(crash) => crate::operations::show_game_crash(self, crash),
+                AppEvent::ModMismatch(mismatch) => crate::operations::show_mod_mismatch(self, mismatch),
+                AppEvent::ModListReplace { list, expected, entries } => {
+                    let mut changed_meanwhile = false;
+                    self.mod_lists.update_named(&list, |profile| {
+                        if profile.modlist != expected {
+                            changed_meanwhile = true;
+                            return false;
+                        }
+                        tracing::info!("Mod list {list} takes the list of the server ({} mods)", entries.len());
+                        profile.modlist = entries;
+                        true
+                    });
+                    if changed_meanwhile {
+                        tracing::warn!("Mod list {list} changed since the game started: the server list is not taken");
+                        let l = self.lang;
+                        self.spawn(move |dialogs, _| async move {
+                            let text = l.t(
+                                "Die Modliste wurde seit dem Spielstart geändert und bleibt, wie sie ist. Nach dem nächsten Versuch zeigt Trebuchet den Vergleich neu.",
+                                "The mod list changed since the game started and stays as it is. After the next try Trebuchet shows the comparison again.",
+                            );
+                            dialogs.error(l.t("Liste nicht übernommen", "List not taken"), text).await;
+                        });
+                    }
+                    self.mods_view.rescan();
+                }
                 AppEvent::UpdateOffered { version, running } => self.discord.post_trebuchet_update(&version, &running),
                 AppEvent::ModAdd { list, id } => {
                     self.mod_lists.update_named(&list, |profile| {
@@ -863,6 +892,12 @@ impl AppState {
                         }
                         Ok(trebuchet_launcher::LauncherEvent::GameCrashed(crash)) => {
                             if events.send(AppEvent::GameCrashed(crash)).is_err() {
+                                break;
+                            }
+                            ctx.request_repaint();
+                        }
+                        Ok(trebuchet_launcher::LauncherEvent::ModMismatch(mismatch)) => {
+                            if events.send(AppEvent::ModMismatch(mismatch)).is_err() {
                                 break;
                             }
                             ctx.request_repaint();
