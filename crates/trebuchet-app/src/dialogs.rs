@@ -409,7 +409,10 @@ impl Dialogs {
             )
             .show(ui.ctx(), |ui| {
                 // Never taller than the window: what does not fit scrolls (else the top and bottom are cut off).
-                let max_height = (ui.ctx().content_rect().height() - 2.0 * (24.0 + 16.0)).max(160.0);
+                // The area offers only the size of its last frame (the first: egui's default area size, 400 high), so
+                // the room is set here, else a dialog could never grow past that and its buttons stayed scrolled away.
+                let max_height = dialog_max_height(ui.ctx());
+                ui.set_max_height(max_height);
                 egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
                     ui.set_width(520.0);
                     body(ui, dialog, lang)
@@ -423,6 +426,14 @@ impl Dialogs {
         }
     }
 }
+
+/// Height of the content of a dialog: the window less the margins of the frame and around it, at least 160.
+fn dialog_max_height(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().height() - 2.0 * (24.0 + 16.0)).max(160.0)
+}
+
+/// What [`footer`] takes below the notes of the update dialog: the spacing, its gap and the 34 px buttons.
+const UPDATE_FOOTER_HEIGHT: f32 = 10.0 + 6.0 + 10.0 + 34.0 + 4.0;
 
 /// Renders one dialog; `true` when it is answered.
 fn body(ui: &mut Ui, d: &mut Pending, lang: Lang) -> bool {
@@ -697,7 +708,10 @@ fn body(ui: &mut Ui, d: &mut Pending, lang: Lang) -> bool {
             }
         }
         Body::Update { notes, reply } => {
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            // The notes scroll in what the window leaves below the title, so the buttons always stay in view (a
+            // small window would otherwise push them below the scrolling of the whole dialog).
+            let room = dialog_max_height(ui.ctx()) - ui.min_rect().height() - UPDATE_FOOTER_HEIGHT;
+            egui::ScrollArea::vertical().max_height(room.clamp(60.0, 320.0)).show(ui, |ui| {
                 Frame::new().fill(p.well).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(
                     ui,
                     |ui| {
@@ -931,7 +945,11 @@ pub fn demo(state: &crate::app::AppState, kind: &str) {
                 dialogs.language(lang).await;
             }
             "update" => {
-                let notes = "## 0.10.1\n- Mods laden über steamroom schneller\n- **Neu:** Dashboard oben in der Navigation\n## 0.10.0\n- Erste Rust-Version";
+                // As long as real notes, so a small window shows whether the buttons stay in view.
+                let notes = "## 0.10.1\n- Mods laden über steamroom schneller\n- **Neu:** Dashboard oben in der Navigation\n\
+                    - Backups lassen sich mit Zstandard packen\n- Alle Abhängigkeiten auf dem neuesten Stand\n\
+                    - Der Start eines Servers wird gemessen und erklärt\n- „Beenden“ schließt auch das Absturzfenster\n\
+                    - Ein Absturz des Spiels wird mit dem Grund aus seinem Log angezeigt\n## 0.10.0\n- Erste Rust-Version";
                 dialogs.update("Neue Version 0.10.1", "Trebuchet kann sich jetzt aktualisieren.", notes).await;
             }
             _ => {}
@@ -1009,6 +1027,22 @@ mod tests {
     fn a_dialog_never_gets_taller_than_the_window() {
         let (ctx, dialogs) = headless();
         dialogs.push("Fehler", "Ein langer Text. ".repeat(400), Body::Message { error: true, reply: None });
+        for height in [640.0, 420.0] {
+            let drawn = dialog_height(&ctx, &dialogs, vec2(960.0, height), 5);
+            assert!(drawn <= height, "{drawn} in a window {height} high");
+        }
+    }
+
+    // The update dialog stayed at egui's default area height (400): the notes filled it and the "Install" button was
+    // only reachable by scrolling, in any window size.
+    #[test]
+    fn the_update_dialog_grows_so_its_buttons_stay_in_view() {
+        let (ctx, dialogs) = headless();
+        let notes = "- Ein Punkt der Notizen\n".repeat(30);
+        dialogs.push("Neue Version", "", Body::Update { notes, reply: None });
+        let tall = dialog_height(&ctx, &dialogs, vec2(960.0, 1000.0), 5);
+        // Title, the notes at their 320 and the buttons: more than the default area.
+        assert!(tall > 450.0, "{tall}");
         for height in [640.0, 420.0] {
             let drawn = dialog_height(&ctx, &dialogs, vec2(960.0, height), 5);
             assert!(drawn <= height, "{drawn} in a window {height} high");
