@@ -104,6 +104,8 @@ pub trait DiscordBotService: Send + Sync {
     async fn apply_settings(&self);
     /// The "check security" list (`CheckSecurityAsync`).
     async fn check_security(&self) -> Vec<BotCheckItem>;
+    /// A newer Trebuchet is offered on this computer: one line in the audit channel, when one is set (new in Rust).
+    fn post_trebuchet_update(&self, _version: &str, _running: &str) {}
     /// Stops and ends every background task (`DisposeAsync`). Safe to call twice.
     async fn dispose(&self);
 }
@@ -541,6 +543,10 @@ impl DiscordBotService for DiscordBot {
 
     async fn check_security(&self) -> Vec<BotCheckItem> {
         self.inner.check_security()
+    }
+
+    fn post_trebuchet_update(&self, version: &str, running: &str) {
+        self.inner.feed.post_trebuchet_update(version, running);
     }
 
     async fn dispose(&self) {

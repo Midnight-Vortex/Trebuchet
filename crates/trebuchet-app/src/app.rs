@@ -294,6 +294,8 @@ pub enum AppEvent {
     MigrationRefresh,
     /// The game crashed; its log says why.
     GameCrashed(std::sync::Arc<trebuchet_launcher::game_crash::GameCrash>),
+    /// A newer Trebuchet is offered (`version`; `running`: the version of now): told in the audit channel of the bot.
+    UpdateOffered { version: String, running: String },
     /// The network field of a server save (or its RCon test) found something.
     Network(crate::panels::server_network::NetworkEvent),
 }
@@ -348,6 +350,7 @@ impl AppState {
                 AppEvent::WorkshopPage { request, page } => self.workshop.page_loaded(request, page),
                 AppEvent::Network(event) => self.server_view.network.apply(event),
                 AppEvent::GameCrashed(crash) => crate::operations::show_game_crash(self, crash),
+                AppEvent::UpdateOffered { version, running } => self.discord.post_trebuchet_update(&version, &running),
                 AppEvent::ModAdd { list, id } => {
                     self.mod_lists.update_named(&list, |profile| {
                         // Duplicates are ignored (`ModListViewModel.Add`).

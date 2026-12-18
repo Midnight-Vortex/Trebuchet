@@ -200,9 +200,15 @@ async fn offer_update(
         "Trebuchet schließt sich dafür. Laufende Server laufen weiter; starte Trebuchet danach wieder.",
         "Trebuchet closes for it. Running servers keep running; start Trebuchet again afterwards.",
     );
+    // In the log of the consoles (next to the starts and stops of the servers) and in the audit channel of the bot.
+    let running = env!("CARGO_PKG_VERSION");
+    tracing::info!("Trebuchet {} is available (running {running}), asking to install it", update.version);
+    let _ = cx.events.send(AppEvent::UpdateOffered { version: update.version.to_string(), running: running.into() });
     if !dialogs.update(title.clone(), text, update.body.clone()).await {
+        tracing::info!("The update to Trebuchet {} was put off", update.version);
         return false;
     }
+    tracing::info!("Installing Trebuchet {}", update.version);
     let progress = dialogs.progress(title, "", None);
     let report = progress.reporter();
     let size = update.size.max(1) as f64;

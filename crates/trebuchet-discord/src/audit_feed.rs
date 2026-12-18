@@ -187,6 +187,13 @@ impl BotAuditChannelFeed {
         self.post(&BotAuditTexts::for_language(policy.as_deref().map(|p| p.language.as_str())).problem_text(problem));
     }
 
+    /// A newer Trebuchet is offered on the computer of the servers, in the language of the bot (new in Rust).
+    pub fn post_trebuchet_update(&self, version: &str, running: &str) {
+        let policy = (self.policy)();
+        let texts = BotAuditTexts::for_language(policy.as_deref().map(|p| p.language.as_str()));
+        self.post(&texts.trebuchet_update_text(version, running));
+    }
+
     /// One line for the channel in the language of the bot, empty when the entry adds nothing (`Format`).
     pub fn format(&self, entry: &BotAuditEntry) -> String {
         let policy = (self.policy)();

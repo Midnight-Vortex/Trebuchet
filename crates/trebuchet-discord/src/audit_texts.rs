@@ -28,6 +28,7 @@ pub struct BotAuditTexts {
     /// The bot is connected.
     pub connected: &'static str,
     problem_format: &'static str,
+    trebuchet_update: &'static str,
     server_named: &'static str,
     server_numbered: &'static str,
     warning: &'static str,
@@ -148,6 +149,7 @@ impl BotAuditTexts {
         state_change: "🔄 Server {0} (Instanz {1}): {2} → {3}",
         connected: "🟢 Der Discord-Bot ist verbunden.",
         problem_format: "⚠️ Der Discord-Bot hat ein Problem: {0}",
+        trebuchet_update: "⬆️ Trebuchet {0} ist verfügbar (läuft: {1}). Installieren am Server-Rechner; laufende Server laufen dabei weiter.",
         server_named: "Server {0} (Instanz {1})",
         server_numbered: "Server {0}",
         warning: "Vorwarnung {0}",
@@ -204,6 +206,7 @@ impl BotAuditTexts {
         state_change: "🔄 Server {0} (instance {1}): {2} → {3}",
         connected: "🟢 The Discord bot is connected.",
         problem_format: "⚠️ The Discord bot has a problem: {0}",
+        trebuchet_update: "⬆️ Trebuchet {0} is available (running: {1}). Install it on the server computer; running servers keep running.",
         server_named: "Server {0} (instance {1})",
         server_numbered: "Server {0}",
         warning: "warning {0}",
@@ -409,6 +412,11 @@ impl BotAuditTexts {
         )
     }
 
+    /// A newer Trebuchet is offered on the computer of the servers (new in Rust).
+    pub fn trebuchet_update_text(&self, version: &str, running: &str) -> String {
+        format_template(self.trebuchet_update, &[version, running])
+    }
+
     /// What is wrong with the bot, in words (`ProblemText`).
     pub fn problem_text(&self, problem: DiscordBotProblem) -> String {
         let index = match problem {
@@ -481,6 +489,14 @@ mod tests {
             parameters: parameters.into(),
             detail: detail.into(),
         }
+    }
+
+    #[test]
+    fn a_newer_trebuchet_is_told_with_both_versions() {
+        let de = BotAuditTexts::GERMAN.trebuchet_update_text("0.10.15", "0.10.14");
+        assert!(de.contains("Trebuchet 0.10.15 ist verfügbar (läuft: 0.10.14)"), "{de}");
+        let en = BotAuditTexts::ENGLISH.trebuchet_update_text("0.10.15", "0.10.14");
+        assert!(en.contains("Trebuchet 0.10.15 is available (running: 0.10.14)"), "{en}");
     }
 
     #[test]

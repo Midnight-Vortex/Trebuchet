@@ -60,6 +60,13 @@ impl DiscordBotView {
         self.panel.as_ref()?.host.as_ref()
     }
 
+    /// A newer Trebuchet is offered: one line in the audit channel of the bot, when the bot exists and a channel is set.
+    pub fn post_trebuchet_update(&self, version: &str, running: &str) {
+        if let Some(service) = self.host().and_then(|host| host.created_service()) {
+            service.post_trebuchet_update(version, running);
+        }
+    }
+
     /// Trebuchet exits: the bot logs out first, waiting a few seconds at most; the servers keep running. Safe to call
     /// twice. Call it from the window thread (`on_exit`), before the launcher is dropped.
     pub fn shutdown(&self) {
