@@ -204,23 +204,48 @@ struct WorkshopCdn {
     fetcher: Arc<CdnChunkFetcher>,
 }
 
-/// A fetcher of its own for one depot of the server files (with the token its manifest came with).
-fn own_fetcher(servers: &[CdnServer], fetched: &FetchedManifest) -> Result<JobFetcher, BackendError> {
-    let client = CdnClient::new().map_err(failed)?;
-    Ok(JobFetcher::Own(CdnChunkFetcher::new(client, CdnServerPool::new(servers.to_vec()), fetched.auth_token.clone())))
+/// One connection per app download, first used by a missing manifest or a repair chunk.
+struct AppCdn {
+    session: Arc<SteamroomSession>,
+    connection: tokio::sync::OnceCell<Result<AppConnection, BackendError>>,
 }
 
-/// The chunk source of a job: the shared workshop fetcher, or one of its own (server files, with a token).
+struct AppConnection {
+    host: String,
+    fetcher: tokio::sync::RwLock<CdnChunkFetcher>,
+}
+
+impl AppCdn {
+    async fn get(&self) -> Result<&AppConnection, BackendError> {
+        let result = self
+            .connection
+            .get_or_init(|| async {
+                let servers = SteamroomBackend::cdn_servers(&self.session).await?;
+                let host = servers[0].host.clone();
+                let client = CdnClient::new().map_err(failed)?;
+                let fetcher = CdnChunkFetcher::new(client, CdnServerPool::new(servers), None);
+                Ok(AppConnection { host, fetcher: tokio::sync::RwLock::new(fetcher) })
+            })
+            .await;
+        result.as_ref().map_err(|error| match error {
+            BackendError::Unavailable { reason, .. } => BackendError::unavailable(KIND, reason),
+            BackendError::Failed { reason, .. } => failed(reason),
+            other => failed(other),
+        })
+    }
+}
+
+/// The chunk source of a workshop item or a server depot.
 enum JobFetcher {
     Shared(Arc<CdnChunkFetcher>),
-    Own(CdnChunkFetcher),
+    Server(Arc<AppCdn>),
 }
 
 impl ChunkFetcher for JobFetcher {
     async fn fetch_chunk(&self, depot_id: DepotId, chunk_id: &ChunkId) -> Result<bytes::Bytes, BoxError> {
         match self {
             Self::Shared(fetcher) => fetcher.fetch_chunk(depot_id, chunk_id).await,
-            Self::Own(fetcher) => fetcher.fetch_chunk(depot_id, chunk_id).await,
+            Self::Server(cdn) => cdn.get().await?.fetcher.read().await.fetch_chunk(depot_id, chunk_id).await,
         }
     }
 }
@@ -259,7 +284,7 @@ impl SteamroomBackend {
         if let Some(cached) = cdn.as_ref().filter(|c| c.fetched_at.elapsed() < WORKSHOP_CDN_FOR) {
             return Ok(cached.fetcher.clone());
         }
-        let servers = self.cdn_servers().await?;
+        let servers = Self::cdn_servers(&self.session).await?;
         let client = CdnClient::new().map_err(failed)?;
         let fetcher = Arc::new(CdnChunkFetcher::new(client, CdnServerPool::new(servers), None));
         *cdn = Some(WorkshopCdn { fetched_at: std::time::Instant::now(), fetcher: fetcher.clone() });
@@ -295,8 +320,8 @@ impl SteamroomBackend {
         &self.session
     }
 
-    async fn cdn_servers(&self) -> Result<Vec<CdnServer>, BackendError> {
-        let servers = self.session.cdn_servers(CDN_SERVERS).await.map_err(from_cm)?;
+    async fn cdn_servers(session: &SteamroomSession) -> Result<Vec<CdnServer>, BackendError> {
+        let servers = session.cdn_servers(CDN_SERVERS).await.map_err(from_cm)?;
         if servers.is_empty() {
             return Err(failed("Steam returned no CDN servers"));
         }
@@ -529,6 +554,17 @@ impl SteamroomBackend {
     /// `<install dir>/.DepotDownloader/depot.config` like DepotDownloader does, so both backends agree on them.
     async fn app(&self, request: &AppRequest, ctx: &JobContext) -> Result<AppInstall, BackendError> {
         let plan = cancellable(ctx, plan_app_download(self.session.as_ref(), request, &DepotFilter::windows())).await?;
+        let cdn = Arc::new(AppCdn { session: self.session.clone(), connection: Default::default() });
+        self.install_plan(request, ctx, plan, cdn).await
+    }
+
+    async fn install_plan(
+        &self,
+        request: &AppRequest,
+        ctx: &JobContext,
+        plan: AppPlan,
+        cdn: Arc<AppCdn>,
+    ) -> Result<AppInstall, BackendError> {
         let dir = &request.install_dir;
         let store_path = dir.join(CONFIG_DIR).join(DEPOT_CONFIG);
         let mut store = {
@@ -536,9 +572,6 @@ impl SteamroomBackend {
             blocking(move || std::fs::create_dir_all(&dir).map(|()| DepotConfigStore::load(store_path))).await?
         };
 
-        let servers = cancellable(ctx, self.cdn_servers()).await?;
-        let cdn = CdnClient::new().map_err(failed)?;
-        let pool = CdnServerPool::new(servers.clone());
         let mut work = Vec::new();
         for depot in &plan.depots {
             if ctx.cancel.is_cancelled() {
@@ -558,7 +591,12 @@ impl SteamroomBackend {
                     info!("Already have manifest {} for depot {}.", depot.manifest_id, depot.depot_id);
                     FetchedManifest { manifest: old.clone(), bytes: None, auth_token: None }
                 }
-                _ => cancellable(ctx, self.fetch_manifest(&cdn, &pool, Some(&servers[0].host), depot)).await?,
+                _ => {
+                    let connection = cancellable(ctx, cdn.get()).await?;
+                    let client = connection.fetcher.read().await;
+                    cancellable(ctx, self.fetch_manifest(&client.cdn, &client.pool, Some(&connection.host), depot))
+                        .await?
+                }
             };
             let fetched = if !request.validate && installed == Some(depot.manifest_id) {
                 match keep_if_present(dir.clone(), depot, fetched).await? {
@@ -566,7 +604,11 @@ impl SteamroomBackend {
                         debug!("depot {} is up to date", depot.depot_id);
                         continue;
                     }
-                    Err(fetched) => fetched,
+                    Err(fetched) => {
+                        // Check availability before marking a known repair as unfinished.
+                        cancellable(ctx, cdn.get()).await?;
+                        fetched
+                    }
                 }
             } else {
                 fetched
@@ -581,6 +623,10 @@ impl SteamroomBackend {
         let mut done = 0;
         for (depot, fetched, old) in work {
             info!("Processing depot {} (manifest {})", depot.depot_id, depot.manifest_id);
+            // Depots run in sequence. A validation with a local manifest can still finish without a CDN.
+            if let Some(Ok(connection)) = cdn.connection.get() {
+                connection.fetcher.write().await.cdn_auth_token = fetched.auth_token.clone();
+            }
             // Marked as unfinished right before its files change, like DepotDownloader.
             store.installed_manifest_ids.insert(depot.depot_id, INVALID_MANIFEST_ID);
             save(&store);
@@ -591,7 +637,7 @@ impl SteamroomBackend {
                     old.as_ref(),
                     dir,
                     ctx,
-                    own_fetcher(&servers, &fetched)?,
+                    JobFetcher::Server(cdn.clone()),
                     (done, grand_total),
                     true,
                 )
@@ -1208,6 +1254,60 @@ mod tests {
         assert!(manifest_cache_path(dir.path(), 228_989, 7).exists());
         // Not a manifest: unusable, the depot is downloaded again.
         assert!(load_cached_manifest(dir.path(), 443_031, 2, &DepotKey([0; 32])).is_none());
+    }
+
+    #[tokio::test]
+    async fn verification_only_needs_the_cdn_for_missing_files_or_manifests() {
+        use prost::Message;
+        use steamroom::generated::{ContentManifestPayload, content_manifest_payload::FileMapping};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request("public");
+        request.install_dir = dir.path().to_owned();
+        let plan = plan_app_download(&fake_with_apps(), &request, &DepotFilter::windows()).await.unwrap();
+        let mut store = DepotConfigStore::load(dir.path().join(CONFIG_DIR).join(DEPOT_CONFIG));
+        let payload = ContentManifestPayload {
+            mappings: vec![FileMapping {
+                filename: Some("Server.exe".into()),
+                size: Some(3),
+                // SHA-1 of "abc".
+                sha_content: Some(vec![
+                    0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c,
+                    0x9c, 0xd0, 0xd8, 0x9d,
+                ]),
+                ..Default::default()
+            }],
+        }
+        .encode_to_vec();
+        let mut bytes = 0x1B81_B817_u32.to_le_bytes().to_vec();
+        bytes.extend((payload.len() as u32).to_le_bytes());
+        bytes.extend(payload);
+        for depot in &plan.depots {
+            store.installed_manifest_ids.insert(depot.depot_id, depot.manifest_id);
+            store_cached_manifest(dir.path(), depot.depot_id, depot.manifest_id, &bytes).unwrap();
+        }
+        store.save().unwrap();
+        let backend = SteamroomBackend::new();
+        let ctx = JobContext::new(CancellationToken::new());
+        let cdn = Arc::new(AppCdn {
+            session: backend.session.clone(),
+            connection: tokio::sync::OnceCell::new_with(Some(Err(failed("CDN offline")))),
+        });
+        let run = || backend.install_plan(&request, &ctx, plan.clone(), cdn.clone());
+        let file = dir.path().join("Server.exe");
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(run().await.unwrap().build_id, Some(plan.build_id));
+        let validate = AppRequest { validate: true, ..request.clone() };
+        assert_eq!(
+            backend.install_plan(&validate, &ctx, plan.clone(), cdn.clone()).await.unwrap().build_id,
+            Some(plan.build_id)
+        );
+        std::fs::write(&file, b"x").unwrap();
+        assert!(run().await.unwrap_err().to_string().contains("CDN offline"));
+        std::fs::write(&file, b"abc").unwrap();
+        let depot = &plan.depots[0];
+        std::fs::remove_file(manifest_cache_path(dir.path(), depot.depot_id, depot.manifest_id)).unwrap();
+        assert!(run().await.unwrap_err().to_string().contains("CDN offline"));
     }
 
     #[tokio::test]

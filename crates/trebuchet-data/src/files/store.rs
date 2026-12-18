@@ -133,6 +133,42 @@ impl<T: Profile> ProfileStore<T> {
         names
     }
 
+    /// Read every list for cleanup. Never repair files or substitute defaults for a missing file or folder.
+    pub fn try_for_each_list(&self, mut visit: impl FnMut(T)) -> Result<(), ProfileError> {
+        if T::KIND.uses_sub_folders() {
+            return Err(ProfileError::Unsupported);
+        }
+        let folder = self.base_folder();
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            // No folder of this kind yet (no sync list was ever made): no lists. Only when the profile folder around
+            // it is there, though: an unreachable drive must not make every mod look unused.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && folder.parent().is_some_and(|parent| parent.is_dir()) => {
+                return Ok(());
+            }
+            Err(e) => return Err(io_error(folder)(e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(io_error(folder))?;
+            if list_stem(&entry.file_name().to_string_lossy()).is_none() {
+                continue;
+            }
+            let path = entry.path();
+            if fs::metadata(&path).map_err(io_error(&path))?.is_dir() {
+                continue;
+            }
+            let text = read_text(&path).map_err(io_error(&path))?;
+            // Serde also accepts positional arrays for structs, including [] as an empty list.
+            if !text.trim_start().starts_with('{') {
+                return Err(ProfileError::Io { path, source: io::ErrorKind::InvalidData.into() });
+            }
+            let profile =
+                crate::json::from_json_str(&text).map_err(|source| JsonFileError::Mismatch { path, source })?;
+            visit(profile);
+        }
+        Ok(())
+    }
+
     /// Port of `ProfileFile.RepairMissingProfileFile`: a save folder without `profile.json` gets a default one. Does
     /// nothing for lists, existing files, missing folders and an empty name (C# wrote `profile.json` into the base
     /// folder itself for an empty selection).
@@ -347,14 +383,16 @@ fn list_names(folder: &Path, sub_folders: bool) -> Vec<String> {
             if sub_folders {
                 return path.is_dir().then_some(name);
             }
-            if !path.is_file() || name.len() <= 5 {
-                return None;
-            }
-            let (stem, extension) = name.split_at(name.len() - 5);
-            let matches = if cfg!(windows) { extension.eq_ignore_ascii_case(".json") } else { extension == ".json" };
-            matches.then(|| stem.to_string())
+            let stem = list_stem(&name)?;
+            path.is_file().then(|| stem.to_string())
         })
         .collect()
+}
+
+fn list_stem(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    let matches = if cfg!(windows) { extension.eq_ignore_ascii_case("json") } else { extension == "json" };
+    (matches && !stem.is_empty()).then_some(stem)
 }
 
 /// Port of `Tools.DirectorySize`: sum of the file sizes; folder links (junctions, symbolic links) are not followed.
@@ -401,6 +439,20 @@ pub fn copy_dir_all(source: &Path, target: &Path) -> Result<(), ProfileError> {
 mod tests {
     use super::*;
     use crate::json::{BACKUP_SUFFIX, TEMP_SUFFIX, side_path};
+
+    #[test]
+    fn list_handles_non_ascii_names_before_checking_the_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let lists = ProfileStore::<ModListProfile>::new(dir.path());
+        fs::write(dir.path().join("aä.txt"), "").unwrap();
+        fs::write(dir.path().join("Ä.JSON"), "{}").unwrap();
+        fs::write(dir.path().join("Ö.json"), "{}").unwrap();
+        if cfg!(windows) {
+            assert_eq!(lists.list(), ["Ä", "Ö"]);
+        } else {
+            assert_eq!(lists.list(), ["Ö"]);
+        }
+    }
 
     #[test]
     fn list_files_and_default() {

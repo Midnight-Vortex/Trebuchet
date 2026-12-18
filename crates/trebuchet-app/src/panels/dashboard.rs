@@ -1166,6 +1166,54 @@ fn record_load(view: &mut DashView, snapshot: &LauncherSnapshot) {
 
 // The actions.
 
+fn verification_summary(l: Lang, result: &trebuchet_launcher::system::FileVerification) -> String {
+    use trebuchet_launcher::system::FileVerification;
+    use trebuchet_steam::{InstanceError, SteamError};
+    let cache_ok = l.t("Steam-Cache geleert.", "Steam cache cleared.");
+    let no_mods = l.t("Mods wurden nicht geprüft.", "Mods were not checked.");
+    match result {
+        FileVerification::Busy => l
+            .t(
+                "Prüfung nicht gestartet. Beende Spiel und Server und warte, bis Steam bereit ist.",
+                "Verification did not start. Close the game and servers and wait for Steam to be ready.",
+            )
+            .into(),
+        FileVerification::CacheFailed(error) => format!(
+            "{}\n{error}",
+            l.t(
+                "Steam-Cache konnte nicht geleert werden. Server und Mods wurden nicht geprüft.",
+                "Could not clear the Steam cache. Server files and mods were not checked.",
+            )
+        ),
+        FileVerification::ServerFailed(error) => {
+            let reason = match error {
+                None => l
+                    .t("Serverdownload fehlgeschlagen oder abgebrochen.", "Server download failed or was cancelled.")
+                    .into(),
+                Some(SteamError::Instance(InstanceError::Cancelled)) => {
+                    l.t("Serverprüfung abgebrochen.", "Server verification cancelled.").into()
+                }
+
+                Some(error) => {
+                    format!("{}\n{error}", l.t("Serverprüfung fehlgeschlagen.", "Server verification failed."))
+                }
+            };
+            format!("{cache_ok}\n{reason}\n{no_mods}")
+        }
+        FileVerification::Finished(mods) => {
+            let server_ok = l.t("Serverdateien geprüft.", "Server files checked.");
+            let (_, summary) = super::mods::update_summary(l, mods, &HashMap::new());
+            let reason = trebuchet_steam::BackendError::Cancelled.to_string();
+            let cancelled = if mods.error.as_ref() == Some(&reason) || mods.failed.iter().any(|f| f.reason == reason) {
+                l.t("Mod-Prüfung abgebrochen.\n", "Mod verification cancelled.\n")
+            } else {
+                ""
+            };
+            format!("{cache_ok}\n{server_ok}\n{cancelled}{summary}")
+        }
+    }
+}
+
 fn run(s: &mut AppState, model: &Model, act: Act) {
     if s.sample {
         run_sample(s, act);
@@ -1270,12 +1318,39 @@ fn run(s: &mut AppState, model: &Model, act: Act) {
                 }
             });
         }
-        Act::Verify => s.spawn(move |dialogs, _| async move {
-            if !dialogs.confirm(l.tr("VerifyFiles"), l.tr("VerifyFilesText"), l.tr("VerifyFiles")).await {
-                return;
-            }
-            report(&dialogs, l, handle.verify_files().await.map(drop)).await;
-        }),
+        Act::Verify => {
+            let steam = s.steam.clone();
+            s.spawn(move |dialogs, events| async move {
+                let title = l.tr("VerifyFiles");
+                let Some(steam) = steam else {
+                    dialogs.error(title, l.t("Steam ist nicht verfügbar.", "Steam is unavailable.")).await;
+                    return;
+                };
+                if !dialogs.confirm(title, l.tr("VerifyFilesText"), title).await {
+                    return;
+                }
+                loop {
+                    let result = match handle.verify_files_report(steam.clone()).await {
+                        Ok(result) => result,
+                        Err(error) => {
+                            report(&dialogs, l, Err(error)).await;
+                            return;
+                        }
+                    };
+                    if matches!(result, trebuchet_launcher::system::FileVerification::Finished(_)) {
+                        let _ = events.send(AppEvent::ModsChanged);
+                    }
+                    let text = verification_summary(l, &result);
+                    if result.succeeded() {
+                        dialogs.message(title, text).await;
+                        return;
+                    }
+                    if !dialogs.confirm(title, text, l.t("Erneut prüfen", "Retry verification")).await {
+                        return;
+                    }
+                }
+            });
+        }
         Act::UpdateMods => {
             // Every mod of every mod list and sync list (the original only took the lists of the instances and the
             // game).
@@ -1554,6 +1629,30 @@ fn run_sample(s: &mut AppState, act: Act) {
 mod tests {
     use super::*;
     use trebuchet_steam::{PublishedMod, UgcFileStatus, UgcStatus};
+
+    #[test]
+    fn verification_shows_incomplete_stages_and_mod_ids_in_both_languages() {
+        use trebuchet_launcher::system::FileVerification;
+        use trebuchet_launcher::{ModUpdateFailure, ModUpdateReport};
+        let mods = FileVerification::Finished(ModUpdateReport {
+            failed: vec![
+                ModUpdateFailure { id: 123, reason: "CDN offline".into() },
+                ModUpdateFailure { id: 456, reason: "cancelled".into() },
+            ],
+            ..Default::default()
+        });
+        assert!(!mods.succeeded());
+        for (l, cancelled, skipped) in
+            [(Lang::De, "abgebrochen", "nicht geprüft"), (Lang::En, "cancelled", "not checked")]
+        {
+            let text = verification_summary(l, &mods);
+            assert!(text.contains(cancelled) && text.contains("123: CDN offline") && text.contains("456"));
+            let server = verification_summary(l, &FileVerification::ServerFailed(None));
+            assert!(server.contains(cancelled) && server.contains(skipped));
+            let cache = verification_summary(l, &FileVerification::CacheFailed(std::io::Error::other("locked")));
+            assert!(cache.contains("locked") && cache.contains(skipped));
+        }
+    }
 
     fn published(id: u64, status: UgcStatus, has_workshop_file: bool) -> PublishedMod {
         PublishedMod {

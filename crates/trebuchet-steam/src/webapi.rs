@@ -280,9 +280,9 @@ pub struct CollectionDetails {
 }
 
 impl CollectionDetails {
-    /// IDs of the children that are numbers, in the order Steam sent them.
-    pub fn child_ids(&self) -> Vec<u64> {
-        self.children.iter().filter_map(|c| c.publishedfileid.trim().parse().ok()).collect()
+    /// Keep Steam's order and reject the entire list if any child has no valid ID.
+    pub fn child_ids(&self) -> Option<Vec<u64>> {
+        self.children.iter().map(|c| c.publishedfileid.trim().parse().ok().filter(|&id| id != 0)).collect()
     }
 }
 
@@ -770,7 +770,7 @@ mod tests {
         assert_eq!(response.collectiondetails.len(), 1);
         let collection = &response.collectiondetails[0];
         assert_eq!(collection.publishedfileid, "3000000001");
-        assert_eq!(collection.child_ids(), [880_454_836, 2_886_779_102]);
+        assert_eq!(collection.child_ids().unwrap(), [880_454_836, 2_886_779_102]);
         assert_eq!(collection.children[0].sortorder, 1);
     }
 

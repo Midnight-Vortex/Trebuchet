@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use trebuchet_core::GameEdition;
 use trebuchet_data::files::{AppPaths, app_config_dir, config_path};
 use trebuchet_data::json::{JsonFileError, load_file, save_file};
-use trebuchet_data::ui_config::{load_edition_ui_config, save_shared_culture, save_shared_theme};
+use trebuchet_data::ui_config::{LoadedUiConfig, save_shared_culture, save_shared_theme};
 use trebuchet_data::{Config, UiConfig};
 use trebuchet_steam::BackendSettings;
 
@@ -56,11 +56,11 @@ pub struct Store {
 
 impl Store {
     /// Reads the settings of `edition` from `%APPDATA%\totchinuko\trebuchet` (or the folder of this system).
-    pub fn load(edition: GameEdition) -> Self {
-        Self::load_from(edition, app_config_dir())
+    pub fn load(edition: GameEdition, ui: &LoadedUiConfig) -> Self {
+        Self::from_startup(edition, app_config_dir(), ui)
     }
 
-    pub fn load_from(edition: GameEdition, config_dir: PathBuf) -> Self {
+    fn from_startup(edition: GameEdition, config_dir: PathBuf, loaded: &LoadedUiConfig) -> Self {
         let mut problems = Vec::new();
         let mut note = |e: &JsonFileError| {
             tracing::warn!("{e}");
@@ -77,11 +77,10 @@ impl Store {
             }
         };
 
-        let loaded = load_edition_ui_config(&config_dir, edition, None);
         if let Some(e) = &loaded.error {
             note(e);
         }
-        let ui_target = (!loaded.path.as_os_str().is_empty()).then_some(loaded.path);
+        let ui_target = (!loaded.path.as_os_str().is_empty()).then(|| loaded.path.clone());
 
         let path = config_dir.join(DOWNLOADS_FILE);
         let (mut backend, backend_target) = match load_file::<BackendSettings>(&path) {
@@ -97,7 +96,7 @@ impl Store {
             edition,
             config_dir,
             config,
-            ui: loaded.config,
+            ui: loaded.config.clone(),
             backend,
             targets: [config_target, ui_target, backend_target],
             dirty: [None; 3],
@@ -266,12 +265,38 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trebuchet_data::ui_config::load_edition_ui_config;
+
+    fn load_from(edition: GameEdition, config_dir: PathBuf) -> Store {
+        let ui = load_edition_ui_config(&config_dir, edition, None);
+        Store::from_startup(edition, config_dir, &ui)
+    }
+
+    #[test]
+    fn startup_preserves_first_ui_load_and_fallback_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let edition = GameEdition::Enhanced;
+        let path = trebuchet_data::ui_config::ui_config_path(root, edition);
+        std::fs::write(&path, r#"{"FoldedMenu":"unknown"}"#).unwrap();
+        let loaded = load_edition_ui_config(root, edition, None);
+        let error = loaded.error.as_ref().unwrap().to_string();
+        let replacement =
+            UiConfig { ui_culture: "en".into(), folded_menu: !loaded.config.folded_menu, ..Default::default() };
+        save_file(&path, &replacement).unwrap();
+        let mut store = Store::from_startup(edition, root.into(), &loaded);
+        assert_eq!(store.problems, [error]);
+        assert_eq!(store.ui.folded_menu, loaded.config.folded_menu);
+        assert_eq!(store.path(File::Ui), Some(loaded.path.as_path()));
+        store.save_now(File::Ui).unwrap();
+        assert_eq!(load_file::<UiConfig>(&path).unwrap().folded_menu, replacement.folded_menu);
+    }
 
     #[test]
     fn writes_after_the_delay_and_keeps_newer_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        let mut store = Store::load_from(GameEdition::Enhanced, root.clone());
+        let mut store = load_from(GameEdition::Enhanced, root.clone());
         assert!(store.problems.is_empty(), "{:?}", store.problems);
         // The Enhanced UI settings are seeded from Legacy and written at once.
         assert!(root.join("settings.ui.enhanced.json").exists());
@@ -280,20 +305,20 @@ mod tests {
         store.changed(File::Config);
         assert!(store.flush_due().is_some());
         store.flush();
-        let again = Store::load_from(GameEdition::Enhanced, root.clone());
+        let again = load_from(GameEdition::Enhanced, root.clone());
         assert_eq!(again.config.auto_update_status, 2);
 
         store.backend.max_downloads = 12;
         store.changed(File::Downloads);
         store.flush();
-        let again = Store::load_from(GameEdition::Enhanced, root.clone());
+        let again = load_from(GameEdition::Enhanced, root.clone());
         assert_eq!(again.config.max_downloads, 12);
         assert_eq!(again.backend.max_downloads, 12);
 
         // A file of a newer version (well formed, other shape) is not overwritten.
         let path = root.join("settings.enhanced.json");
         std::fs::write(&path, r#"{"AutoUpdateStatus": "soon"}"#).unwrap();
-        let mut newer = Store::load_from(GameEdition::Enhanced, root.clone());
+        let mut newer = load_from(GameEdition::Enhanced, root.clone());
         assert_eq!(newer.problems.len(), 1);
         newer.config.verify_all = true;
         newer.changed(File::Config);

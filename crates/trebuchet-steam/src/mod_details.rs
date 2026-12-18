@@ -213,13 +213,16 @@ impl ModDetails {
     }
 
     /// Cached details of `ids` (`Steam.GetCache`); clears the cache first when it is older than 15 minutes.
-    fn take_cached(&self, ids: &[u64]) -> HashMap<u64, PublishedFile> {
+    fn take_cached(&self, ids: &[u64], fresh: bool) -> HashMap<u64, PublishedFile> {
         let now = (self.clock)();
-        let expired = self.cache().last_clear.is_none_or(|last| now.saturating_duration_since(last) > CACHE_LIFETIME);
-        if expired {
-            self.clear_cache();
+        let mut cache = self.cache();
+        if cache.last_clear.is_none_or(|last| now.saturating_duration_since(last) > CACHE_LIFETIME) {
+            cache.files.clear();
+            cache.last_clear = Some(now);
         }
-        let cache = self.cache();
+        if fresh {
+            return HashMap::new();
+        }
         ids.iter().filter_map(|id| cache.files.get(id).map(|f| (*id, f.clone()))).collect()
     }
 
@@ -230,7 +233,7 @@ impl ModDetails {
     pub async fn request(&self, ids: &[u64], fresh: bool) -> Vec<PublishedMod> {
         let mut seen = HashSet::new();
         let ids: Vec<u64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
-        let mut found = if fresh { HashMap::new() } else { self.take_cached(&ids) };
+        let mut found = self.take_cached(&ids, fresh);
         let pending: Vec<u64> = ids.iter().copied().filter(|id| !found.contains_key(id)).collect();
         if !pending.is_empty() {
             info!(mods = ?pending, "Seeking mod details");
@@ -442,6 +445,15 @@ mod tests {
             Arc::new(move || *clock_now.lock().unwrap()),
         );
         Setup { web, cm, now, details, _dir: dir }
+    }
+
+    #[tokio::test]
+    async fn first_fresh_request_populates_the_service_cache() {
+        let s = setup(vec![file(1, "A", "11", &["legacy"])]);
+        s.details.request(&[1], true).await;
+        *s.now.lock().unwrap() += Duration::from_secs(60);
+        s.details.request(&[1], false).await;
+        assert_eq!(s.web.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -115,6 +115,24 @@ pub fn make_file_link(link: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes only a junction (a symlink on Unix). Never recursively deletes a directory.
+pub fn remove_directory_link(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    #[cfg(windows)]
+    if junction::exists(path)? {
+        return junction::delete(path);
+    }
+    #[cfg(not(windows))]
+    if is_link(path)? {
+        return fs::remove_file(path);
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Not a directory link: {}", path.display())))
+}
+
 /// `IOsPlatformSpecific.RemoveSymbolicLink`.
 ///
 /// Removes a file link, or a directory link (junction). **A real directory is deleted with all its contents**, as in

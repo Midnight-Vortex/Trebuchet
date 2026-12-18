@@ -34,6 +34,16 @@ pub const NOTE_TOLERANCE: TimeDelta = TimeDelta::minutes(30);
 pub const NOTE_WAIT: Duration = Duration::from_secs(20);
 /// At most this many messages per look (`MaxPerLook`).
 pub const MAX_PER_LOOK: usize = 10;
+
+/// How often an update whose message the webhook refused is told again (at the next looks), new in Rust: the version
+/// counted as told already when it was queued.
+pub const RETELL_TRIES: u8 = 3;
+
+/// A message of the log and the mod versions it tells (`(mod, content)`), so a refused message can be told again.
+struct Outgoing {
+    embed: BotWebhookEmbed,
+    told: Vec<(u64, u64)>,
+}
 /// More mods than this are not kept in mind (`MaxRemembered`).
 pub const MAX_REMEMBERED: usize = 500;
 /// The longest note shown (`MaxNoteLength`).
@@ -188,6 +198,8 @@ struct LookState {
     known: Option<HashMap<u64, BotModSeen>>,
     loaded: bool,
     not_told_logged: HashSet<(u64, u64)>,
+    /// Versions whose message was not delivered: mod → (content, tries left).
+    retell: HashMap<u64, (u64, u8)>,
 }
 
 /// The mod update log (port of `BotModUpdateLog`).
@@ -199,7 +211,7 @@ pub struct BotModUpdateLog {
     store: BotModUpdateStore,
     clock: Clock,
     gate: tokio::sync::Mutex<LookState>,
-    queue: SendQueue<BotWebhookEmbed>,
+    queue: SendQueue<Outgoing>,
     spacing: Duration,
     send_budget: Duration,
     note_timeout: Mutex<Duration>,
@@ -262,11 +274,14 @@ impl BotModUpdateLog {
             return;
         }
         let weak: Weak<Self> = Arc::downgrade(self);
-        self.queue.start(self.spacing, move |embed: BotWebhookEmbed, token: CancellationToken| {
+        self.queue.start(self.spacing, move |out: Outgoing, token: CancellationToken| {
             let weak = weak.clone();
             async move {
                 if let Some(log) = weak.upgrade() {
-                    log.send(embed, &token).await;
+                    let delivered = log.send(out.embed, &token).await;
+                    if !token.is_cancelled() {
+                        log.delivered(&out.told, delivered).await;
+                    }
                 }
             }
         });
@@ -329,10 +344,15 @@ impl BotModUpdateLog {
             } else if m.content_id != told
                 && now - from_unix(m.time_updated) <= MAX_AGE
                 && (m.needs_update || before.is_some_and(|b| m.content_id != b.content && m.time_updated > b.time))
+                || enabled && state.retell.get(&m.id).is_some_and(|(content, _)| *content == m.content_id)
             {
                 if enabled {
                     news.push(m.clone());
                     seen.told = m.content_id;
+                    // Told again now: a further refusal counts down from what is left.
+                    if let Some((_, left)) = state.retell.get_mut(&m.id) {
+                        *left = left.saturating_sub(1);
+                    }
                 } else if state.not_told_logged.insert((m.id, m.content_id)) {
                     tracing::info!(
                         "Discord bot: the update of mod {} ({}) is not told: the mod update log is off, has no webhook, or the bot is stopped",
@@ -370,11 +390,40 @@ impl BotModUpdateLog {
                 m.id
             );
             let note = self.note_of(m, token).await;
-            self.queue.push(compose(m, note.as_ref(), texts));
+            self.queue.push(Outgoing { embed: compose(m, note.as_ref(), texts), told: vec![(m.id, m.content_id)] });
         }
         if news.len() > MAX_PER_LOOK {
             let rest: Vec<String> = news.iter().skip(MAX_PER_LOOK).map(|m| clean_title(&m.title)).collect();
-            self.queue.push(BotWebhookEmbed::new(texts.more_title, cut(&rest.join(", "), 1500), GOLD, None));
+            self.queue.push(Outgoing {
+                embed: BotWebhookEmbed::new(texts.more_title, cut(&rest.join(", "), 1500), GOLD, None),
+                told: news.iter().skip(MAX_PER_LOOK).map(|m| (m.id, m.content_id)).collect(),
+            });
+        }
+    }
+
+    /// After a message was sent: delivered, its versions are done; not delivered, they are told again at the next
+    /// looks, [`RETELL_TRIES`] times at most.
+    async fn delivered(&self, told: &[(u64, u64)], delivered: bool) {
+        let mut state = self.gate.lock().await;
+        if delivered {
+            for (id, content) in told {
+                if state.retell.get(id).is_some_and(|(same, _)| same == content) {
+                    state.retell.remove(id);
+                }
+            }
+            return;
+        }
+        for &(id, content) in told {
+            let left = match state.retell.get(&id) {
+                Some((same, left)) if *same == content => *left,
+                _ => RETELL_TRIES,
+            };
+            if left == 0 {
+                state.retell.remove(&id);
+                tracing::warn!("Discord bot: the update of mod {id} could not be told, given up");
+            } else {
+                state.retell.insert(id, (content, left));
+            }
         }
     }
 
@@ -400,9 +449,12 @@ impl BotModUpdateLog {
         self.queue.flush(timeout, || self.running.load(Ordering::SeqCst) > 0).await
     }
 
-    async fn send(&self, embed: BotWebhookEmbed, token: &CancellationToken) {
+    /// `true`: delivered.
+    async fn send(&self, embed: BotWebhookEmbed, token: &CancellationToken) -> bool {
         let policy = (self.policy)();
-        let (Some(policy), Some(url)) = (policy.filter(|p| p.mod_updates_enabled), self.webhook.get()) else { return };
+        let (Some(policy), Some(url)) = (policy.filter(|p| p.mod_updates_enabled), self.webhook.get()) else {
+            return false;
+        };
         let message = BotWebhookMessage {
             username: Some(policy.mod_updates_name.clone()).filter(|n| !n.trim().is_empty()),
             avatar_url: Some(policy.mod_updates_avatar_url.clone()).filter(|n| !n.trim().is_empty()),
@@ -410,12 +462,16 @@ impl BotModUpdateLog {
             embed: Some(embed),
         };
         match send_within(self.client.as_ref(), &url, &message, ANY_SERVER, self.send_budget, token).await {
-            Ok(()) => self.failing.store(false, Ordering::SeqCst),
-            Err(crate::webhook::BotWebhookError::Cancelled) => {}
+            Ok(()) => {
+                self.failing.store(false, Ordering::SeqCst);
+                true
+            }
+            Err(crate::webhook::BotWebhookError::Cancelled) => false,
             Err(error) => {
                 if !self.failing.swap(true, Ordering::SeqCst) {
                     tracing::warn!("Discord bot: the mod update webhook refused a message: {error}");
                 }
+                false
             }
         }
     }
@@ -663,6 +719,36 @@ mod tests {
         fn embeds(&self) -> Vec<BotWebhookEmbed> {
             self.hooks.sent().into_iter().filter_map(|s| s.1.embed).collect()
         }
+    }
+
+    // The version counted as told when it was queued: a refused webhook lost the news for good.
+    #[tokio::test]
+    async fn an_update_the_webhook_refused_is_told_again_a_few_times() {
+        let folder = tempfile::tempdir().unwrap();
+        let clock = TestClock::at(Utc.with_ymd_and_hms(2026, 10, 25, 8, 0, 0).unwrap());
+        let now = clock.now();
+        let store = BotModUpdateStore::new(Some(folder.path().join("r.mod-versions")));
+        let r = rig(store, &clock, Arc::new(FakeUpdates::default()), Arc::new(FakeWebhooks::default()));
+        tokio::task::yield_now().await;
+        r.look(vec![version(1001, "Servermod", now - TimeDelta::hours(1))]).await;
+        let update = version(1001, "Servermod", now - TimeDelta::minutes(2));
+        *r.hooks.refuse.lock().unwrap() = true;
+        r.look(vec![update.clone()]).await;
+        assert!(r.embeds().is_empty(), "refused");
+        *r.hooks.refuse.lock().unwrap() = false;
+        r.look(vec![update.clone()]).await;
+        assert_eq!(r.embeds().len(), 1, "told again at the next look");
+        r.look(vec![update.clone()]).await;
+        assert_eq!(r.embeds().len(), 1, "delivered: done");
+
+        let later = version(1001, "Servermod", now - TimeDelta::minutes(1));
+        *r.hooks.refuse.lock().unwrap() = true;
+        for _ in 0..(RETELL_TRIES + 3) {
+            r.look(vec![later.clone()]).await;
+        }
+        *r.hooks.refuse.lock().unwrap() = false;
+        r.look(vec![later]).await;
+        assert_eq!(r.embeds().len(), 1, "given up after {RETELL_TRIES} more tries");
     }
 
     #[tokio::test]

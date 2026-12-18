@@ -183,8 +183,15 @@ pub struct OsInstanceFs;
 
 #[async_trait::async_trait]
 impl trebuchet_steam::InstanceFs for OsInstanceFs {
+    fn is_directory_link(&self, path: &Path) -> io::Result<bool> {
+        #[cfg(windows)]
+        return trebuchet_os::links::junction::exists(path);
+        #[cfg(not(windows))]
+        trebuchet_os::links::is_link(path)
+    }
+
     fn remove_link(&self, path: &std::path::Path) -> io::Result<()> {
-        trebuchet_os::links::remove_link(path)
+        trebuchet_os::links::remove_directory_link(path)
     }
 
     async fn deep_copy(
@@ -203,6 +210,33 @@ impl trebuchet_steam::InstanceFs for OsInstanceFs {
 /// The Steam service of `trebuchet-steam`.
 #[derive(Debug, Clone)]
 pub struct SteamAdapter(pub Arc<Steam>);
+
+/// Verification stops at the first incomplete stage. Mod downloads have individual results.
+#[derive(Debug)]
+pub enum FileVerification<E = trebuchet_steam::SteamError> {
+    Busy,
+    CacheFailed(io::Error),
+    /// Steam returns no detail for a failed or cancelled download of instance zero.
+    ServerFailed(Option<E>),
+    Finished(crate::ModUpdateReport),
+}
+
+impl<E> FileVerification<E> {
+    pub fn succeeded(&self) -> bool {
+        matches!(self, Self::Finished(mods) if mods.ran() && mods.failed.is_empty()
+            && mods.skipped_running.is_empty() && mods.skipped_client.is_empty())
+    }
+}
+
+impl crate::LauncherHandle {
+    /// Keep the shared service's cache and copy errors typed for the window.
+    pub async fn verify_files_report(&self, steam: Arc<Steam>) -> Result<FileVerification, crate::LauncherError> {
+        self.call(move |launcher| async move {
+            launcher.verify_stages(|| steam.clear_steam_cache(), |count| steam.update_server_instances(count)).await
+        })
+        .await
+    }
+}
 
 #[async_trait(?Send)]
 impl SteamService for SteamAdapter {
@@ -382,6 +416,33 @@ impl ExternalIp for SharedExternalIp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn verification_keeps_a_real_save_of_the_destination_and_the_source_junction() {
+        use trebuchet_steam::{InstanceError, InstancePaths, ServerInstances};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = InstancePaths::new(dir.path(), trebuchet_core::GameEdition::Enhanced);
+        let (source, target) = (paths.saved(0), paths.saved(1));
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("game.db"), b"keep").unwrap();
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        trebuchet_os::links::make_directory_link(&source, &profile).unwrap();
+        let instances = ServerInstances::new(paths.clone(), Arc::new(OsInstanceFs));
+        std::fs::write(target.join("world.db"), b"own").unwrap();
+        let result = instances.update_from_instance0(1, &tokio_util::sync::CancellationToken::new()).await;
+        assert!(!matches!(result, Err(InstanceError::Cancelled)), "{result:?}");
+        // The link of instance 0 is only taken off its save, never followed: the save behind it stays.
+        assert_eq!(std::fs::read(profile.join("game.db")).unwrap(), b"keep");
+        let root = paths.instance(1).parent().unwrap().to_path_buf();
+        let kept = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.file_name().to_string_lossy().contains(".Saved-"))
+            .expect("the real save of instance 1 is kept beside it");
+        assert_eq!(std::fs::read(kept.path().join("world.db")).unwrap(), b"own");
+    }
 
     #[test]
     fn command_lines() {

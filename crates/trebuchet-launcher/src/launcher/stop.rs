@@ -8,7 +8,7 @@
 //! every flow takes its reason as a parameter.
 
 use super::{CANCEL_HOLD, Launcher, PostponedRestart, SequenceEntry};
-use crate::backup::{backup_directory, perform_zip_backup};
+use crate::backup::{ZipOptions, backup_directory, perform_zip_backup_with};
 use crate::clock::{span, total_minutes};
 use crate::process::ServerProcess;
 use crate::schedule::{Warning, plan_restart_postponement, restart_warning_lead, timed_countdown_warnings};
@@ -845,7 +845,7 @@ impl SequenceHost for Host {
         self.launcher.broadcast_message(instance, message, None, reason, rcon, discord).await
     }
 
-    async fn backup_server(&self, instance: i32, max_age: TimeDelta) -> Result<(), String> {
+    async fn backup_server(&self, instance: i32, max_age: TimeDelta, cancel: CancellationToken) -> Result<(), String> {
         let launcher = &self.launcher;
         let name = launcher
             .instance_profile_name(instance)
@@ -856,11 +856,24 @@ impl SequenceHost for Host {
         let now = launcher.now();
         let prefix = format!("Server.{name}");
         let zstd = launcher.config(|c| c.backup_zstd);
-        tokio::task::spawn_blocking(move || perform_zip_backup(&backups, &folder, &prefix, max_age, now, zstd))
-            .await
-            .map_err(|e| e.to_string())?
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        tokio::task::spawn_blocking(move || {
+            let mut last_report = 0;
+            let options = ZipOptions {
+                zstd,
+                cancel: &cancel,
+                progress: &mut |bytes| {
+                    if bytes - last_report >= 64 * 1024 * 1024 {
+                        tracing::debug!(instance, backup_bytes = bytes);
+                        last_report = bytes;
+                    }
+                },
+            };
+            perform_zip_backup_with(&backups, &folder, &prefix, max_age, now, options)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
     async fn main_action(&self, instance: i32, action: &MainAction) -> Result<(), String> {

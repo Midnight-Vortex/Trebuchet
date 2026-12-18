@@ -52,8 +52,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 
 [Dirs]
-; The install folder and its logs stay writable even when installed to Program Files (debug log, as before).
-Name: "{app}"; Permissions: users-modify
+; Only the logs folder is writable for every user (debug log). The program files themselves are not: in Program Files
+; anyone could otherwise replace the executables an administrator starts.
 Name: "{app}\logs"; Permissions: users-modify
 
 [Tasks]
@@ -69,6 +69,11 @@ Type: files; Name: "{app}\*.runtimeconfig.json"
 [Files]
 Source: "{#BinDir}\trebuchet.exe"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
 Source: "{#BinDir}\boulder.exe"; DestDir: "{app}"; DestName: "boulder.exe"; Flags: ignoreversion
+
+[Run]
+; Setups before 0.10.18 made the whole install folder writable for every user: back to the inherited rights (the
+; explicit rights of the logs folder stay).
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /reset /Q"; Flags: runhidden waituntilterminated
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"

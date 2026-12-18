@@ -105,7 +105,7 @@ pub trait SequenceHost {
     /// `Launcher.BroadcastMessage`: true when the message went out over RCon or Discord.
     async fn broadcast(&self, instance: i32, message: &str, reason: &str, rcon: bool, discord: bool) -> bool;
     /// `BackupManager.PerformServerBackup(instance, maxAge)`.
-    async fn backup_server(&self, instance: i32, max_age: TimeDelta) -> Result<(), String>;
+    async fn backup_server(&self, instance: i32, max_age: TimeDelta, cancel: CancellationToken) -> Result<(), String>;
     /// Runs the main action.
     async fn main_action(&self, instance: i32, action: &MainAction) -> Result<(), String>;
     /// One message to one webhook (`SequenceActionDiscordWebHook`, at most 30 s).
@@ -396,9 +396,17 @@ async fn run_backup(
     if is_server_running(host, args.instance) {
         return fail(action.cancel_on_failure, "Cannot backup while server is running", None);
     }
-    match host.backup_server(args.instance, span(action.max_age)).await {
+    let result = host.backup_server(args.instance, span(action.max_age), args.cancel.clone()).await;
+    if args.cancel.is_cancelled() {
+        return Err(SequenceError::cancelled());
+    }
+    match result {
         Ok(()) => Ok(()),
-        Err(detail) => fail(action.cancel_on_failure, "Failed to perform sequence backup", Some(&detail)),
+        Err(detail) => {
+            let message = "Failed to perform sequence backup";
+            error!("{message}: {detail}");
+            if action.cancel_on_failure { Err(SequenceError::Cancelled(message.into())) } else { Ok(()) }
+        }
     }
 }
 
@@ -471,6 +479,7 @@ mod tests {
         progress: RefCell<Vec<SequenceProgress>>,
         broadcast_ok: bool,
         fail_main: bool,
+        cancel_backup: bool,
     }
 
     impl Host {
@@ -482,6 +491,7 @@ mod tests {
                 progress: RefCell::new(Vec::new()),
                 broadcast_ok: true,
                 fail_main: false,
+                cancel_backup: false,
             }
         }
 
@@ -523,8 +533,17 @@ mod tests {
             self.broadcast_ok
         }
 
-        async fn backup_server(&self, _instance: i32, max_age: TimeDelta) -> Result<(), String> {
+        async fn backup_server(
+            &self,
+            _instance: i32,
+            max_age: TimeDelta,
+            cancel: CancellationToken,
+        ) -> Result<(), String> {
             self.log.borrow_mut().push(format!("backup {}", max_age.num_days()));
+            if self.cancel_backup {
+                cancel.cancel();
+                return Err("cancelled".into());
+            }
             Ok(())
         }
 
@@ -661,6 +680,16 @@ mod tests {
         });
         assert!(matches!(result, Err(SequenceError::Cancelled(_))));
         assert!(host.log().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_during_last_backup_ends_sequence_even_without_cancel_on_failure() {
+        let mut host = Host::new(None);
+        let arguments = args(MainAction::Start);
+        host.cancel_backup = true;
+        let actions = saved(vec![SequenceAction::BackupServer(BackupServerAction::default())]);
+        assert_eq!(execute_sequence(&host, &actions, &arguments).await, Err(SequenceError::cancelled()));
+        assert_eq!(host.log(), ["backup 7"]);
     }
 
     #[tokio::test(start_paused = true)]

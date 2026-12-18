@@ -31,6 +31,14 @@ const MAX_REASON_BYTES: usize = 1024;
 pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MIN_BACKOFF: Duration = Duration::from_secs(60);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(600);
+/// The longest `Retry-After` of an HTTP 429 that is honoured: a wrong value must not stop the sending for long.
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
+
+/// The wait an HTTP 429 asks for (`Retry-After` in seconds), at most [`MAX_RETRY_AFTER`]; `None` without a valid value.
+pub fn retry_after(value: &str) -> Option<Duration> {
+    let seconds: u64 = value.trim().parse().ok()?;
+    (seconds > 0).then(|| Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+}
 
 /// How a push ended (`ModApiPushOutcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -149,8 +157,17 @@ impl ModApiTransport for HttpTransport {
             .await
             .map_err(transport_error)?;
         let code = response.status().as_u16();
-        // Only the reason of a refusal is read, and only a short one.
-        let body = if code == 400 { read_reason(response).await } else { String::new() };
+        // Only the reason of a refusal is read, and only a short one; a 429 hands on its `Retry-After`.
+        let body = match code {
+            400 => read_reason(response).await,
+            429 => response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned(),
+            _ => String::new(),
+        };
         Ok((code, body))
     }
 }
@@ -232,6 +249,8 @@ pub struct ModApiPublisher {
     signal: mpsc::Sender<()>,
     signals: Mutex<Option<mpsc::Receiver<()>>>,
     reset_backoff: AtomicBool,
+    /// The API asked to wait (HTTP 429 with `Retry-After`): no push before then, automatic or by hand.
+    blocked_until: Mutex<Option<Instant>>,
     versions: Mutex<Option<Arc<Vec<BotModVersion>>>>,
     last: Mutex<Option<(ModApiPushResult, DateTime<Utc>)>>,
     last_reported: Mutex<String>,
@@ -261,6 +280,7 @@ impl ModApiPublisher {
             signal,
             signals: Mutex::new(Some(signals)),
             reset_backoff: AtomicBool::new(false),
+            blocked_until: Mutex::new(None),
             versions: Mutex::new(None),
             last: Mutex::new(None),
             last_reported: Mutex::new(String::new()),
@@ -339,6 +359,11 @@ impl ModApiPublisher {
         self.cancel.cancel();
     }
 
+    /// How long the API still asked to wait (zero when it did not).
+    fn blocked_for(&self) -> Duration {
+        lock(&self.blocked_until).map_or(Duration::ZERO, |until| until.saturating_duration_since(Instant::now()))
+    }
+
     fn signal(&self) {
         // Full: a signal is already waiting, which is all that is needed.
         let _ = self.signal.try_send(());
@@ -378,7 +403,7 @@ impl ModApiPublisher {
             }
             if result.outcome.is_failure() {
                 failures += 1;
-                wait = backoff(failures);
+                wait = backoff(failures).max(self.blocked_for());
                 retry_at = Some(Instant::now() + wait);
             } else {
                 failures = 0;
@@ -392,6 +417,11 @@ impl ModApiPublisher {
             () = self.cancel.cancelled() => return ModApiPushResult::new(ModApiPushOutcome::Cancelled),
             gate = self.send_gate.lock() => gate,
         };
+        let blocked = self.blocked_for();
+        if !blocked.is_zero() {
+            let reason = format!("rate limited, retry in {} s", blocked.as_secs().max(1));
+            return ModApiPushResult::with(ModApiPushOutcome::ServerError, 429, reason);
+        }
         let result = self.push_core(automatic).await;
         if result.outcome != ModApiPushOutcome::Cancelled {
             *lock(&self.last) = Some((result.clone(), Utc::now()));
@@ -461,6 +491,11 @@ impl ModApiPublisher {
             Ok((code @ (401 | 403), _)) => ModApiPushResult::with(O::Unauthorized, code, ""),
             Ok((400, body)) => ModApiPushResult::with(O::Rejected, 400, error_of(&body)),
             Ok((413, _)) => ModApiPushResult::with(O::TooLarge, 413, ""),
+            Ok((429, retry)) => {
+                let wait = retry_after(&retry).unwrap_or(MIN_BACKOFF);
+                *lock(&self.blocked_until) = Some(Instant::now() + wait);
+                ModApiPushResult::with(O::ServerError, 429, format!("rate limited, retry in {} s", wait.as_secs()))
+            }
             Ok((code @ 300..=399, _)) => ModApiPushResult::with(O::Redirected, code, ""),
             Ok((code, _)) => ModApiPushResult::with(O::ServerError, code, ""),
         }

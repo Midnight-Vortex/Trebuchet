@@ -205,6 +205,8 @@ pub struct AppState {
     pub mod_details: std::collections::HashMap<u64, trebuchet_steam::PublishedMod>,
     /// When the details of a mod were last asked for: one Steam did not answer is asked again after a minute.
     pub details_requested: std::collections::HashMap<u64, std::time::Instant>,
+    pub details_received: std::collections::HashMap<u64, std::time::Instant>,
+    pub next_detail_cleanup: Option<std::time::Instant>,
     pub details_loading: bool,
     /// Where the visible page ends, in the coordinates the panel draws in (they move with the scrolled page, so a
     /// panel that fills the window to here never grows by scrolling).
@@ -341,7 +343,10 @@ impl AppState {
                 AppEvent::ProfileSelect { kind, name } => self.select_profile(kind, name),
                 AppEvent::ModDetails(details) => {
                     self.details_loading = false;
+                    self.next_detail_cleanup = None;
+                    let now = std::time::Instant::now();
                     for d in details {
+                        self.details_received.insert(d.published_file_id, now);
                         self.mod_details.insert(d.published_file_id, d);
                     }
                 }
@@ -415,6 +420,7 @@ impl AppState {
                 }
             }
         }
+        panels::mods::prune_details(self, std::time::Instant::now());
     }
 }
 
@@ -616,8 +622,10 @@ fn prepare_server_saves(
 }
 
 /// Start options (`--theme`, `--panel`, `--screenshot` …), see `main.rs`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Options {
+    /// Also used by session logging and the crash handler. Absent for sample data.
+    pub startup_ui: Option<trebuchet_data::ui_config::LoadedUiConfig>,
     /// Overrides the theme of the settings (not saved).
     pub theme: Option<ThemeMode>,
     /// Overrides the language of the settings (not saved).
@@ -655,7 +663,10 @@ pub struct TrebuchetApp {
 
 impl AppState {
     pub fn new(options: &Options, ctx: egui::Context, rt: tokio::runtime::Handle) -> Self {
-        let mut store = if options.demo { Store::in_memory(options.edition) } else { Store::load(options.edition) };
+        let mut store = match &options.startup_ui {
+            Some(ui) => Store::load(options.edition, ui),
+            None => Store::in_memory(options.edition),
+        };
         let theme = options.theme.unwrap_or(ThemeMode::from_plateform_theme(store.ui.plateform_theme));
         let lang = options.lang.unwrap_or_else(|| Lang::from_code(&store.ui.ui_culture));
         let startup = store.startup(lang);
@@ -774,6 +785,8 @@ impl AppState {
             sync_view: Default::default(),
             mod_details,
             details_requested: Default::default(),
+            details_received: Default::default(),
+            next_detail_cleanup: None,
             details_loading: false,
             page_bottom: 0.0,
             toolbox: Default::default(),
@@ -874,7 +887,7 @@ impl AppState {
 }
 
 impl TrebuchetApp {
-    pub fn new(ctx: &egui::Context, options: Options) -> Self {
+    pub fn new(ctx: &egui::Context, options: &Options) -> Self {
         theme::install_fonts(ctx);
         theme::install_styles(ctx);
         if options.scale > 0.0 && (options.scale - 1.0).abs() > f32::EPSILON {
@@ -886,7 +899,7 @@ impl TrebuchetApp {
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let state = AppState::new(&options, ctx.clone(), rt.handle().clone());
+        let state = AppState::new(options, ctx.clone(), rt.handle().clone());
         if let Some(kind) = &options.demo_dialog {
             crate::dialogs::demo(&state, kind);
         }
@@ -895,7 +908,7 @@ impl TrebuchetApp {
             state,
             native_frame: options.native_frame,
             applied_theme: None,
-            screenshot: options.screenshot,
+            screenshot: options.screenshot.clone(),
             frame: 0,
         }
     }
@@ -1624,6 +1637,54 @@ mod tests {
             AppState::new(&Options { demo: true, ..Default::default() }, egui::Context::default(), rt.handle().clone());
         std::mem::forget(rt);
         state
+    }
+
+    #[test]
+    fn detail_limit_protects_both_selected_lists() {
+        let mut s = state();
+        s.mod_lists.profile.as_mut().unwrap().modlist = vec!["1".into()];
+        s.sync_lists.profile.as_mut().unwrap().modlist = vec!["2".into()];
+        let mut item = s.mod_details.values().next().unwrap().clone();
+        s.mod_details.clear();
+        let details = (1..=1100)
+            .map(|id| {
+                item.published_file_id = id;
+                item.clone()
+            })
+            .collect();
+        s.events.0.send(AppEvent::ModDetails(details)).unwrap();
+        s.apply_events(&egui::Context::default());
+        assert_eq!(s.mod_details.len(), 1024);
+        assert!(s.mod_details.contains_key(&1) && s.mod_details.contains_key(&2));
+    }
+
+    #[test]
+    fn stale_details_leave_when_the_list_is_no_longer_selected() {
+        let mut s = state();
+        s.mod_lists.profile.as_mut().unwrap().modlist = vec!["1".into()];
+        s.sync_lists.profile.as_mut().unwrap().modlist.clear();
+        let mut item = s.mod_details.values().next().unwrap().clone();
+        item.published_file_id = 1;
+        s.events.0.send(AppEvent::ModDetails(vec![item])).unwrap();
+        s.apply_events(&egui::Context::default());
+        let later = s.details_received[&1] + trebuchet_steam::mod_details::CACHE_LIFETIME;
+        panels::mods::prune_details(&mut s, later);
+        assert!(s.mod_details.contains_key(&1));
+        s.mod_lists.profile.as_mut().unwrap().modlist.clear();
+        panels::mods::prune_details(&mut s, later + std::time::Duration::from_secs(60));
+        assert!(s.mod_details.is_empty() && s.details_received.is_empty());
+    }
+
+    #[test]
+    fn expired_detail_requests_leave_even_after_a_failed_request() {
+        let mut s = state();
+        let now = std::time::Instant::now();
+        s.details_requested.insert(1, now - std::time::Duration::from_secs(60));
+        s.details_requested.insert(2, now);
+        s.events.0.send(AppEvent::ModDetails(vec![])).unwrap();
+        s.apply_events(&egui::Context::default());
+        assert!(!s.details_requested.contains_key(&1));
+        assert!(s.details_requested.contains_key(&2));
     }
 
     #[test]

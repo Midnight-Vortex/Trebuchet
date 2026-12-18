@@ -159,6 +159,27 @@ fn configured(enabled: bool) -> ModApiConfig {
     }
 }
 
+// A 429 became a plain server error: its Retry-After was lost and "Send now" asked again at once.
+#[tokio::test(start_paused = true)]
+async fn a_rate_limit_is_waited_for_also_by_hand() {
+    use ModApiPushOutcome as O;
+    assert_eq!(retry_after(" 120 "), Some(Duration::from_secs(120)));
+    assert_eq!(retry_after("999999"), Some(MAX_RETRY_AFTER), "a wrong value does not stop the sending for long");
+    assert_eq!(retry_after("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+    assert_eq!(retry_after("0"), None);
+
+    let s = setup(configured(false), true);
+    s.server.answer(Ok((429, "120".into())));
+    let result = s.publisher.send_now().await;
+    assert!(result.outcome == O::ServerError && result.status_code == 429 && s.server.count() == 1);
+    s.server.answer(Ok((200, String::new())));
+    let result = s.publisher.send_now().await;
+    assert!(result.status_code == 429 && s.server.count() == 1, "not asked again while it asked to wait");
+    assert!(result.detail.contains("120 s"), "{}", result.detail);
+    tokio::time::advance(Duration::from_secs(121)).await;
+    assert!(s.publisher.send_now().await.success() && s.server.count() == 2, "after the wait it is sent");
+}
+
 #[tokio::test(start_paused = true)]
 async fn sending_by_hand_and_the_answers_of_the_api() {
     use ModApiPushOutcome as O;

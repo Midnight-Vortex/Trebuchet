@@ -171,7 +171,14 @@ fn run() -> Result<()> {
     trebuchet_os::ctrl_c::use_helper(std::env::current_exe().ok());
     // The logs, the crash handler and the session marker of the original (`App.axaml.cs`); sample data logs to the
     // console only.
-    let session = if options.demo { None } else { start_session(options.edition) };
+    if !options.demo {
+        options.startup_ui = Some(trebuchet_data::ui_config::load_edition_ui_config(
+            &trebuchet_data::files::app_config_dir(),
+            options.edition,
+            None,
+        ));
+    }
+    let session = options.startup_ui.as_ref().and_then(|ui| start_session(options.edition, &ui.config));
     if session.is_none() {
         console_logging();
     }
@@ -193,7 +200,7 @@ fn run() -> Result<()> {
     if let Ok(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
-    let result = window::run("Trebuchet", viewport, move |ctx| Box::new(TrebuchetApp::new(ctx, options.clone())));
+    let result = window::run("Trebuchet", viewport, move |ctx| Box::new(TrebuchetApp::new(ctx, &options)));
     if let Some(session) = session {
         trebuchet_support::logging::log_closes();
         session.marker.end();
@@ -243,10 +250,9 @@ fn init_logging(log_dir: &std::path::Path, debug_mode: bool) -> Option<trebuchet
 /// The app log (`<app config>\logs\app<date>.log`, debug log in debug mode), the session marker that tells an
 /// unclean end of the last session, the crash handler (report, restart after a crash as the settings say) and the
 /// first lines of the original.
-fn start_session(edition: trebuchet_core::GameEdition) -> Option<Session> {
+fn start_session(edition: GameEdition, ui: &trebuchet_data::UiConfig) -> Option<Session> {
     use trebuchet_support::{crash, logging, session, update::AppVersion};
     let config_dir = trebuchet_data::files::app_config_dir();
-    let ui = trebuchet_data::ui_config::load_edition_ui_config(&config_dir, edition, None).config;
     let log_dir = logging::default_log_dir().unwrap_or_else(|| config_dir.join("logs"));
     let app_logging = init_logging(&log_dir, ui.debug_mode)?;
     let version = AppVersion::from_package_version(env!("CARGO_PKG_VERSION"));

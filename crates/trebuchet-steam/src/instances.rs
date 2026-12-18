@@ -29,8 +29,10 @@ pub const COPY_MARKER_FILE: &str = "trebuchet-copy-incomplete";
 /// File operations that belong to the OS layer: links (junctions on Windows) and the copy engine.
 #[async_trait]
 pub trait InstanceFs: Send + Sync {
-    /// Removes the junction or link at `path`; a real directory there is deleted too, nothing there is fine
-    /// (`IOsPlatformSpecific.RemoveSymbolicLink`).
+    /// True only for a junction on Windows or a symlink on Unix.
+    fn is_directory_link(&self, path: &Path) -> io::Result<bool>;
+
+    /// Removes only a directory link. A missing path is fine.
     fn remove_link(&self, path: &Path) -> io::Result<()>;
 
     /// Copies the content of `from` into `to`, without following junctions (`Tools.DeepCopyAsync`).
@@ -45,6 +47,7 @@ pub enum InstanceError {
     SelfCopy,
     #[error("{} was not found.", .0.display())]
     Instance0Missing(PathBuf),
+
     #[error("cancelled")]
     Cancelled,
     #[error(transparent)]
@@ -204,17 +207,37 @@ impl ServerInstances {
         // Deleting a whole server (many thousand files) blocks: not on a runtime thread.
         let (fs, saved0, saved) = (self.fs.clone(), self.paths.saved(0), self.paths.saved(instance));
         let folder = target.clone();
-        blocking(move || {
+        tokio::task::spawn_blocking(move || -> Result<(), InstanceError> {
+            // A real Saved folder (a server started without Trebuchet) holds a world: it is moved beside the instance
+            // folders instead of being deleted with the link (C# deleted it), and the copy goes on.
+            for path in [&saved0, &saved] {
+                match std::fs::symlink_metadata(path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.into()),
+                    Ok(_) if !fs.is_directory_link(path)? => {
+                        let kept = kept_saved_path(path, std::time::SystemTime::now());
+                        std::fs::rename(path, &kept)?;
+                        tracing::warn!(
+                            "{} was a real folder, not a link to a save: moved to {}",
+                            path.display(),
+                            kept.display()
+                        );
+                    }
+                    Ok(_) => {}
+                }
+            }
             fs.remove_link(&saved0)?;
             fs.remove_link(&saved)?;
             match std::fs::remove_dir_all(&folder) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
             }
-            std::fs::create_dir_all(&folder)
+            std::fs::create_dir_all(&folder)?;
+            Ok(())
         })
-        .await?;
+        .await
+        .map_err(io::Error::other)??;
 
         if cancel.is_cancelled() {
             return Err(InstanceError::Cancelled);
@@ -230,11 +253,6 @@ impl ServerInstances {
         std::fs::remove_file(&marker)?;
         Ok(())
     }
-}
-
-/// Runs blocking file work on the blocking thread pool of the runtime.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
-    tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| Err(io::Error::other(e)))
 }
 
 /// `DateTime.UtcNow.ToString("O")`: `2026-11-30T14:05:09.1234567Z`.
@@ -261,6 +279,15 @@ pub fn iso8601_utc(time: SystemTime) -> String {
     )
 }
 
+/// Where a real Saved folder of an instance is kept: beside the instance folder (which the copy replaces), named
+/// after the instance and the time (Unix seconds).
+fn kept_saved_path(saved: &Path, at: std::time::SystemTime) -> PathBuf {
+    let stamp = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // <instance>/ConanSandbox/Saved → <instances>/<instance>.Saved-<time>
+    let instance = saved.parent().and_then(Path::parent).unwrap_or(saved);
+    let name = instance.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Instance".into());
+    instance.with_file_name(format!("{name}.Saved-{stamp}"))
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -294,11 +321,15 @@ pub(crate) mod tests {
 
     #[async_trait]
     impl InstanceFs for FakeFs {
+        fn is_directory_link(&self, path: &Path) -> io::Result<bool> {
+            Ok(path.is_symlink())
+        }
+
         fn remove_link(&self, path: &Path) -> io::Result<()> {
             self.removed_links.lock().unwrap().push(path.to_path_buf());
             self.remove_threads.lock().unwrap().push(std::thread::current().id());
-            if path.is_dir() {
-                fs::remove_dir_all(path)?;
+            if path.is_symlink() {
+                fs::remove_file(path)?;
             }
             Ok(())
         }
@@ -385,6 +416,38 @@ pub(crate) mod tests {
         assert_eq!(instances.instance_build_id(0), 100, "instance 0 keeps its build");
     }
 
+    // C# deleted a real Saved folder with the link; refusing the copy instead would leave the server without updates.
+    #[tokio::test]
+    async fn a_real_saved_folder_is_moved_beside_the_instances_and_the_copy_goes_on() {
+        for instance in [0, 1] {
+            let (_dir, _fs_layer, instances) = setup();
+            let paths = instances.paths();
+            install(paths, 0, Some(100));
+            install(paths, 1, Some(50));
+            let saved = paths.saved(instance);
+            fs::create_dir_all(&saved).unwrap();
+            fs::write(saved.join("game.db"), b"keep").unwrap();
+
+            instances.update_from_instance0(1, &CancellationToken::new()).await.unwrap();
+            let root = paths.instance(instance).parent().unwrap().to_path_buf();
+            let kept: Vec<_> = fs::read_dir(&root)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.file_name().unwrap().to_string_lossy().contains(".Saved-"))
+                .collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(fs::read(kept[0].join("game.db")).unwrap(), b"keep", "the world is kept");
+        }
+    }
+
+    #[test]
+    fn a_kept_saved_folder_is_named_after_its_instance_and_time() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_000_000);
+        let saved = Path::new("data").join("Instance_1").join("ConanSandbox").join("Saved");
+        assert_eq!(kept_saved_path(&saved, at), Path::new("data").join("Instance_1.Saved-1797000000"));
+    }
+
     #[tokio::test]
     async fn copy_from_instance0() {
         let (_dir, fs_layer, instances) = setup();
@@ -394,7 +457,6 @@ pub(crate) mod tests {
         assert!(matches!(instances.update_from_instance0(1, &cancel).await, Err(InstanceError::Instance0Missing(_))));
 
         install(&paths, 0, Some(100));
-        fs::create_dir_all(paths.saved(0)).unwrap();
         install(&paths, 1, Some(50));
         fs::write(paths.instance(1).join("stale.txt"), b"old").unwrap();
         instances.update_from_instance0(1, &cancel).await.unwrap();

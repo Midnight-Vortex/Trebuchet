@@ -12,6 +12,7 @@ use egui::{Align, Layout, RichText, Ui};
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use trebuchet_data::files::ProfileKind;
 use trebuchet_data::import::{ImportFormat, import_as};
 use trebuchet_steam::Steam;
@@ -150,28 +151,77 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
 /// The rows keep at least this height in a low window (the page scrolls then).
 const MIN_LIST_HEIGHT: f32 = 240.0;
 
-/// Asks Steam for the details of the workshop mods of `entries` that are not known yet (all of them with `fresh`).
+const REQUEST_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_DETAILS: usize = 1024;
+
+fn needs_details(requested: Option<Instant>, now: Instant) -> bool {
+    requested.is_none_or(|at| now.duration_since(at) >= REQUEST_INTERVAL)
+}
+
+#[test]
+fn known_details_return_to_the_service_after_the_retry_window() {
+    let now = Instant::now();
+    assert!(needs_details(Some(now - Duration::from_secs(60)), now));
+    assert!(!needs_details(Some(now - Duration::from_secs(59)), now));
+}
+
+/// Run between frames, while both editors still own their entries.
+pub fn prune_details(s: &mut AppState, now: Instant) {
+    if s.next_detail_cleanup.is_some_and(|at| at > now) {
+        return;
+    }
+    let mut next = now + REQUEST_INTERVAL;
+    s.details_requested.retain(|_, &mut at| {
+        if needs_details(Some(at), now) {
+            return false;
+        }
+        next = next.min(at + REQUEST_INTERVAL);
+        true
+    });
+    s.next_detail_cleanup = Some(next);
+    if s.details_received.is_empty() {
+        return;
+    }
+    let active: std::collections::HashSet<_> = s
+        .mod_lists
+        .profile
+        .iter()
+        .flat_map(|p| &p.modlist)
+        .chain(s.sync_lists.profile.iter().flat_map(|p| &p.modlist))
+        .filter_map(|entry| trebuchet_data::modlist::try_parse_mod_id(entry))
+        .collect();
+    s.details_received
+        .retain(|id, at| active.contains(id) || now.duration_since(*at) < trebuchet_steam::mod_details::CACHE_LIFETIME);
+    if s.details_received.len() > MAX_DETAILS {
+        let excess = s.details_received.len() - MAX_DETAILS;
+        let mut inactive: Vec<_> =
+            s.details_received.iter().filter_map(|(&id, &at)| (!active.contains(&id)).then_some((at, id))).collect();
+        inactive.sort_unstable();
+        for (_, id) in inactive.into_iter().take(excess) {
+            s.details_received.remove(&id);
+        }
+    }
+    s.mod_details.retain(|id, _| s.details_received.contains_key(id));
+}
+
+/// Let the service decide when cached workshop data needs refreshing.
 pub fn ensure_details(s: &mut AppState, entries: &[String], fresh: bool) {
     let Some(steam) = s.steam.clone() else { return };
+    if s.details_loading && !fresh {
+        return;
+    }
+    let now = Instant::now();
     let ids: Vec<u64> = entries
         .iter()
         .filter_map(|e| trebuchet_data::modlist::try_parse_mod_id(e))
-        .filter(|id| {
-            fresh
-                || !s.mod_details.contains_key(id)
-                    && s.details_requested.get(id).is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(60))
-        })
+        .filter(|id| fresh || needs_details(s.details_requested.get(id).copied(), now))
         .collect();
-    if ids.is_empty() || (s.details_loading && !fresh) {
+    if ids.is_empty() {
         return;
     }
-    let now = std::time::Instant::now();
     s.details_requested.extend(ids.iter().map(|&id| (id, now)));
     s.details_loading = true;
     s.spawn(move |_, events| async move {
-        if fresh {
-            steam.clear_mod_details_cache();
-        }
         let details = steam.request_mod_details(&ids, fresh).await;
         let _ = events.send(AppEvent::ModDetails(details));
     });

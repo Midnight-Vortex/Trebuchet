@@ -180,7 +180,7 @@ fn sync(s: &AppState, edit: bool) {
                 return;
             };
             profile.sync_url = url.trim().to_string();
-            if !sample {
+            if edit && !sample {
                 let store: trebuchet_data::files::ProfileStore<SyncProfile> =
                     trebuchet_data::files::ProfileStore::new(&folder);
                 if let Err(e) = store.save(&name, &profile) {
@@ -198,7 +198,7 @@ fn sync(s: &AppState, edit: bool) {
             return;
         }
         tracing::info!("Sync modList");
-        match fetch(&profile).await {
+        match fetch(&profile, l).await {
             Ok(synced) => {
                 let store: trebuchet_data::files::ProfileStore<SyncProfile> =
                     trebuchet_data::files::ProfileStore::new(&folder);
@@ -211,7 +211,7 @@ fn sync(s: &AppState, edit: bool) {
             }
             Err(e) => {
                 tracing::warn!("Failed: {e}");
-                dialogs.error(l.tr("Sync"), format!("{}\n{e}", l.tr("InvalidURL"))).await;
+                dialogs.error(l.tr("Sync"), e).await;
             }
         }
     });
@@ -219,15 +219,12 @@ fn sync(s: &AppState, edit: bool) {
 
 /// `AppSyncFiles.Sync`: a Steam collection gives the mod list (the rest of the list stays); a JSON file replaces the
 /// list (with its address kept).
-async fn fetch(profile: &SyncProfile) -> Result<SyncProfile, String> {
-    match classify_sync_url(&profile.sync_url).map_err(|e| e.to_string())? {
+async fn fetch(profile: &SyncProfile, l: Lang) -> Result<SyncProfile, String> {
+    match classify_sync_url(&profile.sync_url).map_err(|e| format!("{}\n{e}", l.tr("InvalidURL")))? {
         SyncSource::SteamCollection { collection_id } => {
             let api = trebuchet_steam::SteamWebApi::with_reqwest()?;
             let details = api.get_collection_details(&[collection_id]).await.map_err(|e| e.to_string())?;
-            let first = details.collectiondetails.first().ok_or("Steam Collection is empty")?;
-            let mut synced = profile.clone();
-            synced.modlist = first.child_ids().iter().map(u64::to_string).collect();
-            Ok(synced)
+            apply_collection(profile, collection_id, &details, l)
         }
         SyncSource::Json { url } => {
             let client =
@@ -253,5 +250,107 @@ async fn fetch(profile: &SyncProfile) -> Result<SyncProfile, String> {
             }
             Ok(synced)
         }
+    }
+}
+
+fn apply_collection(
+    profile: &SyncProfile,
+    id: u64,
+    details: &trebuchet_steam::webapi::CollectionDetailsResponse,
+    l: Lang,
+) -> Result<SyncProfile, String> {
+    let failed = |code| {
+        format!(
+            "{} ({code})",
+            l.t(
+                "Steam konnte die Sammlung nicht laden. Die Liste bleibt unverändert.",
+                "Steam could not load the collection. The list remains unchanged.",
+            )
+        )
+    };
+    if details.result != 1 {
+        return Err(failed(details.result));
+    }
+    let [collection] = details.collectiondetails.as_slice() else {
+        return Err(l.t("Keine eindeutige Sammlung erhalten.", "Steam did not return exactly one collection.").into());
+    };
+    if collection.result != 1 {
+        return Err(failed(collection.result));
+    }
+    if id == 0 || collection.publishedfileid.trim().parse::<u64>() != Ok(id) {
+        return Err(l.t("Die Sammlungs-ID stimmt nicht überein.", "The collection ID does not match.").into());
+    }
+    let children = collection.child_ids().ok_or_else(|| {
+        l.t(
+            "Die Sammlung enthält eine ungültige Mod-ID. Die Liste bleibt unverändert.",
+            "The collection contains an invalid mod ID. The list remains unchanged.",
+        )
+    })?;
+    if children.is_empty() && !profile.modlist.is_empty() {
+        return Err(l
+            .t(
+                "Die Sammlung ist leer; die Liste bleibt unverändert",
+                "The collection is empty. The list remains unchanged.",
+            )
+            .into());
+    }
+    let mut synced = profile.clone();
+    synced.modlist = children.iter().map(u64::to_string).collect();
+    Ok(synced)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trebuchet_steam::webapi::{CollectionDetails, CollectionDetailsResponse, CollectionElement};
+
+    #[test]
+    fn sync_rejects_failed_wrong_or_partial_collections() {
+        let profile = SyncProfile { modlist: vec!["7".into()], sync_url: "url".into(), ..Default::default() };
+        let child = |id: &str| CollectionElement { publishedfileid: id.into(), ..Default::default() };
+        let mut reply = CollectionDetailsResponse {
+            result: 1,
+            resultcount: 1,
+            collectiondetails: vec![CollectionDetails {
+                publishedfileid: "4".into(),
+                result: 1,
+                children: vec![child("9"), child("8")],
+            }],
+        };
+        let apply = |reply: &CollectionDetailsResponse| apply_collection(&profile, 4, reply, Lang::En);
+        let synced = apply(&reply).unwrap();
+        assert_eq!(synced.modlist, ["9", "8"]);
+        assert_eq!(synced.sync_url, profile.sync_url);
+        reply.result = 2;
+        assert!(apply(&reply).is_err());
+        reply.result = 1;
+        reply.collectiondetails[0].result = 9;
+        assert!(apply(&reply).is_err());
+        reply.collectiondetails[0].result = 1;
+        assert!(apply_collection(&profile, 5, &reply, Lang::En).is_err());
+        for id in ["bad", "0", "", "18446744073709551616"] {
+            reply.collectiondetails[0].children[1] = child(id);
+            assert!(apply(&reply).is_err());
+        }
+        reply.collectiondetails.clear();
+        assert!(apply(&reply).is_err());
+    }
+
+    #[test]
+    fn sync_keeps_list_for_empty_collection() {
+        let profile = SyncProfile { modlist: vec!["7".into()], ..Default::default() };
+        let reply = CollectionDetailsResponse {
+            result: 1,
+            resultcount: 1,
+            collectiondetails: vec![CollectionDetails { publishedfileid: "4".into(), result: 1, children: vec![] }],
+        };
+        assert_eq!(
+            apply_collection(&profile, 4, &reply, Lang::De).unwrap_err(),
+            "Die Sammlung ist leer; die Liste bleibt unverändert"
+        );
+        assert_eq!(
+            apply_collection(&profile, 4, &reply, Lang::En).unwrap_err(),
+            "The collection is empty. The list remains unchanged."
+        );
     }
 }

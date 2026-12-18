@@ -10,6 +10,7 @@ use crate::platform::ModUpdateFailure;
 use crate::schedule::update_countdown;
 use crate::scripts::{SCRIPT_TIMEOUT, run_script};
 use crate::snapshot::LauncherEvent;
+use crate::system::FileVerification;
 use chrono::TimeDelta;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -148,20 +149,41 @@ impl Launcher {
         instances.into_iter().flat_map(|instance| self.instance_mods(instance)).collect()
     }
 
-    /// `VerifyFiles`: clears the caches and updates servers and mods again; refused (false) while anything runs.
-    /// The updates log their own failures.
+    /// Compatibility entry point for callers that only need success or failure.
     pub async fn verify_files(self: &Rc<Self>) -> bool {
-        if self.is_any_server_running() || self.is_client_running() {
-            return false;
+        self.verify_stages(
+            || {
+                self.deps.steam.clear_steam_cache();
+                Ok(())
+            },
+            |count| self.deps.steam.update_server_instances(count),
+        )
+        .await
+        .succeeded()
+    }
+
+    pub(crate) async fn verify_stages<E: std::fmt::Display>(
+        self: &Rc<Self>,
+        clear_cache: impl FnOnce() -> std::io::Result<()>,
+        install: impl AsyncFnOnce(usize) -> Result<bool, E>,
+    ) -> FileVerification<E> {
+        let Ok(_permit) = self.prelaunch_gate.try_acquire() else { return FileVerification::Busy };
+        if self.is_anything_running_or_starting() || !self.steam_idle() {
+            return FileVerification::Busy;
         }
         info!("Verifying files, clearing caches");
+        if let Err(error) = clear_cache() {
+            error!("Could not clear the Steam cache: {error}");
+            return FileVerification::CacheFailed(error);
+        }
         let steam = &self.deps.steam;
-        steam.clear_steam_cache();
         steam.invalidate_instance_copies(usize::try_from(self.instance_count()).unwrap_or(0));
         steam.clear_mod_details_cache();
-        self.update_servers().await;
-        self.update_all_mods().await;
-        true
+        match self.install_servers(install).await {
+            Err(error) => FileVerification::ServerFailed(Some(error)),
+            Ok(false) => FileVerification::ServerFailed(None),
+            Ok(true) => FileVerification::Finished(self.update_all_mods_report().await),
+        }
     }
 
     /// `UpdateMods()`: every mod of the mod lists chosen for the instances and the client.
@@ -276,18 +298,26 @@ impl Launcher {
                 return true;
             }
         }
+        // A start may use the installed version even if Steam did not update it.
+        self.install_servers(|count| self.deps.steam.update_server_instances(count)).await.is_ok()
+    }
+
+    async fn install_servers<E: std::fmt::Display>(
+        self: &Rc<Self>,
+        install: impl AsyncFnOnce(usize) -> Result<bool, E>,
+    ) -> Result<bool, E> {
         self.wait_for_steam_idle().await;
         info!("Updating servers");
         let (before, after) = self.config(|c| (c.script_before_update.clone(), c.script_after_update.clone()));
         run_script(&before, "", "Before update", SCRIPT_TIMEOUT).await;
         let count = usize::try_from(self.instance_count()).unwrap_or(0);
-        let updated = self.deps.steam.update_server_instances(count).await;
+        let updated = install(count).await;
         run_script(&after, "", "After update", SCRIPT_TIMEOUT).await;
         let updated = match updated {
             Ok(updated) => updated,
             Err(e) => {
                 error!("Failed to update servers: {e}");
-                return false;
+                return Err(e);
             }
         };
         if !self.check_server_update().await || !updated {
@@ -296,7 +326,7 @@ impl Launcher {
         if !updated {
             warn!("Server files could not be updated, the servers start with the installed version");
         }
-        true
+        Ok(updated)
     }
 
     /// Resolve each list once, including defaults and a possible client-only list.
@@ -689,4 +719,61 @@ impl Launcher {
 
 fn join_ids(ids: &[u64]) -> String {
     ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::tests::{Harness, local};
+
+    #[tokio::test]
+    async fn verification_stops_before_updates_when_busy_or_cache_reset_fails() {
+        local(async {
+            let h = Harness::new(1, auto_update_status::NEVER);
+            h.steam.set_status(SteamStatus::UpdatingMods);
+            let install = |count| h.launcher.deps.steam.update_server_instances(count);
+            let busy = h.launcher.verify_stages(|| panic!("must not clear a busy cache"), install).await;
+            assert!(matches!(busy, FileVerification::Busy));
+            h.steam.set_status(SteamStatus::StandBy);
+            let failed = h.launcher.verify_stages(|| Err(std::io::Error::other("locked")), install).await;
+            assert!(matches!(failed, FileVerification::CacheFailed(e) if e.to_string() == "locked"));
+            assert_eq!(h.steam.server_updates(), 0);
+            assert!(h.steam.mod_updates().is_empty());
+            assert!(h.launcher.verify_stages(|| Ok(()), install).await.succeeded());
+            assert_eq!(h.steam.server_updates(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn verification_fails_when_a_mod_fails() {
+        local(async {
+            let h = Harness::new(1, auto_update_status::NEVER);
+            h.save(0, "Main", |_| {});
+            h.mod_list("Mods", &[42]);
+            h.steam.set_mod_update_failures(&[42]);
+            assert!(!h.launcher.verify_files().await);
+            assert_eq!(h.steam.mod_updates(), [vec![42]]);
+            let result =
+                h.launcher.verify_stages(|| Ok(()), |count| h.launcher.deps.steam.update_server_instances(count)).await;
+            let FileVerification::Finished(mods) = result else { panic!("expected mod results") };
+            assert_eq!(mods.failed, [ModUpdateFailure { id: 42, reason: "CDN refused".into() }]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn verification_stops_after_an_incomplete_server_download() {
+        local(async {
+            let h = Harness::new(1, auto_update_status::NEVER);
+            h.save(0, "Main", |_| {});
+            h.mod_list("Mods", &[42]);
+            let result = h.launcher.verify_stages(|| Ok(()), async |_| Ok::<_, String>(false)).await;
+            assert!(matches!(result, FileVerification::ServerFailed(None)));
+            let result = h.launcher.verify_stages(|| Ok(()), async |_| Err("copy failed")).await;
+            assert!(matches!(result, FileVerification::ServerFailed(Some("copy failed"))));
+            assert!(h.steam.mod_updates().is_empty());
+        })
+        .await;
+    }
 }
