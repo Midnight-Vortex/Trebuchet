@@ -35,16 +35,17 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         count_unused(s, ui.ctx());
     }
     let unused = s.toolbox.unused.unwrap_or(0);
+    // The first count is under way: no provisional zero.
+    let first_count = s.toolbox.unused.is_none() && s.toolbox.counting.is_some();
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
+        // Title and button in one row, the explanation below over the whole width (beside the button it ran into it).
         ui.horizontal(|ui| {
             widgets::icon_tile(ui, icon::BROOM, Tone::Warning.color(p), 40.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(l.tr("TrimUnusedMods")).font(theme::semibold(15.5)).color(p.text));
-                ui.label(
-                    RichText::new(l.tf("TrimUnusedModsSub", &[&unused])).font(theme::regular(12.5)).color(p.text_muted),
-                );
-            });
+            ui.label(RichText::new(l.tr("TrimUnusedMods")).font(theme::semibold(16.0)).color(p.text));
+            if first_count {
+                widgets::spinner(ui, 16.0, p.text_muted);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let enabled = unused > 0 && !s.busy.load(std::sync::atomic::Ordering::Relaxed);
                 if widgets::button_enabled(ui, Kind::Danger, Some(icon::TRASH), l.tr("TrimUnusedMods"), enabled)
@@ -54,6 +55,15 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 }
             });
         });
+        if !first_count {
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(l.tf("TrimUnusedModsSub", &[&unused])).font(theme::regular(12.5)).color(p.text_muted),
+                )
+                .wrap(),
+            );
+        }
     });
 }
 

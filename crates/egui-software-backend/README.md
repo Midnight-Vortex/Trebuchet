@@ -28,8 +28,9 @@ Trebuchet uses egui 0.38.
     part of the window invalid (`GetUpdateRect`) and after it was moved, covered or got the focus. Only on Windows:
     elsewhere every frame is still copied as a whole.
   - Texture updates are cleared once applied (egui 0.36 checks that in debug builds).
-- Renderer (`src/lib.rs`): the canvas is put together again when a tile changed (the counter looked at before was
-  never set back); a test compares drawing the changes with drawing everything.
-- Trebuchet turns the `rayon` feature on: primitives and tiles are drawn on every core.
+- The renderer compares raw meshes and clips before pixel conversion. It retains one source mesh per cached
+  primitive and invalidates affected entries on texture updates. Reordered layers dirty their tiles.
+- Window updates copy the composited canvas over a zero background. The public overlay path still alpha blends.
+- Trebuchet enables `rayon`. Small jobs run serially. Large redraws with many objects use per-tile draw lists.
 - Left out: the tests, examples and the `test_render` feature (they need egui_kittest and reference pictures).
 - Formatted with the rustfmt settings of this workspace.

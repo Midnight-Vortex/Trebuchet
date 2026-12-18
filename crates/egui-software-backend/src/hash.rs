@@ -1,39 +1,39 @@
-pub struct Hash32(pub u32);
+use core::hash::{Hash, Hasher};
+use egui::{ClippedPrimitive, Mesh, Rect, epaint::Primitive};
 
-impl Hash32 {
-    #[inline(always)]
-    pub fn new_fnv() -> Self {
-        Hash32(0x811c9dc5) // FNV offset basis
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MeshKey<'a> {
+    pub mesh: &'a Mesh,
+    pub clip_rect: Rect,
+}
 
-    #[inline(always)]
-    pub fn hash_wrap(&mut self, v: u32) {
-        self.hash(v);
-        self.fnv_wrap();
-    }
-
-    #[inline(always)]
-    pub fn hash(&mut self, v: u32) {
-        self.0 ^= hash32(v);
-    }
-
-    #[inline(always)]
-    pub fn fnv_wrap(&mut self) {
-        self.0 = self.0.wrapping_mul(0x01000193); // FNV prime
-    }
-
-    pub fn finalize(&self) -> u32 {
-        self.0
+impl<'a> MeshKey<'a> {
+    pub fn from_job(job: &'a ClippedPrimitive) -> Option<Self> {
+        match &job.primitive {
+            Primitive::Mesh(mesh) if !mesh.vertices.is_empty() && !mesh.indices.is_empty() => {
+                Some(Self { mesh, clip_rect: job.clip_rect })
+            }
+            Primitive::Callback(_) => {
+                #[cfg(feature = "log")]
+                log::error!("egui::epaint::Primitive::Callback(PaintCallback) not supported");
+                None
+            }
+            _ => None,
+        }
     }
 }
 
-#[inline(always)]
-fn hash32(x: u32) -> u32 {
-    // from https://nullprogram.com/blog/2018/07/31/
-    let mut x = x ^ (x >> 16);
-    x = x.overflowing_mul(0x7feb352d).0;
-    x = x ^ (x >> 15);
-    x = x.overflowing_mul(0x846ca68b).0;
-    x = x ^ (x >> 16);
-    x
+impl Hash for MeshKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Sample only for lookup. Equality checks the entire mesh and clip, including on collisions.
+        self.mesh.texture_id.hash(state);
+        self.mesh.indices.len().hash(state);
+        self.mesh.vertices.len().hash(state);
+        for v in [self.mesh.vertices.first(), self.mesh.vertices.last()].into_iter().flatten() {
+            // Equal coordinates include both signs of zero.
+            (v.pos.x + 0.0).to_bits().hash(state);
+            (v.pos.y + 0.0).to_bits().hash(state);
+            v.color.hash(state);
+        }
+    }
 }

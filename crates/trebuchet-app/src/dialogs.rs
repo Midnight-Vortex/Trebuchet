@@ -392,9 +392,12 @@ impl Dialogs {
     pub fn show(&self, ui: &mut Ui, lang: Lang) {
         let Ok(mut queue) = self.queue.lock() else { return };
         // Drop dialogs nobody waits for any more, and closed progress dialogs.
-        queue.retain(
-            |d| !matches!(&d.body, Body::Progress { state, .. } if state.lock().map(|s| s.closed).unwrap_or(true)),
-        );
+        queue.retain(|d| match &d.body {
+            Body::Progress { state, .. } => !state.lock().map(|s| s.closed).unwrap_or(true),
+            // An update question whose asker gave up waiting (no answer in time).
+            Body::Update { reply: Some(reply), .. } => !reply.is_closed(),
+            _ => true,
+        });
         let Some(dialog) = queue.front_mut() else { return };
         let p = Palette::current(ui.ctx());
         let done = egui::Modal::new(egui::Id::unique("trebuchet-dialog"))
@@ -752,7 +755,7 @@ fn body(ui: &mut Ui, d: &mut Pending, lang: Lang) -> bool {
             }
             if !detail.is_empty() {
                 ui.add(
-                    egui::Label::new(RichText::new(detail).font(theme::regular(12.0)).color(p.text_faint)).truncate(),
+                    egui::Label::new(RichText::new(detail).font(theme::regular(12.0)).color(p.text_muted)).truncate(),
                 );
             }
             if let Some(token) = cancel {
@@ -1047,6 +1050,19 @@ mod tests {
             let drawn = dialog_height(&ctx, &dialogs, vec2(960.0, height), 5);
             assert!(drawn <= height, "{drawn} in a window {height} high");
         }
+    }
+
+    // At the start the update question holds the servers for 10 minutes only; then it counts as "Later" and the
+    // dialog must not stay open over the panels.
+    #[test]
+    fn an_update_question_nobody_waits_for_any_more_closes() {
+        let (ctx, dialogs) = headless();
+        let (reply, asker) = oneshot::channel();
+        dialogs.push("Neue Version", "", Body::Update { notes: String::new(), reply: Some(reply) });
+        assert!(dialog_height(&ctx, &dialogs, vec2(960.0, 800.0), 2) > 0.0, "shown while asked");
+        drop(asker);
+        dialog_height(&ctx, &dialogs, vec2(960.0, 800.0), 1);
+        assert!(dialogs.queue.lock().unwrap().is_empty(), "closed once the answer is no longer awaited");
     }
 
     #[test]

@@ -132,6 +132,9 @@ async fn start_steps(
 const UPDATE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// After "Later", the same version is offered again only after this time (a newer one at once).
 const UPDATE_REMIND_AFTER: std::time::Duration = std::time::Duration::from_secs(12 * 60 * 60);
+/// The update question at the start holds the servers that start on their own; unanswered this long, it counts as
+/// "Later" and they start (a server PC that restarted at night is not left without servers).
+const START_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// A version the user put off with "Later", and when.
 type Declined = (trebuchet_support::update::AppVersion, std::time::Instant);
@@ -153,7 +156,8 @@ async fn update_on_start(dialogs: &Dialogs, cx: &Context, later: &mut Option<Dec
     let Some(update) = trebuchet_support::update::check_for_update_on_start(&updater, current).await else {
         return false;
     };
-    if offer_update(dialogs, cx, &updater, &update).await {
+    let held = cx.catapult_hold.load(std::sync::atomic::Ordering::SeqCst);
+    if offer_update(dialogs, cx, &updater, &update, held.then_some(START_ANSWER_TIMEOUT)).await {
         return true;
     }
     *later = Some((update.version, std::time::Instant::now()));
@@ -173,7 +177,7 @@ async fn watch_for_updates(dialogs: &Dialogs, cx: &Context, mut later: Option<De
         if !should_offer(later, update.version, std::time::Instant::now()) {
             continue;
         }
-        if offer_update(dialogs, cx, &updater, &update).await {
+        if offer_update(dialogs, cx, &updater, &update, None).await {
             return;
         }
         later = Some((update.version, std::time::Instant::now()));
@@ -190,27 +194,51 @@ fn should_offer(
 }
 
 /// Asks with the notes of `update` ("Install" or "Later"); accepted, downloads the setup with progress and starts it.
-/// `true`: the setup runs and Trebuchet closes for it.
+/// `true`: the setup runs and Trebuchet closes for it. Unanswered within `answer_within`, the question closes as
+/// "Later".
 async fn offer_update(
     dialogs: &Dialogs,
     cx: &Context,
     updater: &trebuchet_support::update::GithubUpdater<trebuchet_support::update::ReqwestTransport>,
     update: &trebuchet_support::update::UpdateInfo,
+    answer_within: Option<std::time::Duration>,
 ) -> bool {
     use trebuchet_support::update::download_and_start_installer;
     let l = cx.lang;
     let title = l.tf("OnBoardingUpdate", &[&update.version]);
     // The setup does not start Trebuchet again (see installer/trebuchet.iss); servers keep running and are attached
     // again at the next start.
-    let text = l.t(
-        "Trebuchet schließt sich dafür. Laufende Server laufen weiter; starte Trebuchet danach wieder.",
-        "Trebuchet closes for it. Running servers keep running; start Trebuchet again afterwards.",
-    );
+    let mut text = l
+        .t(
+            "Trebuchet schließt sich dafür. Laufende Server laufen weiter; starte Trebuchet danach wieder.",
+            "Trebuchet closes for it. Running servers keep running; start Trebuchet again afterwards.",
+        )
+        .to_owned();
+    if let Some(within) = answer_within {
+        let minutes = within.as_secs() / 60;
+        text.push(' ');
+        text.push_str(&match l {
+            Lang::De => format!(
+                "Server mit automatischem Start warten auf die Antwort; ohne Antwort gilt nach {minutes} Minuten „Später“."
+            ),
+            Lang::En | Lang::Fr => format!(
+                "Servers that start on their own wait for the answer; unanswered, it counts as \"Later\" after {minutes} minutes."
+            ),
+        });
+    }
     // In the log of the consoles (next to the starts and stops of the servers) and in the audit channel of the bot.
     let running = env!("CARGO_PKG_VERSION");
     tracing::info!("Trebuchet {} is available (running {running}), asking to install it", update.version);
     let _ = cx.events.send(AppEvent::UpdateOffered { version: update.version.to_string(), running: running.into() });
-    if !dialogs.update(title.clone(), text, update.body.clone()).await {
+    let asked = dialogs.update(title.clone(), text, update.body.clone());
+    let install = match answer_within {
+        Some(within) => tokio::time::timeout(within, asked).await.unwrap_or_else(|_| {
+            tracing::info!("No answer to the update question within {} minutes", within.as_secs() / 60);
+            false
+        }),
+        None => asked.await,
+    };
+    if !install {
         tracing::info!("The update to Trebuchet {} was put off", update.version);
         return false;
     }

@@ -98,8 +98,10 @@ pub struct Palette {
     pub text_faint: Color32,
     /// Elixir red.
     pub accent: Color32,
-    pub accent_hover: Color32,
     pub on_accent: Color32,
+    /// Fill of the primary button: dark enough for on_accent text (WCAG AA), darker again under the pointer.
+    pub primary: Color32,
+    pub primary_hover: Color32,
     pub success: Color32,
     pub warning: Color32,
     pub info: Color32,
@@ -126,8 +128,9 @@ impl Palette {
         text_muted: Color32::from_rgb(0xA8, 0x9F, 0x95),
         text_faint: Color32::from_rgb(0x6F, 0x68, 0x61),
         accent: Color32::from_rgb(0xE2, 0x4B, 0x3B),
-        accent_hover: Color32::from_rgb(0xF0, 0x60, 0x4F),
         on_accent: Color32::from_rgb(0xFF, 0xF7, 0xF4),
+        primary: Color32::from_rgb(0xC8, 0x39, 0x2A),
+        primary_hover: Color32::from_rgb(0xB0, 0x32, 0x24),
         success: Color32::from_rgb(0x45, 0xC4, 0x84),
         warning: Color32::from_rgb(0xEA, 0xAA, 0x3D),
         info: Color32::from_rgb(0x5C, 0xA4, 0xF2),
@@ -152,8 +155,9 @@ impl Palette {
         text_muted: Color32::from_rgb(0x6A, 0x61, 0x57),
         text_faint: Color32::from_rgb(0x9C, 0x92, 0x86),
         accent: Color32::from_rgb(0xBB, 0x31, 0x20),
-        accent_hover: Color32::from_rgb(0xA3, 0x29, 0x1A),
         on_accent: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        primary: Color32::from_rgb(0xBB, 0x31, 0x20),
+        primary_hover: Color32::from_rgb(0xA3, 0x29, 0x1A),
         success: Color32::from_rgb(0x1E, 0x8A, 0x54),
         warning: Color32::from_rgb(0xA9, 0x6B, 0x00),
         info: Color32::from_rgb(0x25, 0x63, 0xB8),
@@ -165,7 +169,8 @@ impl Palette {
             offset: [0, 4],
             blur: 18,
             spread: 0,
-            color: Color32::from_rgba_premultiplied(60, 40, 10, 18),
+            // Premultiplied: rgb(60, 40, 10) at alpha 18. Channels above the alpha would add light (a yellow seam).
+            color: Color32::from_rgba_premultiplied(4, 3, 1, 18),
         },
         console_bg: Color32::from_rgb(0xFB, 0xF8, 0xF2),
     };

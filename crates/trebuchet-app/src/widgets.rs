@@ -103,13 +103,38 @@ pub fn hue_color(seed: u64, shift: f32, saturation: f32, value: f32) -> Color32 
 /// A card: the basic surface of every panel.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let p = Palette::current(ui.ctx());
+    // Without the shadow a card barely stands off the background: its edge carries it instead.
+    let edge = if crate::window::low_effects() { p.border_strong } else { p.border };
     Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(1.0, edge))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(18))
-        .shadow(if crate::window::low_effects() { egui::Shadow::NONE } else { p.card_shadow })
+        .shadow(shadow_or_none(p.card_shadow))
         .show(ui, add)
+}
+
+/// A shadow, or none where effects rest (drawn by the CPU, big blurred areas are the dearest thing to draw).
+pub fn shadow_or_none(shadow: egui::Shadow) -> egui::Shadow {
+    if crate::window::low_effects() { egui::Shadow::NONE } else { shadow }
+}
+
+/// Text in the color of a state, mixed toward the text color so it stays readable on its soft background.
+pub fn tone_text(p: &Palette, color: Color32) -> Color32 {
+    lerp_color(color, p.text, if p.dark { 0.2 } else { 0.45 })
+}
+
+/// The ring of the widget that has the keyboard focus.
+pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
+    if response.has_focus() {
+        let p = Palette::current(ui.ctx());
+        ui.painter().rect_stroke(
+            rect.expand(2.5),
+            CornerRadius::same(radius.saturating_add(3)),
+            Stroke::new(1.5, p.accent),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 /// A card with a colored edge on the left, like the status bar of the original mod rows.
@@ -152,7 +177,7 @@ pub fn section_header(ui: &mut Ui, title: &str, subtitle: Option<&str>, actions:
 pub fn caps(ui: &mut Ui, text: &str) -> Response {
     let p = Palette::current(ui.ctx());
     ui.label(
-        RichText::new(text.to_uppercase()).font(theme::semibold(10.5)).color(p.text_faint).extra_letter_spacing(0.8),
+        RichText::new(text.to_uppercase()).font(theme::semibold(10.5)).color(p.text_muted).extra_letter_spacing(0.8),
     )
 }
 
@@ -189,7 +214,9 @@ pub fn button_enabled(ui: &mut Ui, kind: Kind, glyph: Option<&str>, text: &str, 
         Some(g) => format!("{g}  {text}"),
         None => text.to_owned(),
     };
-    let font = theme::semibold(13.5);
+    // A lone icon in the size of the icon grid, not of the text beside it.
+    let font =
+        if text.is_empty() && glyph.is_some() { egui::FontId::proportional(17.0) } else { theme::semibold(13.5) };
     let galley = ui.painter().layout_no_wrap(label, font, Color32::PLACEHOLDER);
     let pad = if text.is_empty() { vec2(9.0, 8.0) } else { vec2(14.0, 8.0) };
     let size = vec2((galley.size().x + pad.x * 2.0).max(34.0), 34.0);
@@ -199,19 +226,21 @@ pub fn button_enabled(ui: &mut Ui, kind: Kind, glyph: Option<&str>, text: &str, 
         let hovered = enabled && response.hovered();
         let pressed = enabled && response.is_pointer_button_down_on();
         let (fill, stroke, fg) = match kind {
-            Kind::Primary => (if hovered { p.accent_hover } else { p.accent }, Stroke::NONE, p.on_accent),
+            Kind::Primary => (if hovered { p.primary_hover } else { p.primary }, Stroke::NONE, p.on_accent),
             Kind::Secondary => (
                 if hovered { p.raised } else { p.well },
                 Stroke::new(1.0, if hovered { p.border_strong } else { p.border }),
                 p.text,
             ),
             Kind::Ghost => (if hovered { p.raised } else { Color32::TRANSPARENT }, Stroke::NONE, p.text_muted),
-            Kind::Danger => (if hovered { tint(p.danger, 0.26) } else { p.soft(p.danger) }, Stroke::NONE, p.danger),
+            Kind::Danger => {
+                (if hovered { tint(p.danger, 0.26) } else { p.soft(p.danger) }, Stroke::NONE, tone_text(p, p.danger))
+            }
         };
         let rect = if pressed { rect.shrink(0.5) } else { rect };
         let alpha = if enabled { 1.0 } else { 0.4 };
         let painter = ui.painter();
-        if kind == Kind::Primary && enabled {
+        if kind == Kind::Primary && enabled && !crate::window::low_effects() {
             // A faint glow under the primary action: the elixir shines.
             painter.rect_filled(
                 rect.translate(vec2(0.0, 2.0)).expand(1.0),
@@ -222,6 +251,7 @@ pub fn button_enabled(ui: &mut Ui, kind: Kind, glyph: Option<&str>, text: &str, 
         painter.rect(rect, CornerRadius::same(9), tint(fill, alpha), stroke, StrokeKind::Inside);
         let fg = if kind == Kind::Ghost && hovered { p.text } else { fg };
         painter.galley(rect.center() - galley.size() / 2.0, galley, tint(fg, alpha));
+        focus_ring(ui, &response, rect, 9);
     }
     if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
@@ -269,12 +299,19 @@ pub fn animate(ctx: &egui::Context) {
     ctx.request_repaint_after(std::time::Duration::from_millis(if moving { 66 } else { 1000 }));
 }
 
+/// The time of a small movement (a switch, a segment): none where effects rest, the target is drawn at once.
+pub fn motion_time(seconds: f32) -> f32 {
+    if crate::window::low_effects() { 0.0 } else { seconds }
+}
+
 /// A turning arc for work under way, at the pace of [`animate`] (egui's spinner draws as often as the screen
 /// refreshes).
 pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let turn = ui.input(|i| i.time) as f32 * std::f32::consts::TAU * 0.8;
+        // Where effects rest the arc stands still: it shows the work, the next change of state redraws it.
+        let still = crate::window::low_effects();
+        let turn = if still { 0.0 } else { ui.input(|i| i.time) as f32 * std::f32::consts::TAU * 0.8 };
         let radius = size / 2.0 - 1.5;
         let points: Vec<Pos2> = (0..=24)
             .map(|i| {
@@ -283,7 +320,9 @@ pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
             })
             .collect();
         ui.painter().add(egui::Shape::line(points, Stroke::new(2.0, color)));
-        animate(ui.ctx());
+        if !still {
+            animate(ui.ctx());
+        }
     }
     response
 }
@@ -292,20 +331,20 @@ pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
 pub fn pill(ui: &mut Ui, tone: Tone, text: &str, pulse: bool) -> Response {
     let p = Palette::current(ui.ctx());
     let color = tone.color(p);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::semibold(12.0), color);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::semibold(12.0), tone_text(p, color));
     let size = vec2(galley.size().x + 30.0, 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(12), p.soft(color));
     let dot = pos2(rect.left() + 13.0, rect.center().y);
-    if pulse {
+    if pulse && !crate::window::low_effects() {
         let t = ui.input(|i| i.time) as f32;
         let wave = (t * 3.0).sin() * 0.5 + 0.5;
         painter.circle_filled(dot, 3.5 + wave * 3.5, tint(color, 0.35 * (1.0 - wave)));
         animate(ui.ctx());
     }
     painter.circle_filled(dot, 3.5, color);
-    painter.galley(pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    painter.galley(pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, Color32::PLACEHOLDER);
     response
 }
 
@@ -313,10 +352,10 @@ pub fn pill(ui: &mut Ui, tone: Tone, text: &str, pulse: bool) -> Response {
 pub fn chip(ui: &mut Ui, tone: Tone, text: &str) -> Response {
     let p = Palette::current(ui.ctx());
     let color = tone.color(p);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::semibold(11.0), color);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::semibold(11.0), tone_text(p, color));
     let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(14.0, 6.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(6), p.soft(color));
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, Color32::PLACEHOLDER);
     response
 }
 
@@ -328,7 +367,11 @@ pub fn progress(ui: &mut Ui, value: f32, color: Color32, width: f32) -> Response
     painter.rect_filled(rect, CornerRadius::same(3), p.well);
     let fill = Rect::from_min_size(rect.min, vec2(rect.width() * value.clamp(0.0, 1.0), rect.height()));
     if fill.width() > 0.5 {
-        rounded_gradient(painter, fill, 3.0, tint(color, 0.75), color);
+        if crate::window::low_effects() {
+            painter.rect_filled(fill, CornerRadius::same(3), color);
+        } else {
+            rounded_gradient(painter, fill, 3.0, tint(color, 0.75), color);
+        }
     }
     response
 }
@@ -341,13 +384,14 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
         *on = !*on;
         response.mark_changed();
     }
-    let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.15);
+    let t = ui.ctx().animate_bool_with_time(response.id, *on, motion_time(0.15));
     let painter = ui.painter();
     let track = lerp_color(p.border_strong, p.accent, t);
     painter.rect_filled(rect, CornerRadius::same(11), track);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
     painter.circle_filled(pos2(x, rect.center().y + 0.5), 8.5, Color32::from_black_alpha(40));
     painter.circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
+    focus_ring(ui, &response, rect, 11);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -385,8 +429,8 @@ pub fn segmented(
     }
     let id = ui.scope_id().with(id);
     let target = slots[(*selected).min(slots.len() - 1)];
-    let left = ui.ctx().animate_value_with_time(id.with("x"), target.left(), 0.15);
-    let width = ui.ctx().animate_value_with_time(id.with("w"), target.width(), 0.15);
+    let left = ui.ctx().animate_value_with_time(id.with("x"), target.left(), motion_time(0.15));
+    let width = ui.ctx().animate_value_with_time(id.with("w"), target.width(), motion_time(0.15));
     let knob = Rect::from_min_size(pos2(left, target.top()), vec2(width, target.height()));
     painter.rect_filled(
         knob.translate(vec2(0.0, 1.0)),
@@ -409,6 +453,7 @@ pub fn segmented(
             p.text_muted
         };
         painter.galley(slot.center() - galley.size() / 2.0, galley, color);
+        focus_ring(ui, &r, *slot, 8);
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -419,7 +464,7 @@ pub fn segmented(
 /// A search field with a magnifier.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let p = Palette::current(ui.ctx());
-    Frame::new()
+    let shown = Frame::new()
         .fill(p.well)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(9))
@@ -427,17 +472,25 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
         .show(ui, |ui| {
             ui.set_height(32.0);
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(icon::MAGNIFYING_GLASS).size(15.0).color(p.text_faint));
+                ui.label(RichText::new(icon::MAGNIFYING_GLASS).size(15.0).color(p.text_muted));
+                // The text row centered on the axis of the magnifier, not the whole field of the editor.
                 ui.add(
                     egui::TextEdit::singleline(text)
-                        .hint_text(RichText::new(hint).color(p.text_faint))
+                        .hint_text(RichText::new(hint).color(p.text_muted))
                         .frame(Frame::NONE)
+                        .margin(Margin::symmetric(0, 0))
+                        .align(Align2::LEFT_CENTER)
+                        .min_size(vec2(0.0, 32.0))
                         .desired_width(width - 40.0),
                 )
             })
             .inner
-        })
-        .inner
+        });
+    let response = shown.inner;
+    if response.has_focus() {
+        ui.painter().rect_stroke(shown.response.rect, 9.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    }
+    response
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -465,7 +518,11 @@ pub fn stat_tile(ui: &mut Ui, glyph: &str, tone: Tone, label: &str, value: &str,
 pub fn icon_tile(ui: &mut Ui, glyph: &str, color: Color32, size: f32) -> Response {
     let p = Palette::current(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    rounded_gradient(ui.painter(), rect, size * 0.28, tint(color, if p.dark { 0.26 } else { 0.20 }), p.soft(color));
+    if crate::window::low_effects() {
+        ui.painter().rect_filled(rect, size * 0.28, p.soft(color));
+    } else {
+        rounded_gradient(ui.painter(), rect, size * 0.28, tint(color, if p.dark { 0.26 } else { 0.20 }), p.soft(color));
+    }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(size * 0.5), color);
     response
 }
@@ -544,14 +601,35 @@ pub fn mod_picture(ui: &mut Ui, texture: &egui::TextureHandle, size: f32) -> Res
     response
 }
 
+/// The large icon of an empty state on its soft glow (no glow where effects rest).
+fn empty_icon(ui: &mut Ui, glyph: &str, color: Color32) {
+    let p = Palette::current(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::hover());
+    if !crate::window::low_effects() {
+        radial_glow(ui.painter(), rect.center(), 60.0, tint(color, if p.dark { 0.22 } else { 0.16 }));
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(46.0), color);
+}
+
+/// An empty state in the color of a state (a search that went wrong shows as a warning).
+pub fn empty_state_toned(ui: &mut Ui, tone: Tone, glyph: &str, title: &str, text: &str) {
+    let p = Palette::current(ui.ctx());
+    ui.vertical_centered(|ui| {
+        ui.add_space(36.0);
+        empty_icon(ui, glyph, tone.color(p));
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).font(theme::bold(20.0)).color(p.text));
+        ui.add_space(2.0);
+        ui.label(RichText::new(text).font(theme::regular(13.5)).color(p.text_muted));
+    });
+}
+
 /// An empty state: a large icon, a title and a text, centered.
 pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, text: &str, bullets: &[&str]) {
     let p = Palette::current(ui.ctx());
     ui.vertical_centered(|ui| {
         ui.add_space(36.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::hover());
-        radial_glow(ui.painter(), rect.center(), 60.0, tint(p.accent, if p.dark { 0.22 } else { 0.16 }));
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(46.0), p.accent);
+        empty_icon(ui, glyph, p.accent);
         ui.add_space(6.0);
         ui.label(RichText::new(title).font(theme::bold(20.0)).color(p.text));
         ui.add_space(2.0);

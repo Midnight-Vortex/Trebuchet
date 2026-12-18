@@ -17,7 +17,8 @@ use trebuchet_steam::BackendKind;
 
 pub fn show(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::current(ui.ctx());
-    ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
+    // The gap between the columns; the gaps inside the cards stay those of the theme.
+    ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
     problems(ui, s);
     if ui.available_width() > 1180.0 {
         ui.columns(2, |cols| {

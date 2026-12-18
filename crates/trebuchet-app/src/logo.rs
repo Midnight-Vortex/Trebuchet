@@ -23,7 +23,11 @@ pub fn paint_flask(painter: &egui::Painter, rect: Rect, p: &Palette, level: f32,
     let center = at(256.0, 322.0);
     let (body, inner) = (128.0 * k, 115.0 * k);
 
-    radial_glow(painter, center, 200.0 * k, tint(p.accent, if p.dark { 0.42 } else { 0.24 }));
+    // Bubbles and glint move only while something is under way, and not where effects rest.
+    let time = if busy && !crate::window::low_effects() { time } else { 0.0 };
+    if !crate::window::low_effects() {
+        radial_glow(painter, center, 200.0 * k, tint(p.accent, if p.dark { 0.42 } else { 0.24 }));
+    }
 
     // Glass.
     let glass =

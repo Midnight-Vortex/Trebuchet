@@ -76,13 +76,16 @@ Widgets benutzen nur diese Tokens, nie feste Farben.
 | `well` | `#131211` | `#F0EADF` | Eingaben, Schienen, versenkte Flächen |
 | `raised` | `#292623` | `#FFFFFF` | Hover, Popups, gewähltes Segment |
 | `border` / `border_strong` | `#2E2A27` / `#413C37` | `#E3DACB` / `#CFC3AF` | Linien |
-| `text` / `text_muted` / `text_faint` | `#EFE9E1` / `#A89F95` / `#6F6861` | `#24201B` / `#6A6157` / `#9C9286` | Text in drei Stufen |
+| `text` / `text_muted` / `text_faint` | `#EFE9E1` / `#A89F95` / `#6F6861` | `#24201B` / `#6A6157` / `#9C9286` | Text in drei Stufen; `text_faint` nur für Deko, nie für lesbare Angaben (Kontrast unter 4,5:1) |
 | `accent` | `#E24B3B` | `#BB3120` | Elixier-Rot (Original `TRedBase #c42b1c`), Hauptaktionen, Auswahl |
+| `primary` / `primary_hover` | `#C8392A` / `#B03224` | `#BB3120` / `#A3291A` | Fläche der Hauptaktion: Schrift `on_accent` erreicht 4,5:1 (WCAG AA) |
 | `success` | `#45C484` | `#1E8A54` | Online, aktuell |
 | `warning` | `#EAAA3D` | `#A96B00` | Startet, Countdown, Update verfügbar |
 | `info` | `#5CA4F2` | `#2563B8` | Spieler, Hinweise, verschoben |
 | `danger` | `#F2554A` | `#C42B1C` | Abgestürzt, fehlt, Beenden |
 | `purple` | `#A97CE8` | `#7B40BF` | Beschädigt (wie `TPurple` im Original) |
+
+Text in Statusfarbe (Plaketten, Chips, Gefahr-Knopf) wird über `widgets::tone_text` zur Textfarbe hin gemischt, damit er auf der getönten Fläche lesbar bleibt. Ohne Grafikkarte (`low_effects`) entfallen Schatten, Glows und Verläufe, Karten bekommen `border_strong` als Rand, Bewegungen ruhen.
 
 Die Status-Farben sind dieselben wie in den Discord-Statusnachrichten des Originals (grün online, gelb startet/stoppt,
 blau verschoben, rot gestoppt/abgestürzt).

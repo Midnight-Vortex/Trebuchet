@@ -48,6 +48,8 @@ pub fn section(ui: &mut Ui, glyph: &str, tone: Tone, title: &str, add: impl FnOn
     let p = Palette::current(ui.ctx());
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
+        // The grid of the theme, whatever gaps the panel around uses (the same columns in every panel).
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
         ui.horizontal(|ui| {
             widgets::icon_tile(ui, glyph, tone.color(p), 34.0);
             ui.label(RichText::new(title).font(theme::semibold(16.0)).color(p.text));
@@ -57,6 +59,62 @@ pub fn section(ui: &mut Ui, glyph: &str, tone: Tone, title: &str, add: impl FnOn
         add(ui);
     });
     ui.add_space(14.0);
+}
+
+/// Lines of help are read up to about 85 characters wide.
+const DESCRIPTION_WIDTH: f32 = 560.0;
+
+/// The help of a row: its first sentence; a longer text opens with "More" (the effect stays in view, the details
+/// follow on demand). Warnings in the first sentence are seen at once.
+fn description(ui: &mut Ui, lang: Lang, title: &str, text: &str) {
+    let p = Palette::current(ui.ctx());
+    let (lead, rest) = split_first_sentence(text);
+    let id = ui.scope_id().with(("more", title));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let width = ui.available_width().min(DESCRIPTION_WIDTH);
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        let shown = if open || rest.is_empty() { text } else { lead };
+        // Lines a little apart: several lines of 12 px text set tight read as a block.
+        ui.add(
+            egui::Label::new(
+                RichText::new(shown).font(theme::regular(12.0)).line_height(Some(16.0)).color(p.text_muted),
+            )
+            .wrap(),
+        );
+        if !rest.is_empty() {
+            let label = if open { lang.t("Weniger", "Less") } else { lang.t("Mehr", "More") };
+            let glyph = if open { icon::CARET_UP } else { icon::CARET_DOWN };
+            let link = ui.add(
+                egui::Label::new(RichText::new(format!("{glyph} {label}")).font(theme::semibold(12.0)).color(p.accent))
+                    .sense(egui::Sense::click()),
+            );
+            if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(id, open));
+            }
+        }
+    });
+}
+
+/// The first sentence of a help text and what follows (empty when the text is one sentence or short).
+fn split_first_sentence(text: &str) -> (&str, &str) {
+    // Up to here a text is read whole; a rest shorter than a line is shown with it.
+    const SHORT: usize = 240;
+    const SHORT_REST: usize = 80;
+    if text.chars().count() <= SHORT {
+        return (text, "");
+    }
+    let end = text.char_indices().find_map(|(i, c)| {
+        let after = &text[i + c.len_utf8()..];
+        (matches!(c, '.' | '!' | '?' | '\n') && (after.starts_with(char::is_whitespace) || after.is_empty()))
+            .then_some(i + c.len_utf8())
+    });
+    match end {
+        Some(end) if text[end..].trim().chars().count() >= SHORT_REST => {
+            (text[..end].trim_end(), text[end..].trim_start())
+        }
+        _ => (text, ""),
+    }
 }
 
 /// One row: title column, control, description, reset. Returns `(changed, reset clicked)` of the content.
@@ -106,7 +164,7 @@ fn row(ui: &mut Ui, lang: Lang, f: Field<'_>, is_default: bool, content: impl Fn
                 });
             });
             if !f.description.is_empty() {
-                ui.label(RichText::new(f.description).font(theme::regular(12.0)).color(p.text_muted));
+                description(ui, lang, f.title, f.description);
             }
         });
     });
@@ -513,6 +571,17 @@ pub fn title(ui: &mut Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_help_opens_with_its_first_sentence() {
+        assert_eq!(split_first_sentence("Short. Two."), ("Short. Two.", ""), "short texts stay whole");
+        let long = format!("Mounts the mods in place. {}", "Details follow here. ".repeat(12));
+        let (lead, rest) = split_first_sentence(&long);
+        assert_eq!(lead, "Mounts the mods in place.");
+        assert!(rest.starts_with("Details"));
+        let version = format!("Needs version 3.1 or later {}", "x".repeat(250));
+        assert_eq!(split_first_sentence(&version), (version.as_str(), ""), "a dot inside a number ends nothing");
+    }
 
     #[test]
     fn reset_restores_the_default() {

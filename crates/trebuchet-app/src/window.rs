@@ -13,6 +13,7 @@
 
 use egui_software_backend::{SoftwareBackend, SoftwareBackendAppConfiguration};
 use std::sync::atomic::{AtomicBool, Ordering};
+use trebuchet_support::restart::SOFTWARE_FALLBACK_ARG;
 
 /// What a window shows: called for every frame, whatever draws it.
 pub trait WindowApp {
@@ -111,15 +112,35 @@ enum Renderer {
     Software,
 }
 
-/// Which renderer, from `--renderer` of this process or `TREBUCHET_RENDERER`.
-fn renderer_from(args: &[String], env: Option<String>) -> Option<Renderer> {
-    let from_args = args.iter().position(|a| a == "--renderer").and_then(|i| args.get(i + 1)).cloned();
-    let name = from_args.or(env)?;
+fn parse_renderer(name: &str) -> Option<Renderer> {
     match name.trim().to_ascii_lowercase().as_str() {
         "software" | "cpu" | "soft" => Some(Renderer::Software),
         "glow" | "opengl" | "gl" => Some(Renderer::OpenGl),
         _ => None,
     }
+}
+
+/// A valid command-line choice takes priority over the environment.
+fn renderer_from(args: &[String], env: Option<&str>) -> Option<(Renderer, &'static str)> {
+    let value = args.iter().position(|a| a == "--renderer").and_then(|i| args.get(i + 1));
+    if let Some(renderer) = value.and_then(|name| parse_renderer(name)) {
+        return Some((renderer, "--renderer"));
+    }
+    Some((parse_renderer(env?)?, "TREBUCHET_RENDERER"))
+}
+
+/// Passed through the window callers so main can end the session before spawning the child.
+#[derive(Debug)]
+pub(crate) struct RetrySoftware;
+
+impl std::fmt::Display for RetrySoftware {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Automatic OpenGL startup failed")
+    }
+}
+
+fn retry_glow_error(forced: Option<Renderer>, app_created: bool, already_retried: bool) -> bool {
+    forced.is_none() && !app_created && !already_retried
 }
 
 /// The renderer of this start: the one asked for, else OpenGL when the computer has a usable one, else the CPU.
@@ -165,30 +186,52 @@ pub fn run(
     mut make: impl FnMut(&egui::Context) -> Box<dyn WindowApp>,
 ) -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let forced = renderer_from(&args, std::env::var("TREBUCHET_RENDERER").ok());
+    let retried = args.iter().any(|arg| arg == SOFTWARE_FALLBACK_ARG);
+    let choice = renderer_from(&args, std::env::var("TREBUCHET_RENDERER").ok().as_deref());
+    let forced = choice.map(|(renderer, _)| renderer);
     let renderer = choose(forced, || {
         let opengl = trebuchet_os::graphics::opengl();
-        tracing::info!("OpenGL of this computer: {opengl}");
+        tracing::info!("Automatic renderer probe: {opengl}");
         opengl.usable()
     });
+    let reason = match (choice, renderer) {
+        (Some(_), Renderer::Software) if retried => "retry after automatic OpenGL startup failed",
+        (Some((_, source)), _) => source,
+        (None, Renderer::OpenGl) => "usable OpenGL",
+        (None, Renderer::Software) => "no usable OpenGL",
+    };
+    tracing::info!("Renderer for {app_name}: {renderer:?} ({reason})");
     match renderer {
         Renderer::OpenGl => {
             let native = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
-            eframe::run_native(app_name, native, Box::new(|cc| Ok(Box::new(EframeApp(make(&cc.egui_ctx)))))).map_err(
-                |e| {
-                    anyhow::anyhow!(
-                        "Trebuchet could not open its window with OpenGL: {e}\n\nStart it with \"--renderer \
-                         software\" to draw without a graphics card."
-                    )
-                },
-            )
+            let mut app_created = false;
+            let result = eframe::run_native(
+                app_name,
+                native,
+                Box::new(|cc| {
+                    // The window and GL context exist now. Building the app may already start servers.
+                    app_created = true;
+                    Ok(Box::new(EframeApp(make(&cc.egui_ctx))))
+                }),
+            );
+            result.map_err(|e| {
+                let error = anyhow::anyhow!(
+                    "Trebuchet could not open its window with OpenGL: {e}\n\nStart it with \"--renderer \
+                     software\" to draw without a graphics card."
+                );
+                if retry_glow_error(forced, app_created, retried) {
+                    tracing::warn!("OpenGL startup failed, retrying once with software rendering: {e}");
+                    error.context(RetrySoftware)
+                } else {
+                    tracing::error!("OpenGL window failed: {e}");
+                    error
+                }
+            })
         }
         Renderer::Software => {
             SOFTWARE.store(true, Ordering::Relaxed);
             let cores = std::thread::available_parallelism().map_or(1, usize::from);
-            tracing::info!(
-                "The window is drawn by the CPU on {cores} cores (no usable OpenGL): effects and animations are reduced"
-            );
+            tracing::info!("Software rendering on {cores} cores, reduced effects: {}", low_effects());
             let config = SoftwareBackendAppConfiguration::new().viewport_builder(viewport);
             egui_software_backend::run_app_with_software_backend(config, |ctx| SoftwareApp(make(&ctx)))
                 .map_err(|e| anyhow::anyhow!("Trebuchet could not open its window (drawn by the CPU): {e}"))
@@ -206,11 +249,32 @@ mod tests {
         assert_eq!(choose(None, || false), Renderer::Software);
         // Asked for: the computer is not looked at.
         assert_eq!(choose(Some(Renderer::Software), || panic!("not probed")), Renderer::Software);
+        assert_eq!(choose(Some(Renderer::OpenGl), || panic!("not probed")), Renderer::OpenGl);
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(renderer_from(&args(&["--renderer", "Software"]), None), Some(Renderer::Software));
-        assert_eq!(renderer_from(&args(&["--renderer", "opengl"]), Some("software".into())), Some(Renderer::OpenGl));
-        assert_eq!(renderer_from(&args(&[]), Some("cpu".into())), Some(Renderer::Software));
-        assert_eq!(renderer_from(&args(&[]), Some("nonsense".into())), None);
+        assert_eq!(renderer_from(&args(&["--renderer", "Software"]), None), Some((Renderer::Software, "--renderer")));
+        assert_eq!(
+            renderer_from(&args(&["--renderer", "opengl"]), Some("software")),
+            Some((Renderer::OpenGl, "--renderer"))
+        );
+        assert_eq!(renderer_from(&[], Some("cpu")), Some((Renderer::Software, "TREBUCHET_RENDERER")));
+        assert_eq!(renderer_from(&[], Some("nonsense")), None);
+    }
+
+    #[test]
+    fn only_a_first_automatic_glow_startup_error_is_retried() {
+        assert!(retry_glow_error(None, false, false));
+        assert!(!retry_glow_error(None, true, false));
+        assert!(!retry_glow_error(None, false, true));
+        let cli = ["--renderer", "gl"].map(String::from);
+        let invalid = ["--renderer", "unknown"].map(String::from);
+        for (args, env) in [(&cli[..], None), (&[][..], Some("opengl")), (&invalid[..], Some("glow"))] {
+            let (forced, _) = renderer_from(args, env).unwrap();
+            assert_eq!(forced, Renderer::OpenGl);
+            assert!(!retry_glow_error(Some(forced), false, false));
+        }
+        let retry = trebuchet_support::restart::software_restart_arguments(&invalid);
+        assert_eq!(renderer_from(&retry, None), Some((Renderer::Software, "--renderer")));
+        assert!(!retry_glow_error(Some(Renderer::Software), false, true));
     }
 
     #[test]

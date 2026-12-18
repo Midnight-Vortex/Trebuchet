@@ -980,7 +980,7 @@ impl crate::window::WindowApp for TrebuchetApp {
         let custom_frame = !self.native_frame;
         let window = ui.max_rect();
 
-        let fold = ui.ctx().animate_bool_with_time(sid("fold"), state.folded, 0.18);
+        let fold = ui.ctx().animate_bool_with_time(sid("fold"), state.folded, widgets::motion_time(0.18));
         let width = egui::lerp(240.0..=76.0, fold);
         egui::Panel::left("navigation")
             .resizable(false)
@@ -1345,7 +1345,7 @@ fn nav_item(ui: &mut Ui, item: NavItem<'_>, folded: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let height = if compact_nav(ui) { 34.0 } else { 40.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
-    let t = ui.ctx().animate_bool_with_time(response.id, item.active, 0.15);
+    let t = ui.ctx().animate_bool_with_time(response.id, item.active, widgets::motion_time(0.15));
     let hovered = enabled && response.hovered();
     let painter = ui.painter();
     if t > 0.0 {
@@ -1368,35 +1368,41 @@ fn nav_item(ui: &mut Ui, item: NavItem<'_>, folded: bool) -> egui::Response {
     // The active panel shows its icon filled.
     let icon_font = if item.active { theme::icon_fill(19.0) } else { egui::FontId::proportional(19.0) };
     painter.text(pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, item.glyph, icon_font, fg);
+    let mut label_right = rect.left();
     if !folded {
         let font = if item.active { theme::semibold(13.5) } else { theme::regular(13.5) };
         let color = if item.active || hovered { p.text } else { tint(p.text_muted, alpha) };
-        painter.text(pos2(rect.left() + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, item.label, font, color);
+        let galley = painter.layout_no_wrap(item.label.to_owned(), font, color);
+        let pos = pos2(rect.left() + 44.0, rect.center().y - galley.size().y / 2.0);
+        label_right = pos.x + galley.size().x;
+        painter.galley(pos, galley, Color32::PLACEHOLDER);
     }
+    // A long name leaves no room for the shortcut beside it: it moves into the tooltip then.
+    let mut shortcut_in_tooltip = folded;
     if let Some((text, tone)) = &item.badge {
         let color = tone.color(p);
         if folded {
             painter.circle_filled(pos2(rect.center().x + 11.0, rect.top() + 11.0), 4.0, color);
         } else {
-            let galley = painter.layout_no_wrap(text.clone(), theme::semibold(11.0), color);
+            let galley = painter.layout_no_wrap(text.clone(), theme::semibold(11.0), widgets::tone_text(p, color));
             let size = vec2((galley.size().x + 12.0).max(22.0), 20.0);
             let r = Rect::from_center_size(pos2(rect.right() - 10.0 - size.x / 2.0, rect.center().y), size);
             painter.rect_filled(r, CornerRadius::same(10), p.soft(color));
-            painter.galley(r.center() - galley.size() / 2.0, galley, color);
+            painter.galley(r.center() - galley.size() / 2.0, galley, Color32::PLACEHOLDER);
         }
     } else if let (Some(keys), true, false) = (&item.shortcut, hovered, folded) {
         // The shortcut appears where the badge would be, while the pointer is on the entry.
-        painter.text(
-            pos2(rect.right() - 12.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            keys,
-            theme::regular(11.0),
-            p.text_faint,
-        );
+        let galley = painter.layout_no_wrap(keys.clone(), theme::regular(11.0), p.text_muted);
+        let pos = pos2(rect.right() - 12.0 - galley.size().x, rect.center().y - galley.size().y / 2.0);
+        if pos.x - label_right >= 10.0 {
+            painter.galley(pos, galley, Color32::PLACEHOLDER);
+        } else {
+            shortcut_in_tooltip = true;
+        }
     }
-    let tooltip = match (item.disabled, folded, &item.shortcut) {
-        (Some(reason), true, _) => Some(format!("{}\n{reason}", item.label)),
-        (Some(reason), false, _) => Some(reason.to_owned()),
+    let tooltip = match (item.disabled, shortcut_in_tooltip, &item.shortcut) {
+        (Some(reason), true, _) if folded => Some(format!("{}\n{reason}", item.label)),
+        (Some(reason), _, _) => Some(reason.to_owned()),
         (None, true, Some(keys)) => Some(format!("{}  ·  {keys}", item.label)),
         (None, true, None) => Some(item.label.to_owned()),
         (None, false, _) => None,
@@ -1462,7 +1468,7 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
             let (text, color) = if info.connected {
                 (l.t("verbunden", "connected"), p.success)
             } else {
-                (l.t("bereit", "ready"), p.text_faint)
+                (l.t("bereit", "ready"), p.text_muted)
             };
             // `ConnectCommand`: log on now instead of with the next download (only while not connected).
             let can_connect = !info.connected && !s.sample && s.steam.is_some() && info.download.is_none();
@@ -1507,7 +1513,7 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
                     widgets::backend_name(s.store.backend.primary.other())
                 ))
                 .font(theme::regular(11.0))
-                .color(p.text_faint),
+                .color(p.text_muted),
             )
             .on_hover_text(
                 l.t("Ersatz, wenn der erste Downloader scheitert", "Fallback when the first downloader fails"),
@@ -1535,7 +1541,7 @@ fn steam_card(ui: &mut Ui, s: &mut AppState) {
                 let text = format!("{speed:.1} MB/s");
                 parts.push(if l == Lang::De { text.replace('.', ",") } else { text });
             }
-            ui.label(RichText::new(parts.join(" · ")).font(theme::regular(11.0)).color(p.text_faint));
+            ui.label(RichText::new(parts.join(" · ")).font(theme::regular(11.0)).color(p.text_muted));
         });
         // On a line of its own: beside the counts the button covered the speed in the narrow card.
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {

@@ -2,6 +2,7 @@
 //! nothing here is read from or written to disk.
 
 use crate::i18n::Lang;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerState {
@@ -88,7 +89,30 @@ pub struct Line {
     pub text: &'static str,
 }
 
-pub struct Demo {
+/// Real profiles never need the sample lists or server histories.
+pub struct Demo(LazyLock<Samples>);
+
+impl Demo {
+    pub fn new() -> Self {
+        Self(LazyLock::new(Samples::new))
+    }
+}
+
+impl std::ops::Deref for Demo {
+    type Target = Samples;
+
+    fn deref(&self) -> &Samples {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Demo {
+    fn deref_mut(&mut self) -> &mut Samples {
+        LazyLock::force_mut(&mut self.0)
+    }
+}
+
+pub struct Samples {
     pub servers: Vec<Server>,
     pub mods: Vec<Mod>,
     pub console: Vec<Line>,
@@ -128,8 +152,8 @@ impl ClientStats {
     }
 }
 
-impl Demo {
-    pub fn new() -> Self {
+impl Samples {
+    fn new() -> Self {
         let wave = |seed: f32, base: f32, amp: f32| -> Vec<f32> {
             (0..32)
                 .map(|i| base + amp * ((i as f32 * 0.55 + seed).sin() * 0.6 + (i as f32 * 1.7 + seed).cos() * 0.4))
@@ -438,7 +462,7 @@ pub fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-impl Demo {
+impl Samples {
     /// The sample mods as Steam would describe them (for the mod list of the sample data).
     pub fn published_mods(&self) -> Vec<trebuchet_steam::PublishedMod> {
         use trebuchet_steam::{UgcFileStatus, UgcStatus};
@@ -468,4 +492,13 @@ impl Demo {
             })
             .collect()
     }
+}
+
+#[test]
+fn samples_are_built_on_first_use_and_keep_edits() {
+    let mut demo = Demo::new();
+    assert!(LazyLock::get(&demo.0).is_none());
+    demo.servers.clear();
+    assert!(demo.servers.is_empty());
+    assert!(!demo.published_mods().is_empty());
 }

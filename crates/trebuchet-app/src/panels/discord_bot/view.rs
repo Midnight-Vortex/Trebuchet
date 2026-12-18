@@ -181,7 +181,7 @@ fn save_bar(ui: &mut Ui, panel: &mut Panel, env: &Env) {
                 .stroke(Stroke::new(1.0, p.border_strong))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::symmetric(14, 10))
-                .shadow(p.card_shadow)
+                .shadow(widgets::shadow_or_none(p.card_shadow))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;

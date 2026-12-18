@@ -29,7 +29,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::current(ui.ctx());
     s.mod_lists.rescan();
     let workshop = s.store.paths().workshop_folder();
-    let Some(entries) = s.mod_lists.profile.as_ref().map(|x| x.modlist.clone()) else {
+    let Some(profile) = s.mod_lists.profile.as_mut() else {
         if let Some(error) = &s.mod_lists.error {
             widgets::status_card(ui, Tone::Danger.color(p), |ui| {
                 ui.label(RichText::new(format!("Failed to load the profile ({error})")).color(p.text));
@@ -37,7 +37,8 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         }
         return;
     };
-    let mut entries = entries;
+    // Lend the list to the editor for this frame instead of copying every path.
+    let mut entries = std::mem::take(&mut profile.modlist);
     ensure_details(s, &entries, false);
     let (bytes, outdated) = mod_list::totals(&entries, &s.mod_details, &s.mods_view);
 
@@ -136,13 +137,11 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             )
         })
         .inner;
+    if let Some(profile) = s.mod_lists.profile.as_mut() {
+        profile.modlist = entries;
+    }
     match action {
-        Some(ListAction::Changed) => {
-            if let Some(profile) = s.mod_lists.profile.as_mut() {
-                profile.modlist = entries;
-            }
-            s.mod_lists.save();
-        }
+        Some(ListAction::Changed) => s.mod_lists.save(),
         Some(ListAction::Update(ids)) => update_mods(s, ids),
         None => {}
     }

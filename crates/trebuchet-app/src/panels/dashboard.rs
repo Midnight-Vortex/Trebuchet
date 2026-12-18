@@ -381,7 +381,7 @@ fn client_card(ui: &mut Ui, s: &mut AppState, model: &Model, acts: &mut Vec<Act>
                     s.store.config.client_path.clone()
                 };
                 ui.label(
-                    RichText::new(format!("{}  {path}", icon::FOLDER)).font(theme::regular(12.0)).color(p.text_faint),
+                    RichText::new(format!("{}  {path}", icon::FOLDER)).font(theme::regular(12.0)).color(p.text_muted),
                 );
             });
         });
@@ -433,7 +433,7 @@ fn client_load(ui: &mut Ui, l: Lang, c: &ClientRow) {
                 l.t("Die Auslastung erscheint, sobald das Spiel läuft.", "The load shows as soon as the game runs.")
             ))
             .font(theme::regular(12.0))
-            .color(p.text_faint),
+            .color(p.text_muted),
         );
         return;
     }
@@ -461,7 +461,7 @@ fn client_load(ui: &mut Ui, l: Lang, c: &ClientRow) {
                 ui.label(
                     RichText::new(format!("{} {pid}", l.tr("PID_ProcessID")))
                         .font(theme::regular(11.5))
-                        .color(p.text_faint),
+                        .color(p.text_muted),
                 );
             }
         });
@@ -635,7 +635,7 @@ fn server_card(ui: &mut Ui, l: Lang, row: &ServerRow, model: &Model, show_load: 
                     ui.label(
                         RichText::new(format!("{}  {} {}", icon::ROCKET_LAUNCH, l.t("Start", "Start"), seconds(total)))
                             .font(theme::regular(11.5))
-                            .color(p.text_faint),
+                            .color(p.text_muted),
                     )
                     .on_hover_text(start_details(l, report));
                 }
@@ -816,21 +816,30 @@ fn banner(
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // Too narrow for text and buttons side by side: the buttons get a row of their own below.
+            let below = actions_width > 0.0 && ui.available_width() - 30.0 - actions_width < 220.0;
+            let mut actions = Some(actions);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(glyph).size(20.0).color(color));
-                let text_width = (ui.available_width() - actions_width).max(120.0);
+                let text_width =
+                    if below { ui.available_width() } else { (ui.available_width() - actions_width).max(120.0) };
                 ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new(title).font(theme::semibold(13.5)).color(p.text));
                     if !text.is_empty() {
                         ui.add(
-                            egui::Label::new(RichText::new(text).font(theme::regular(12.0)).color(p.text_muted))
-                                .truncate(),
+                            egui::Label::new(RichText::new(text).font(theme::regular(12.0)).color(p.text_muted)).wrap(),
                         );
                     }
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), actions);
+                if !below && let Some(actions) = actions.take() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), actions);
+                }
             });
+            if let Some(actions) = actions.take().filter(|_| below) {
+                let width = ui.available_width();
+                ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::right_to_left(Align::Center), actions);
+            }
             if let Some(v) = progress {
                 ui.add_space(2.0);
                 widgets::progress(ui, v, color, ui.available_width());

@@ -677,35 +677,15 @@ impl<EguiApp: App, EguiAppFactory: FnMut(Context) -> EguiApp> RunningEguiAppStat
                 // program, or it declared a part of the window invalid: after a remote session connects again, or
                 // when a part that was outside the screen comes into view) and after the window was moved, covered,
                 // hidden or got the focus.
-                let whole = !asked || invalid || self.present_all || buffer.age() != 1 || !self.renderer.is_caching();
+                let whole = !asked || invalid || self.present_all || buffer.age() != 1;
                 let (pixels_wide, pixels_tall) = (width.get() as usize, height.get() as usize);
-                let buffer_ref =
-                    &mut BufferMutRef::new(bytemuck::cast_slice_mut(&mut buffer), pixels_wide, pixels_tall);
-                let changed = if whole {
-                    buffer_ref.data.fill([0; 4]); // CLEAR
-                    self.renderer.render(
-                        buffer_ref,
-                        &clipped_primitives,
-                        &full_output.textures_delta,
-                        full_output.pixels_per_point,
-                    );
-                    None
-                } else {
-                    self.renderer.render_to_canvas(
-                        pixels_wide,
-                        pixels_tall,
-                        &clipped_primitives,
-                        &full_output.textures_delta,
-                        full_output.pixels_per_point,
-                    );
-                    if self.renderer.redrew_everything() {
-                        buffer_ref.data.fill([0; 4]);
-                        self.renderer.blit_canvas_to_buffer(buffer_ref);
-                        None
-                    } else {
-                        Some(self.renderer.blit_changes_to_buffer(buffer_ref))
-                    }
-                };
+                let changed = self.renderer.render_window(
+                    &mut BufferMutRef::new(bytemuck::cast_slice_mut(&mut buffer), pixels_wide, pixels_tall),
+                    &clipped_primitives,
+                    &full_output.textures_delta,
+                    full_output.pixels_per_point,
+                    whole,
+                );
                 // Trebuchet: applied above (egui 0.36 checks in debug builds that no update of a texture is dropped).
                 full_output.textures_delta.clear();
 

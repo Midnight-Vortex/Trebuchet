@@ -9,12 +9,16 @@ use crate::widgets::{self, Kind, Tone, icon_button};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use trebuchet_steam::{PublishedMod, UgcStatus};
 
 /// How often the files on disk are looked at again.
 const RESCAN: Duration = Duration::from_secs(4);
+const ROW_HEIGHT: f32 = 66.0;
+const PREFETCH: usize = 2;
 
 /// What the view keeps between frames.
 #[derive(Default)]
@@ -31,7 +35,7 @@ pub struct ModListView {
     scanning: Option<std::sync::mpsc::Receiver<HashMap<String, Option<Local>>>>,
     rescan_wanted: bool,
     /// The last [`ModListView::filter`] and what it was made of: the list draws and counts every frame.
-    cache: Option<(FilterKey, Filtered)>,
+    cache: Option<(FilterKey, Arc<Filtered>)>,
 }
 
 /// What a filtered view depends on.
@@ -117,7 +121,7 @@ impl ModListView {
 
     /// [`ModListView::filter`], made again only when the search, the sort, the entries, the Steam details or the files
     /// on disk changed.
-    pub fn filtered(&mut self, entries: &[String], details: &HashMap<u64, PublishedMod>) -> Filtered {
+    pub fn filtered(&mut self, entries: &[String], details: &HashMap<u64, PublishedMod>) -> Arc<Filtered> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         entries.hash(&mut hasher);
@@ -134,7 +138,7 @@ impl ModListView {
         {
             return filtered.clone();
         }
-        let filtered = self.filter(entries, details);
+        let filtered = Arc::new(self.filter(entries, details));
         self.cache = Some((key, filtered.clone()));
         filtered
     }
@@ -323,6 +327,43 @@ pub fn count_label(
     }
 }
 
+fn visible_rows(bounds: Rect, clip: Rect, count: usize) -> Range<usize> {
+    let visible = bounds.intersect(clip);
+    if !visible.is_positive() {
+        return 0..0;
+    }
+    let start = ((visible.top() - bounds.top()) / ROW_HEIGHT).floor() as usize;
+    let end = ((visible.bottom() - bounds.top()) / ROW_HEIGHT).ceil() as usize;
+    start.min(count)..end.min(count)
+}
+
+fn empty_list(ui: &mut Ui, l: Lang, editable: bool, searching: bool) {
+    if searching {
+        widgets::empty_state(
+            ui,
+            icon::MAGNIFYING_GLASS,
+            l.t("Nichts gefunden", "Nothing found"),
+            l.tr("ModViewNoMatches"),
+            &[],
+        );
+        return;
+    }
+    let text = if editable {
+        let edit = l.tr("Edit");
+        match l {
+            Lang::De => format!("Mods über „{edit}“, den Workshop oder per Drag & Drop von .pak-Dateien hinzufügen."),
+            _ => format!("Add mods with “{edit}”, the workshop or by dropping .pak files."),
+        }
+    } else {
+        l.t(
+            "Noch nichts synchronisiert: „Synchronisieren“ holt die Mods von der Adresse.",
+            "Nothing synchronized yet: “Synchronize” fetches the mods from the address.",
+        )
+        .to_owned()
+    };
+    widgets::empty_state(ui, icon::PUZZLE_PIECE, l.t("Keine Mods", "No mods"), &text, &[]);
+}
+
 /// The list.
 pub fn show(
     ui: &mut Ui,
@@ -356,7 +397,17 @@ pub fn show(
     }
 
     let filtered = view.filtered(entries, details);
-    let order = filtered.order;
+    if let Some(error) = filtered.error {
+        widgets::empty_state_toned(
+            ui,
+            Tone::Warning,
+            icon::WARNING,
+            l.t("Suche ungültig", "Invalid search"),
+            l.tr(error),
+        );
+        return action;
+    }
+    let order = &filtered.order;
     let can_drag = editable && !view.is_active();
 
     let mut remove = None;
@@ -367,54 +418,42 @@ pub fn show(
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::same(6))
-        .shadow(p.card_shadow)
+        .shadow(widgets::shadow_or_none(p.card_shadow))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             if order.is_empty() {
-                let (title, text) = if entries.is_empty() && !editable {
-                    (
-                        l.t("Keine Mods", "No mods"),
-                        l.t(
-                            "Noch nichts synchronisiert: „Synchronisieren“ holt die Mods von der Adresse.",
-                            "Nothing synchronized yet: “Synchronize” fetches the mods from the address.",
-                        ),
-                    )
-                } else if entries.is_empty() {
-                    (
-                        l.t("Keine Mods", "No mods"),
-                        l.t(
-                            "Mods über „Als Text bearbeiten“, den Workshop oder per Drag & Drop von .pak-Dateien hinzufügen.",
-                            "Add mods with “Edit as text”, the workshop or by dropping .pak files.",
-                        ),
-                    )
-                } else if let Some(error) = filtered.error {
-                    (l.t("Suche ungültig", "Invalid search"), l.tr(error))
-                } else {
-                    (l.t("Nichts gefunden", "Nothing found"), l.tr("ModViewNoMatches"))
-                };
-                widgets::empty_state(ui, icon::PUZZLE_PIECE, title, text, &[]);
+                empty_list(ui, l, editable, !view.search.trim().is_empty());
+                return;
             }
-            let last = order.len().saturating_sub(1);
-            for (row, &i) in order.iter().enumerate() {
-                let entry = entries[i].clone();
-                let id = trebuchet_data::modlist::try_parse_mod_id(&entry);
+            let (_, bounds) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT * order.len() as f32));
+            let visible = visible_rows(bounds, ui.clip_rect(), order.len());
+            // The source must keep supplying the payload even after it scrolls out of view.
+            if can_drag
+                && let Some(from) = egui::DragAndDrop::payload::<usize>(ui.ctx())
+                && !visible.contains(&from)
+                && *from < order.len()
+            {
+                let mut source = ui.new_child(UiBuilder::new().max_rect(bounds));
+                drag_handle(&mut source, l, *from, true);
+            }
+            if visible.is_empty() {
+                return;
+            }
+            for row in visible.clone() {
+                let i = order[row];
+                let entry = &entries[i];
+                let id = trebuchet_data::modlist::try_parse_mod_id(entry);
                 let d = id.and_then(|id| details.get(&id));
-                let local = view.local.get(&entry).and_then(Option::as_ref).cloned();
-                let state = entry_state(id, d, local.as_ref());
+                let local = view.local.get(entry).and_then(Option::as_ref);
+                let state = entry_state(id, d, local);
                 let picture = d.and_then(|d| thumbs.get(ui.ctx(), &d.preview_url));
                 let downloading = id.and_then(|id| progress.get(&id).copied());
-                let row_data = Row {
-                    index: i,
-                    entry: &entry,
-                    id,
-                    details: d,
-                    local: local.as_ref(),
-                    state,
-                    picture,
-                    downloading,
-                };
-                let r = mod_row(ui, l, &row_data, row == last, (editable, can_drag, can_download));
+                let row_data = Row { index: i, entry, id, details: d, local, state, picture, downloading };
+                let top = bounds.left_top() + vec2(0.0, row as f32 * ROW_HEIGHT);
+                let rect = Rect::from_min_size(top, vec2(bounds.width(), ROW_HEIGHT));
+                let mut row_ui = ui.new_child(UiBuilder::new().scope_id(ui.scope_id().with(("mod", i))).max_rect(rect));
+                let r = mod_row(&mut row_ui, l, &row_data, row + 1 == order.len(), (editable, can_drag, can_download));
                 if r.remove {
                     remove = Some(i);
                 }
@@ -423,6 +462,16 @@ pub fn show(
                 }
                 if let Some(from) = r.dropped_from {
                     moved = Some((from, i));
+                }
+            }
+            // Give visible rows the first chance at a free loader.
+            let before = visible.start.saturating_sub(PREFETCH)..visible.start;
+            let after = visible.end..(visible.end + PREFETCH).min(order.len());
+            for row in after.chain(before.rev()) {
+                if let Some(d) =
+                    trebuchet_data::modlist::try_parse_mod_id(&entries[order[row]]).and_then(|id| details.get(&id))
+                {
+                    thumbs.get(ui.ctx(), &d.preview_url);
                 }
             }
         });
@@ -472,13 +521,27 @@ struct Row<'a> {
     downloading: Option<f32>,
 }
 
+fn drag_handle(ui: &mut Ui, l: Lang, index: usize, hovered: bool) {
+    let p = Palette::current(ui.ctx());
+    ui.dnd_drag_source(egui::Id::unique(("mod-row", index)), index, |ui| {
+        ui.label(RichText::new(icon::DOTS_SIX_VERTICAL).size(16.0).color(if hovered {
+            p.text_muted
+        } else {
+            p.text_faint
+        }));
+    })
+    .response
+    .on_hover_text(l.t("Ziehen ändert die Ladereihenfolge", "Drag to change the load order"));
+}
+
 /// `allowed`: the row can be removed, moved, updated.
 fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, allowed: (bool, bool, bool)) -> RowResult {
     let (editable, can_drag, can_download) = allowed;
     let Row { index, entry, id, details, local, state, .. } = *row;
     let p = Palette::current(ui.ctx());
     let mut result = RowResult { remove: false, update: false, dropped_from: None };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::hover());
+    let rect = ui.max_rect();
+    let response = ui.interact(rect, ui.scope_id().with("drop"), Sense::hover());
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     let (tone, status) = state_label(l, state);
     let color = tone.color(p);
@@ -499,98 +562,110 @@ fn mod_row(ui: &mut Ui, l: Lang, row: &Row<'_>, last: bool, allowed: (bool, bool
     let edge =
         Rect::from_min_max(pos2(rect.left() + 4.0, rect.top() + 14.0), pos2(rect.left() + 7.0, rect.bottom() - 14.0));
     painter.rect_filled(edge, CornerRadius::same(2), color);
+
+    let inner = rect.shrink2(vec2(14.0, 0.0));
+    let mut right =
+        ui.new_child(UiBuilder::new().id_salt("actions").max_rect(inner).layout(Layout::right_to_left(Align::Center)));
+    right.spacing_mut().item_spacing.x = 4.0;
+    // Lay out the same buttons when hidden so their actual widths are reserved.
+    right.scope(|ui| {
+        if !hovered {
+            ui.set_invisible();
+        }
+        if editable && icon_button(ui, icon::TRASH, l.tr("RemoveFromList")).clicked() {
+            result.remove = true;
+        }
+        if let Some(id) = id
+            && icon_button(ui, icon::ARROW_SQUARE_OUT, l.tr("OpenWorkshopPage")).clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(trebuchet_steam::webapi::workshop_page_url(id)));
+        }
+        if id.is_some()
+            && can_download
+            && matches!(state, EntryState::Update | EntryState::Missing | EntryState::Corrupted)
+            && icon_button(ui, icon::DOWNLOAD_SIMPLE, l.tr("Update")).clicked()
+        {
+            result.update = true;
+        }
+    });
+    let text_end = {
+        let ui = &mut right;
+        ui.add_space(8.0);
+        let (pill_rect, _) = ui.allocate_exact_size(vec2(150.0, 24.0), Sense::hover());
+        let mut pill_ui =
+            ui.new_child(UiBuilder::new().max_rect(pill_rect).layout(Layout::right_to_left(Align::Center)));
+        match row.downloading {
+            Some(done) => {
+                pill_ui
+                    .label(RichText::new(format!("{:.0} %", done * 100.0)).font(theme::semibold(12.0)).color(p.text));
+                widgets::progress(&mut pill_ui, done, p.accent, 96.0);
+            }
+            None => {
+                widgets::pill(&mut pill_ui, tone, status, false);
+            }
+        }
+        ui.add_space(12.0);
+        let size = details.map(|d| d.file_size.max(0) as u64).or(local.map(|x| x.size)).unwrap_or(0);
+        if size > 0 {
+            ui.label(RichText::new(l.size(size)).font(theme::regular(12.5)).color(p.text_muted));
+        }
+
+        ui.min_rect().left() - 12.0
+    };
+    let mut content = inner;
+    content.max.x = text_end.max(inner.left());
+    let mut left = ui
+        .new_child(UiBuilder::new().id_salt("content").max_rect(content).layout(Layout::left_to_right(Align::Center)));
+    left.shrink_clip_rect(content);
+    let ui = &mut left;
+    ui.spacing_mut().item_spacing.x = 12.0;
+    if can_drag {
+        drag_handle(ui, l, index, hovered);
+    } else if editable {
+        ui.label(RichText::new(icon::DOTS_SIX_VERTICAL).size(16.0).color(p.text_faint));
+    }
+    ui.label(RichText::new(format!("{:02}", index + 1)).font(theme::semibold(12.0)).color(p.text_faint));
+    match &row.picture {
+        Some(texture) => widgets::mod_picture(ui, texture, 42.0),
+        None => widgets::mod_thumb(ui, id.unwrap_or(index as u64), &title, 42.0),
+    };
+
+    let title_x = ui.cursor().left();
     if !last {
-        painter.line_segment(
-            [pos2(rect.left() + 64.0, rect.bottom()), pos2(rect.right() - 12.0, rect.bottom())],
+        right.painter().line_segment(
+            [pos2(title_x, rect.bottom()), pos2(inner.right(), rect.bottom())],
             Stroke::new(1.0, p.border),
         );
     }
-
-    let inner = rect.shrink2(vec2(14.0, 0.0));
-    ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)), |ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        let handle = RichText::new(icon::DOTS_SIX_VERTICAL).size(16.0).color(if hovered && can_drag {
-            p.text_muted
-        } else {
-            p.text_faint
-        });
-        if can_drag {
-            ui.dnd_drag_source(egui::Id::unique(("mod-row", index)), index, |ui| {
-                ui.label(handle);
-            })
-            .response
-            .on_hover_text(l.t("Ziehen ändert die Ladereihenfolge", "Drag to change the load order"));
-        } else if editable {
-            // Searched or sorted: the handle stays faint, moving waits for the load order view.
-            ui.label(handle);
-        }
-        ui.label(RichText::new(format!("{:02}", index + 1)).font(theme::semibold(12.0)).color(p.text_faint));
-        match &row.picture {
-            Some(texture) => widgets::mod_picture(ui, texture, 42.0),
-            None => widgets::mod_thumb(ui, id.unwrap_or(index as u64), &title, 42.0),
-        };
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add(egui::Label::new(RichText::new(&title).font(theme::semibold(14.0)).color(p.text)).truncate());
-                if let Some(d) = details {
-                    let enhanced = trebuchet_core::workshop::title_implies_enhanced(Some(&d.title))
-                        || d.tags.iter().any(|t| t.eq_ignore_ascii_case("Enhanced"));
-                    if enhanced {
-                        widgets::chip(ui, Tone::Info, "Enhanced");
-                    }
-                }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let enhanced = details.is_some_and(|d| {
+                trebuchet_core::workshop::title_implies_enhanced(Some(&d.title))
+                    || d.tags.iter().any(|t| t.eq_ignore_ascii_case("Enhanced"))
             });
-            let line = match (id, details) {
-                (Some(id), Some(d)) if d.time_updated > 0 => {
-                    format!("ID {id}  ·  {} {}", l.t("aktualisiert", "updated"), ago(l, d.time_updated))
-                }
-                (Some(id), _) => format!("ID {id}"),
-                (None, _) => local.map_or_else(|| entry.to_string(), |x| x.path.display().to_string()),
+            let reserve = if enhanced {
+                ui.painter().layout_no_wrap("Enhanced".into(), theme::semibold(11.0), p.text).size().x
+                    + 14.0
+                    + ui.spacing().item_spacing.x
+            } else {
+                0.0
             };
-            ui.add(egui::Label::new(RichText::new(line).font(theme::regular(12.0)).color(p.text_muted)).truncate());
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if hovered {
-                if editable && icon_button(ui, icon::TRASH, l.tr("RemoveFromList")).clicked() {
-                    result.remove = true;
-                }
-                if let Some(id) = id
-                    && icon_button(ui, icon::ARROW_SQUARE_OUT, l.tr("OpenWorkshopPage")).clicked()
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(trebuchet_steam::webapi::workshop_page_url(id)));
-                }
-                if id.is_some()
-                    && can_download
-                    && matches!(state, EntryState::Update | EntryState::Missing | EntryState::Corrupted)
-                    && icon_button(ui, icon::DOWNLOAD_SIMPLE, l.tr("Update")).clicked()
-                {
-                    result.update = true;
-                }
-            }
-            ui.add_space(8.0);
-            let (pill_rect, _) = ui.allocate_exact_size(vec2(150.0, 24.0), Sense::hover());
-            let mut pill_ui =
-                ui.new_child(UiBuilder::new().max_rect(pill_rect).layout(Layout::right_to_left(Align::Center)));
-            match row.downloading {
-                Some(done) => {
-                    pill_ui.label(
-                        RichText::new(format!("{:.0} %", done * 100.0)).font(theme::semibold(12.0)).color(p.text),
-                    );
-                    widgets::progress(&mut pill_ui, done, p.accent, 96.0);
-                }
-                None => {
-                    widgets::pill(&mut pill_ui, tone, status, false);
-                }
-            }
-            ui.add_space(12.0);
-            let size = details.map(|d| d.file_size.max(0) as u64).or(local.map(|x| x.size)).unwrap_or(0);
-            if size > 0 {
-                ui.label(RichText::new(l.size(size)).font(theme::regular(12.5)).color(p.text_muted));
+            ui.set_max_width((ui.available_width() - reserve).max(0.0));
+            ui.add(egui::Label::new(RichText::new(&title).font(theme::semibold(14.0)).color(p.text)).truncate());
+            if enhanced {
+                widgets::chip(ui, Tone::Info, "Enhanced");
             }
         });
+        let line = match (id, details) {
+            (Some(id), Some(d)) if d.time_updated > 0 => {
+                format!("ID {id}  ·  {} {}", l.t("aktualisiert", "updated"), ago(l, d.time_updated))
+            }
+            (Some(id), _) => format!("ID {id}"),
+            (None, _) => local.map_or_else(|| entry.to_string(), |x| x.path.display().to_string()),
+        };
+        ui.add(egui::Label::new(RichText::new(line).font(theme::regular(12.0)).color(p.text_muted)).truncate());
     });
     result
 }
@@ -628,6 +703,159 @@ mod tests {
             consumer_app_id: 440_900,
             tags: Vec::new(),
         }
+    }
+
+    #[test]
+    fn visible_range_includes_partial_rows_and_clamps_to_the_list() {
+        let bounds = Rect::from_min_size(pos2(0.0, -660.0), vec2(900.0, 1000.0 * ROW_HEIGHT));
+        let clip = |a, b| Rect::from_min_max(pos2(0.0, a), pos2(900.0, b));
+        assert_eq!(visible_rows(bounds, clip(0.0, 660.0), 1000), 10..20);
+        assert_eq!(visible_rows(bounds, clip(-0.5, 660.5), 1000), 9..21);
+        assert_eq!(visible_rows(bounds, clip(-800.0, -650.0), 1000), 0..1);
+        assert_eq!(visible_rows(bounds, clip(65339.0, 66000.0), 1000), 999..1000);
+        assert!(visible_rows(bounds, clip(66000.0, 67000.0), 1000).is_empty());
+    }
+
+    #[test]
+    fn a_long_list_draws_only_the_viewport_and_distinguishes_empty_states() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut entries: Vec<_> = (1..=1000).map(|id| id.to_string()).collect();
+        let mut view = ModListView {
+            local: entries.iter().map(|id| (id.clone(), None)).collect(),
+            scanned: Some(Instant::now()),
+            ..Default::default()
+        };
+        let thumbs = crate::thumbs::Thumbs::new(rt.handle().clone(), None);
+        let mut draw = |entries: &mut Vec<String>, editable, search: &str| {
+            view.search = search.into();
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 660.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let sources = Sources {
+                    details: &HashMap::new(),
+                    workshop: Path::new(""),
+                    thumbs: &thumbs,
+                    editable,
+                    can_download: false,
+                    progress: &HashMap::new(),
+                };
+                show(ui, Lang::De, entries, &mut view, &sources);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let labels = draw(&mut entries, true, "");
+        assert_eq!(labels.iter().filter(|s| s.starts_with("ID ")).count(), 10);
+        for editable in [true, false] {
+            assert!(draw(&mut entries, editable, "unknown").iter().any(|s| s == icon::MAGNIFYING_GLASS));
+            assert!(draw(&mut entries, editable, "(").iter().any(|s| s == icon::WARNING));
+        }
+        entries.clear();
+        assert!(draw(&mut entries, true, "").iter().any(|s| s.contains("„Bearbeiten“")));
+    }
+
+    #[test]
+    fn hover_keeps_status_and_size_in_place_and_divider_starts_at_title() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut detail = published(1, UgcStatus::Missing, 440_900);
+        detail.title = "Long title ".repeat(20);
+        detail.tags.push("Enhanced".into());
+        let row = Row {
+            index: 0,
+            entry: "1",
+            id: Some(1),
+            details: Some(&detail),
+            local: None,
+            state: EntryState::Missing,
+            picture: None,
+            downloading: None,
+        };
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(720.0, ROW_HEIGHT));
+        let draw = |editable, hover| {
+            let mut input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            input.events.push(egui::Event::PointerMoved(if hover { rect.center() } else { pos2(-20.0, -20.0) }));
+            let mut output = ctx.run_ui(input, |ui| {
+                mod_row(ui, Lang::De, &row, false, (editable, editable, true));
+            });
+            output.textures_delta.clear();
+            let mut texts = HashMap::new();
+            let mut divider = None;
+            for item in output.shapes {
+                match item.shape {
+                    egui::Shape::Text(t) => {
+                        texts.insert(t.galley.text().to_owned(), t.pos.x);
+                    }
+                    egui::Shape::LineSegment { points, .. } if points[0].y == ROW_HEIGHT => divider = Some(points[0].x),
+                    _ => {}
+                }
+            }
+            assert_eq!(texts.contains_key(icon::DOWNLOAD_SIMPLE), hover);
+            assert_eq!(texts.contains_key(icon::TRASH), hover && editable);
+            assert_eq!(divider, Some(texts[&detail.title]));
+            assert!(texts["Enhanced"] < texts["100 B"]);
+            (texts["Fehlt"], texts["100 B"])
+        };
+        for editable in [true, false] {
+            assert_eq!(draw(editable, false), draw(editable, true));
+        }
+    }
+
+    #[test]
+    fn dragging_across_a_scroll_keeps_the_original_index() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let sources = Sources {
+            details: &HashMap::new(),
+            workshop: Path::new(""),
+            thumbs: &crate::thumbs::Thumbs::new(rt.handle().clone(), None),
+            editable: true,
+            can_download: false,
+            progress: &HashMap::new(),
+        };
+        let mut entries: Vec<_> = (1..=100).map(|id| id.to_string()).collect();
+        let mut view = ModListView::default();
+        let mut frame = |scroll: f32, pos, button: Option<bool>| {
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 200.0));
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            input.events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = button {
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut action = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                let rect = screen.translate(vec2(0.0, -scroll * ROW_HEIGHT));
+                let mut list = ui.new_child(UiBuilder::new().max_rect(rect));
+                action = show(&mut list, Lang::De, &mut entries, &mut view, &sources);
+                assert_eq!(list.min_rect().height(), 100.0 * ROW_HEIGHT + 14.0);
+            });
+            output.textures_delta.clear();
+            action
+        };
+        let handle = pos2(28.0, 40.0);
+        let target = pos2(350.0, 100.0);
+        frame(0.0, handle, None);
+        frame(0.0, handle, Some(true));
+        frame(0.0, target, None);
+        frame(50.0, target, None);
+        assert_eq!(egui::DragAndDrop::payload::<usize>(&ctx).as_deref(), Some(&0));
+        assert_eq!(frame(50.0, target, Some(false)), Some(ListAction::Changed));
+        assert_eq!(entries[51], "1");
+        assert_eq!(entries[0], "2");
     }
 
     #[test]

@@ -19,15 +19,33 @@ pub struct OpenGl {
 }
 
 impl OpenGl {
-    /// The leading "major.minor" of the version.
+    /// The leading major version.
     fn major(&self) -> Option<u32> {
         self.version.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
     }
 
-    /// A GUI can draw with it: OpenGL 2 or newer from a real driver (not the software OpenGL 1.1 of Windows).
+    /// Avoid Windows software rendering, including wrapped names like "D3D12 (Microsoft Basic Render Driver)".
     pub fn usable(&self) -> bool {
-        self.error.is_none() && self.major().is_some_and(|major| major >= 2) && self.renderer != "GDI Generic"
+        self.error.is_none()
+            && self.major().is_some_and(|major| major >= 2)
+            && !self.renderer.trim().eq_ignore_ascii_case("GDI Generic")
+            && !self.renderer.to_ascii_lowercase().contains("microsoft basic render driver")
     }
+}
+
+/// Primary display work area in logical window coordinates, excluding the taskbar.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkArea {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+}
+
+/// The desktop available before the window toolkit starts.
+pub fn work_area() -> Option<WorkArea> {
+    #[cfg(windows)]
+    return crate::win::opengl::work_area();
+    #[cfg(not(windows))]
+    None
 }
 
 impl fmt::Display for OpenGl {
@@ -67,6 +85,10 @@ mod tests {
         assert!(gl("2.1 Mesa 23.0", "llvmpipe").usable());
         // Windows Server without a graphics driver, a remote session.
         assert!(!gl("1.1.0", "GDI Generic").usable());
+        assert!(!gl("3.3", "GDI Generic").usable());
+        assert!(!gl("4.1", "Microsoft Basic Render Driver").usable());
+        assert!(!gl("4.2", "D3D12 (MICROSOFT BASIC RENDER DRIVER)").usable());
+        assert!(gl("4.2", "D3D12 (Intel UHD Graphics)").usable());
         assert!(!gl("1.4", "Old card").usable());
         assert!(!gl("", "").usable());
         assert!(!OpenGl { error: Some("no OpenGL context".into()), ..gl("4.6", "x") }.usable());

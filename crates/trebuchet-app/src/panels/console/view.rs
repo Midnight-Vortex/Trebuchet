@@ -341,7 +341,7 @@ fn ini_header(ui: &mut Ui, s: &mut AppState, instance: usize, file: IniFile) {
                 ui.label(RichText::new(status).font(theme::regular(12.5)).color(p.text));
             }
             ui.label(
-                RichText::new(l.tr("ConsoleIniManagedHint")).font(theme::regular(12.0)).italics().color(p.text_faint),
+                RichText::new(l.tr("ConsoleIniManagedHint")).font(theme::regular(12.0)).italics().color(p.text_muted),
             );
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -426,7 +426,7 @@ fn log_lines(
     let columns = ((width / glyph.max(1.0)).floor() as usize).max(1);
     buffer.layout(width, filter, |line| estimate_rows(line, columns) as f32 * row + LINE_GAP);
     if buffer.visible_line(0).is_none() {
-        ui.label(RichText::new(empty).font(font).color(p.text_faint));
+        ui.label(RichText::new(empty).font(font).color(p.text_muted));
         return;
     }
     // Lines above the visible part.
@@ -470,7 +470,7 @@ fn line_job(line: &LogLine, p: &Palette, width: f32) -> LayoutJob {
     let font = FontId::monospace(LOG_FONT_SIZE);
     let format = |color: Color32| TextFormat { font_id: font.clone(), color, ..Default::default() };
     let (category, text) = line_colors(line.style, p);
-    job.append(&line.time, 0.0, format(p.text_faint));
+    job.append(&line.time, 0.0, format(p.text_muted));
     job.append(&format!("{:<width$}", line.category, width = CATEGORY_WIDTH), 14.0, format(category));
     job.append(&line.text, 10.0, format(text));
     job

@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "boulder"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5324,7 +5324,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-app"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5363,7 +5363,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-core"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "directories",
  "regex",
@@ -5371,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-data"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "chrono",
  "directories",
@@ -5387,7 +5387,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-discord"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5417,14 +5417,14 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-i18n"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "trebuchet-ini"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "regex",
  "tempfile",
@@ -5434,7 +5434,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-launcher"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5456,7 +5456,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-migrate"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "directories",
  "serde",
@@ -5473,7 +5473,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-modapi"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5496,7 +5496,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-net"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "netdev",
  "regex",
@@ -5511,7 +5511,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-os"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "rustix 1.1.6",
  "tempfile",
@@ -5525,7 +5525,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-steam"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5547,7 +5547,7 @@ dependencies = [
 
 [[package]]
 name = "trebuchet-support"
-version = "0.10.16"
+version = "0.10.17"
 dependencies = [
  "chrono",
  "nu-ansi-term",

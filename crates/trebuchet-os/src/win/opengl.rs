@@ -1,14 +1,52 @@
 #![allow(unsafe_code)]
-//! Asks Windows which OpenGL a window of this session would get, with a hidden window that is never shown.
+//! Window startup probes for the desktop and OpenGL of this session.
 
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Gdi::{GetDC, HDC, ReleaseDC};
+use crate::graphics::WorkArea;
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{GetDC, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, ReleaseDC};
 use windows_sys::Win32::Graphics::OpenGL::{
     ChoosePixelFormat, GL_RENDERER, GL_VENDOR, GL_VERSION, HGLRC, PFD_DOUBLEBUFFER, PFD_DRAW_TO_WINDOW, PFD_MAIN_PLANE,
     PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, PIXELFORMATDESCRIPTOR, SetPixelFormat, glGetString, wglCreateContext,
     wglDeleteContext, wglMakeCurrent,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, SPI_GETWORKAREA, SystemParametersInfoW, WS_POPUP,
+};
+
+// The windows-sys binding requires the optional Shell_Common feature.
+#[link(name = "shcore")]
+unsafe extern "system" {
+    fn GetScaleFactorForMonitor(monitor: HMONITOR, percent: *mut i32) -> i32;
+}
+
+/// SPI_GETWORKAREA returns physical pixels even before winit enables DPI awareness.
+pub(crate) fn work_area() -> Option<WorkArea> {
+    let mut rect = RECT::default();
+    // SAFETY: SPI_GETWORKAREA writes one RECT. The primary monitor contains (0, 0).
+    let monitor = unsafe {
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut rect).cast(), 0) == 0 {
+            return None;
+        }
+        MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
+    };
+    let mut percent = 0;
+    // SAFETY: the monitor handle is non-null and the output is a writable DEVICE_SCALE_FACTOR.
+    if monitor.is_null() || unsafe { GetScaleFactorForMonitor(monitor, &mut percent) } < 0 {
+        return None;
+    }
+    logical_area(rect, percent)
+}
+
+fn logical_area(rect: RECT, percent: i32) -> Option<WorkArea> {
+    if percent <= 0 || rect.right <= rect.left || rect.bottom <= rect.top {
+        return None;
+    }
+    let points = |px: i32| px as f32 * 100.0 / percent as f32;
+    Some(WorkArea {
+        origin: [points(rect.left), points(rect.top)],
+        size: [points(rect.right - rect.left).floor(), points(rect.bottom - rect.top).floor()],
+    })
+}
 
 /// The hidden window, destroyed when dropped.
 struct Window(HWND);
@@ -118,4 +156,19 @@ pub(crate) fn probe() -> Result<(String, String, String), String> {
         return Err("the OpenGL context cannot be used".into());
     }
     Ok((gl_string(GL_VERSION), gl_string(GL_RENDERER), gl_string(GL_VENDOR)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taskbar_and_display_scale_are_applied_once() {
+        let rect = RECT { left: 0, top: 40, right: 1280, bottom: 720 };
+        let area = logical_area(rect, 125).unwrap();
+        assert_eq!(area.origin, [0.0, 32.0]);
+        assert_eq!(area.size, [1024.0, 544.0]);
+        assert!(logical_area(rect, 0).is_none());
+        assert!(logical_area(RECT::default(), 100).is_none());
+    }
 }

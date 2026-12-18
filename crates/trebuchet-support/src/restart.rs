@@ -12,6 +12,17 @@ use trebuchet_core::GameEdition;
 /// Lets a restarted Trebuchet pass the single instance check (`AppConstants.RestartArg`).
 pub const RESTART_ARG: &str = "--restart";
 
+/// Marks a single retry after the automatic OpenGL startup failed.
+pub const SOFTWARE_FALLBACK_ARG: &str = "--software-fallback";
+
+/// Keep the same entry point, including the edition picker. The old instance has released its mutex.
+pub fn software_restart_arguments(current: &[String]) -> Vec<String> {
+    // The first renderer wins, even if an unrecognized value was supplied originally.
+    let mut args = vec!["--renderer".into(), "software".into(), SOFTWARE_FALLBACK_ARG.into()];
+    args.extend(current.iter().filter(|arg| *arg != RESTART_ARG).cloned());
+    args
+}
+
 /// True when the command line carries [`RESTART_ARG`] (`args.Contains(AppConstants.RestartArg)` in `Program.Main`).
 pub fn has_restart_arg<I, S>(args: I) -> bool
 where
@@ -115,6 +126,21 @@ pub fn windows_command_line<S: AsRef<str>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_retry_keeps_the_entry_point_and_rechecks_the_mutex() {
+        let picker = software_restart_arguments(&[]);
+        assert_eq!(GameEdition::parse_args(&picker), None);
+        assert_eq!(picker, ["--renderer", "software", SOFTWARE_FALLBACK_ARG]);
+        let current = ["--enhanced", "--ptc", "--restart", "--panel", "servers", "--catapult"].map(String::from);
+        let retry = software_restart_arguments(&current);
+        assert_eq!(GameEdition::parse_args(&retry), Some(GameEdition::EnhancedPtc));
+        assert_eq!(&retry[3..], ["--enhanced", "--ptc", "--panel", "servers", "--catapult"]);
+        assert!(!has_restart_arg(&retry));
+        let crash = restart_arguments(retry, GameEdition::EnhancedPtc);
+        assert_eq!(&crash[..3], ["--renderer", "software", SOFTWARE_FALLBACK_ARG]);
+        assert!(has_restart_arg(&crash));
+    }
 
     #[test]
     fn the_edition_switches_and_restart_are_added_once() {

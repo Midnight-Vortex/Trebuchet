@@ -27,7 +27,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
     s.sync_lists.rescan();
-    let Some(profile) = s.sync_lists.profile.clone() else {
+    let Some(profile) = s.sync_lists.profile.as_mut() else {
         if let Some(error) = &s.sync_lists.error {
             widgets::status_card(ui, Tone::Danger.color(p), |ui| {
                 ui.label(RichText::new(format!("Failed to load the profile ({error})")).color(p.text));
@@ -37,7 +37,9 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         }
         return;
     };
-    let mut entries = profile.modlist.clone();
+    let mut entries = std::mem::take(&mut profile.modlist);
+    let url = profile.sync_url.clone();
+    let mut sync_request = None;
     super::mods::ensure_details(s, &entries, false);
     let workshop = s.store.paths().workshop_folder();
     let (bytes, outdated) = mod_list::totals(&entries, &s.mod_details, &s.sync_view);
@@ -48,11 +50,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             widgets::icon_tile(ui, icon::LINK, Tone::Info.color(p), 36.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new(l.tr("Sync")).font(theme::semibold(15.0)).color(p.text));
-                let url = if profile.sync_url.is_empty() {
-                    l.t("Keine Adresse", "No address")
-                } else {
-                    profile.sync_url.as_str()
-                };
+                let url = if url.is_empty() { l.t("Keine Adresse", "No address") } else { url.as_str() };
                 ui.add(
                     egui::Label::new(RichText::new(url).font(egui::FontId::monospace(12.5)).color(p.text_muted))
                         .truncate(),
@@ -60,10 +58,10 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, Kind::Primary, Some(icon::ARROWS_CLOCKWISE), l.tr("Sync")).clicked() {
-                    sync(s, false);
+                    sync_request = Some(false);
                 }
                 if button(ui, Kind::Secondary, Some(icon::NOTE_PENCIL), l.tr("Edit")).clicked() {
-                    sync(s, true);
+                    sync_request = Some(true);
                 }
             });
         });
@@ -127,7 +125,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         super::mods::update_mods(s, ids);
     }
     ui.add_space(16.0);
-    connections(ui, l, &profile);
+    if let Some(profile) = s.sync_lists.profile.as_mut() {
+        profile.modlist = entries;
+        connections(ui, l, profile);
+    }
+    if let Some(edit) = sync_request {
+        sync(s, edit);
+    }
 }
 
 /// The server connections of the list (read only).
