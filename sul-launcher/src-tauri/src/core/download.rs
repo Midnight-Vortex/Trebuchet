@@ -19,6 +19,8 @@ pub enum DlEvent {
     /// Mod fertig. manifest_id 0 = unbekannt; fetched = tatsächlich übers Netz geladene Bytes (0 = unbekannt oder
     /// nichts nötig).
     Finished { id: String, manifest_id: u64, fetched: u64 },
+    /// Vorbereitung (Manifeste): so viele Mods von total sind bereit oder gescheitert.
+    Prepared { done: usize, total: usize },
 }
 
 pub struct Request<'a> {

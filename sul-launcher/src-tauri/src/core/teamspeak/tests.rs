@@ -36,6 +36,10 @@ struct TestServer {
 }
 
 fn serve(body: Vec<u8>, etag: &str) -> TestServer {
+    serve_with_cancel(body, etag, None)
+}
+
+fn serve_with_cancel(body: Vec<u8>, etag: &str, cancel: Option<Arc<AtomicBool>>) -> TestServer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/ts3/conan_exiles-win64.ts3_plugin", listener.local_addr().unwrap());
     let content = Arc::new(Mutex::new((body, etag.to_string())));
@@ -59,6 +63,9 @@ fn serve(body: Vec<u8>, etag: &str) -> TestServer {
             let is_get = first.starts_with("GET");
             if is_get {
                 g.fetch_add(1, Ordering::SeqCst);
+                if let Some(flag) = &cancel {
+                    flag.store(true, Ordering::SeqCst);
+                }
             }
             let etag_line = if etag.is_empty() { String::new() } else { format!("ETag: \"{etag}\"\r\n") };
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{etag_line}Connection: close\r\n\r\n", body.len());
@@ -105,7 +112,8 @@ fn run(url: &str, dir: &Path, client: &FakeClient, answer: bool, st: &mut Plugin
         asked.fetch_add(1, Ordering::SeqCst);
         answer
     };
-    let job = PluginJob { url, plugins_dir: dir, client, connect: Some("ts3server://schattenundlicht"), ask: &ask };
+    let cancel = AtomicBool::new(false);
+    let job = PluginJob { url, plugins_dir: dir, client, connect: Some("ts3server://schattenundlicht"), ask: &ask, cancel: &cancel };
     let rep = sync_plugin(&job, st);
     (rep, asked.load(Ordering::SeqCst))
 }
@@ -247,12 +255,30 @@ fn installs_files_via_side_files() {
     let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(NEW_SUFFIX)).collect();
     assert!(leftovers.is_empty());
 
-    // Lässt sich eine Datei nicht ersetzen (hier: ein Ordner im Weg), bleibt die alte und keine Nebendatei.
+    // Erst das zweite Ziel ist blockiert. Die erste Datei muss zurück oder bei Erstinstallation wieder weg.
     let blocked = tmp.path().join("p2");
-    fs::create_dir_all(blocked.join("conan_exiles.dll").join("x")).unwrap();
-    let err = install_files(&blocked, &files[..1]).unwrap_err();
-    assert!(err.contains("kann nicht ersetzt werden"), "{err}");
-    assert!(!blocked.join(format!("conan_exiles.dll{NEW_SUFFIX}")).exists());
+    fs::create_dir_all(blocked.join("sub/r.txt")).unwrap();
+    let dll = blocked.join(PLUGIN_FILE);
+    assert!(install_files(&blocked, &files).is_err());
+    assert!(!dll.exists());
+    fs::write(&dll, b"alt").unwrap();
+    let err = install_files(&blocked, &files).unwrap_err();
+    assert!(err.contains("r.txt") && err.contains("kann nicht ersetzt werden"), "{err}");
+    assert_eq!(fs::read(&dll).unwrap(), b"alt");
+    assert!(blocked.join("sub/r.txt").is_dir());
+    assert!(!blocked.join(UPDATE_DIR).exists());
+}
+
+#[test]
+fn cancel_after_staging_preserves_old_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dll = tmp.path().join(PLUGIN_FILE);
+    fs::write(&dll, b"alt").unwrap();
+    let files = [(PLUGIN_FILE.to_string(), b"neu".to_vec())];
+    let err = install_checked(tmp.path(), &files, &AtomicBool::new(true)).unwrap_err();
+    assert_eq!(err.message, "Abgebrochen.");
+    assert_eq!(fs::read(dll).unwrap(), b"alt");
+    assert!(!tmp.path().join(UPDATE_DIR).exists());
 }
 
 #[test]
@@ -281,6 +307,83 @@ fn compares_versions() {
 }
 
 // ---------- Plugin-Ablauf (lokaler Testserver) ----------
+
+#[test]
+fn cancelled_download_does_not_install_even_with_teamspeak_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let srv = serve_with_cancel(package("1", "win64", b"neu"), "a", Some(cancel.clone()));
+    let client = FakeClient::default();
+    let mut st = PluginState::default();
+    let job = PluginJob {
+        url: &srv.url, plugins_dir: tmp.path(), client: &client, connect: None, cancel: &cancel,
+        ask: &|_| panic!("TeamSpeak ist geschlossen"),
+    };
+    let rep = sync_plugin(&job, &mut st);
+    assert_eq!(rep.status, PluginStatus::Cancelled);
+    assert!(rep.downloaded);
+    assert_eq!(st, PluginState::default());
+    assert!(!tmp.path().join(PLUGIN_FILE).exists());
+    assert!(client.starts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn pending_backup_blocks_start_and_is_never_overwritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join(UPDATE_DIR);
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("sicherung"), b"alt").unwrap();
+    let client = FakeClient::default();
+    let (rep, _) = run("", tmp.path(), &client, true, &mut PluginState::default());
+    assert!(rep.block_start && !rep.restarted);
+    assert!(install_files(tmp.path(), &[(PLUGIN_FILE.into(), b"neu".to_vec())]).is_err());
+    assert_eq!(fs::read(work.join("sicherung")).unwrap(), b"alt");
+}
+
+#[test]
+fn cancel_during_question_prevents_closing_and_installing() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join(PLUGIN_FILE), b"alt").unwrap();
+    let srv = serve(package("2", "win64", b"neu"), "b");
+    let client = FakeClient { running: Mutex::new(true), closes: true, ..Default::default() };
+    let cancel = AtomicBool::new(false);
+    let ask = |_: &str| {
+        cancel.store(true, Ordering::SeqCst);
+        true
+    };
+    let job = PluginJob { url: &srv.url, plugins_dir: tmp.path(), client: &client, connect: None, cancel: &cancel, ask: &ask };
+    assert_eq!(sync_plugin(&job, &mut PluginState::default()).status, PluginStatus::Cancelled);
+    assert_eq!(client.close_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(tmp.path().join(PLUGIN_FILE)).unwrap(), b"alt");
+}
+
+#[test]
+fn failed_update_restarts_only_with_verified_old_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let srv = serve(package("1", "win64", b"alt"), "a");
+    let client = FakeClient { closes: true, ..Default::default() };
+    let mut st = PluginState::default();
+    run(&srv.url, dir, &client, true, &mut st);
+    let original = st.clone();
+    fs::create_dir(dir.join("blockiert")).unwrap();
+    let update = package_with("2", "win64", &[("plugins/conan_exiles.dll", b"neu"), ("plugins/blockiert", b"x")]);
+    *srv.content.lock().unwrap() = (update, "b".into());
+    *client.running.lock().unwrap() = true;
+    let (rep, _) = run(&srv.url, dir, &client, true, &mut st);
+    assert_eq!(rep.status, PluginStatus::Outdated);
+    assert!(rep.restarted && !rep.block_start);
+    assert_eq!(st, original);
+    assert!(installed_ok(dir, &st, true));
+
+    fs::write(dir.join(PLUGIN_FILE), b"fremd").unwrap();
+    let (rep, _) = run(&srv.url, dir, &client, true, &mut st);
+    assert!(rep.block_start && !rep.restarted);
+    assert_eq!(client.starts.lock().unwrap().len(), 1);
+    assert!(!rep.warnings[0].contains("bleibt"));
+    assert_eq!(fs::read(dir.join(PLUGIN_FILE)).unwrap(), b"fremd");
+    assert_eq!(st, original);
+}
 
 #[test]
 fn installs_then_stays_current_then_updates() {

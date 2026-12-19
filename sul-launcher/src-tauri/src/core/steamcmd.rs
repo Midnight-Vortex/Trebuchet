@@ -164,15 +164,23 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut target = fs::File::create(&out).map_err(|e| format!("{} kann nicht geschrieben werden: {e}", out.display()))?;
-        std::io::copy(&mut entry, &mut target).map_err(|e| format!("Entpacken fehlgeschlagen: {e}"))?;
+        let written = std::io::copy(&mut entry, &mut target).map_err(|e| format!("Entpacken fehlgeschlagen: {e}"))?;
+        if written != entry.size() {
+            return Err(format!("{} wurde unvollständig entpackt.", out.display()));
+        }
+        target.sync_all().map_err(|e| format!("{} kann nicht gespeichert werden: {e}", out.display()))?;
     }
     Ok(())
+}
+
+fn nonempty_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
 /// Sorgt dafür, dass steamcmd.exe im Ordner liegt (lädt und entpackt es beim ersten Bedarf).
 pub fn ensure_steamcmd(dir: &Path) -> Result<PathBuf, String> {
     let exe = dir.join(STEAMCMD_EXE);
-    if exe.is_file() {
+    if nonempty_file(&exe) {
         return Ok(exe);
     }
     fs::create_dir_all(dir).map_err(|e| format!("Ordner {} kann nicht angelegt werden: {e}", dir.display()))?;
@@ -183,15 +191,23 @@ pub fn ensure_steamcmd(dir: &Path) -> Result<PathBuf, String> {
         .take(64 * 1024 * 1024)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("steamcmd kann nicht geladen werden: {e}"))?;
-    let zip_path = dir.join("steamcmd.zip");
-    fsutil::write_atomic(&zip_path, &bytes)?;
-    extract_zip(&zip_path, dir)?;
-    let _ = fs::remove_file(&zip_path);
-    if exe.is_file() {
-        Ok(exe)
-    } else {
-        Err("steamcmd.exe fehlt nach dem Entpacken.".into())
+    install_steamcmd(dir, &bytes)
+}
+
+fn install_steamcmd(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    // Auf demselben Laufwerk entpacken. Erst nach dem letzten Eintrag die Startdatei freigeben.
+    let tmp = tempfile::tempdir_in(dir).map_err(|e| format!("Temporärer Ordner für steamcmd kann nicht angelegt werden: {e}"))?;
+    let zip_path = tmp.path().join("steamcmd.zip");
+    fs::write(&zip_path, bytes).map_err(|e| format!("steamcmd.zip kann nicht gespeichert werden: {e}"))?;
+    let unpacked = tmp.path().join("entpackt");
+    extract_zip(&zip_path, &unpacked)?;
+    let staged = unpacked.join(STEAMCMD_EXE);
+    if !nonempty_file(&staged) {
+        return Err("steamcmd.exe fehlt nach dem Entpacken oder ist leer.".into());
     }
+    let exe = dir.join(STEAMCMD_EXE);
+    fs::rename(staged, &exe).map_err(|e| format!("steamcmd.exe kann nicht installiert werden: {e}"))?;
+    Ok(exe)
 }
 
 /// Startet steamcmd fensterlos und wertet die Ausgabe aus. Bei cancel wird steamcmd beendet.
@@ -434,6 +450,29 @@ mod tests {
         apply_event(&mut r, &CmdEvent::Success("2".into()));
         apply_event(&mut r, &CmdEvent::Failed("2".into(), "spät".into()));
         assert!(r.succeeded.contains("2") && r.failed.is_empty());
+    }
+
+    #[test]
+    fn failed_extraction_does_not_publish_steamcmd() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = |data: &[u8], fail: bool| {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            w.start_file(STEAMCMD_EXE, opt).unwrap();
+            w.write_all(data).unwrap();
+            if fail {
+                // Die EXE ist schon entpackt, aber kein Ordner für den zweiten Eintrag.
+                w.start_file("steamcmd.exe/fehler", opt).unwrap();
+                w.write_all(b"x").unwrap();
+            }
+            w.finish().unwrap().into_inner()
+        };
+        assert!(install_steamcmd(dir.path(), &archive(b"exe", true)).is_err());
+        assert!(install_steamcmd(dir.path(), &archive(b"", false)).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let exe = install_steamcmd(dir.path(), &archive(b"exe", false)).unwrap();
+        assert_eq!(fs::read(exe).unwrap(), b"exe");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

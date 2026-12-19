@@ -9,6 +9,7 @@ enum Encoding {
     Utf8,
     Utf8Bom,
     Utf16Le,
+    Utf16Be,
 }
 
 #[derive(Debug, Clone)]
@@ -34,31 +35,45 @@ fn key_of(line: &str) -> Option<&str> {
 
 impl IniDoc {
     pub fn parse(text: &str) -> Self {
-        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        // Bei gemischten Zeilenenden bleibt das jeweilige CR an der Zeile.
+        let crlf = text.contains("\r\n") && text.split("\r\n").all(|part| !part.contains('\n'));
+        let newline = if crlf { "\r\n" } else { "\n" };
         let trailing_newline = text.is_empty() || text.ends_with('\n');
-        let body = text.strip_suffix('\n').unwrap_or(text);
-        let body = body.strip_suffix('\r').unwrap_or(body);
+        let body = text.strip_suffix(newline).unwrap_or(text);
         let lines = if text.is_empty() {
             Vec::new()
         } else {
-            body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect()
+            body.split(newline).map(str::to_owned).collect()
         };
         IniDoc { lines, newline, trailing_newline, encoding: Encoding::Utf8 }
     }
 
-    fn from_bytes(bytes: &[u8]) -> Self {
-        if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-            let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-            let mut doc = Self::parse(&String::from_utf16_lossy(&units));
-            doc.encoding = Encoding::Utf16Le;
-            return doc;
+    fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let (text, encoding) = if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+            let (pairs, rest) = bytes[2..].as_chunks::<2>();
+            if !rest.is_empty() {
+                return Err("unvollständiges UTF-16-Zeichen am Dateiende".into());
+            }
+            let le = bytes[0] == 0xFF;
+            let decode = if le { u16::from_le_bytes } else { u16::from_be_bytes };
+            let units: Vec<_> = pairs.iter().copied().map(decode).collect();
+            let text = String::from_utf16(&units).map_err(|_| "ungültige UTF-16-Zeichenfolge")?;
+            (text, if le { Encoding::Utf16Le } else { Encoding::Utf16Be })
+        } else {
+            let (body, encoding) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+                Some(rest) => (rest, Encoding::Utf8Bom),
+                None => (bytes, Encoding::Utf8),
+            };
+            let text = std::str::from_utf8(body)
+                .map_err(|e| format!("kein gültiges UTF-8 ({e}). Bitte als UTF-8 oder UTF-16 mit BOM speichern."))?;
+            (text.to_owned(), encoding)
+        };
+        if text.contains('\0') {
+            return Err("unerwartetes Nullzeichen (möglicherweise UTF-16 ohne BOM)".into());
         }
-        if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-            let mut doc = Self::parse(&String::from_utf8_lossy(rest));
-            doc.encoding = Encoding::Utf8Bom;
-            return doc;
-        }
-        Self::parse(&String::from_utf8_lossy(bytes))
+        let mut doc = Self::parse(&text);
+        doc.encoding = encoding;
+        Ok(doc)
     }
 
     fn to_bytes(&self) -> Vec<u8> {
@@ -66,12 +81,9 @@ impl IniDoc {
         match self.encoding {
             Encoding::Utf8 => text.into_bytes(),
             Encoding::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
-            Encoding::Utf16Le => {
-                let mut out = vec![0xFF, 0xFE];
-                for u in text.encode_utf16() {
-                    out.extend_from_slice(&u.to_le_bytes());
-                }
-                out
+            Encoding::Utf16Le | Encoding::Utf16Be => {
+                let encode = if self.encoding == Encoding::Utf16Le { u16::to_le_bytes } else { u16::to_be_bytes };
+                std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(encode).collect()
             }
         }
     }
@@ -123,7 +135,13 @@ impl IniDoc {
         for &(head, end) in &sections {
             for line in &mut self.lines[head + 1..end] {
                 if key_of(line).is_some_and(|k| k.eq_ignore_ascii_case(key)) {
-                    *line = new_line.clone();
+                    if line.split_once('=').is_some_and(|(_, v)| v.trim() != value) {
+                        let keep_cr = line.ends_with('\r');
+                        line.clone_from(&new_line);
+                        if keep_cr {
+                            line.push('\r');
+                        }
+                    }
                     found = true;
                 }
             }
@@ -179,7 +197,7 @@ impl IniDoc {
 /// Liest eine INI-Datei; fehlt sie, gibt es ein leeres Dokument.
 pub fn load(path: &Path) -> Result<IniDoc, String> {
     match fs::read(path) {
-        Ok(bytes) => Ok(IniDoc::from_bytes(&bytes)),
+        Ok(bytes) => IniDoc::from_bytes(&bytes).map_err(|e| format!("{} kann nicht gelesen werden: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(IniDoc::parse("")),
         Err(e) => Err(format!("{} kann nicht gelesen werden: {e}", path.display())),
     }
@@ -202,16 +220,12 @@ pub fn ensure_backup(path: &Path) -> Result<(), String> {
 
 /// Speichert nur, wenn sich der Inhalt geändert hat (vorher Sicherung).
 pub fn save_if_changed(path: &Path, doc: &IniDoc) -> Result<bool, String> {
-    let new = doc.to_bytes();
-    let old = fs::read(path).ok();
-    if old.as_deref() == Some(new.as_slice()) || (old.is_none() && doc.lines.is_empty()) {
+    // Auch beim Speichern Lesefehler melden. Allein eine andere Kodierung ist kein Änderungsgrund.
+    if load(path)?.to_text() == doc.to_text() {
         return Ok(false);
     }
     ensure_backup(path)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(path, new).map_err(|e| format!("{} kann nicht geschrieben werden: {e}", path.display()))?;
+    crate::core::fsutil::write_atomic(path, &doc.to_bytes())?;
     Ok(true)
 }
 
@@ -250,6 +264,44 @@ mod tests {
         for text in [ENGINE, "", "a=1", "[x]\nk=v\n", "[x]\r\nk=v"] {
             assert_eq!(IniDoc::parse(text).to_text(), text);
         }
+    }
+
+    #[test]
+    fn invalid_encoding_is_reported_without_touching_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Engine.ini");
+        for bytes in [
+            &b"[Audio]\nName=M\xFCller\n"[..], b"\xEF\xBB\xBF\xFC", b"\xFF\xFE\x41",
+            b"\xFF\xFE\x00\xD8", b"\xFE\xFF\xDC\x00", b"[\0x\0]\0",
+        ] {
+            fs::write(&path, bytes).unwrap();
+            let err = load(&path).unwrap_err();
+            assert!(err.contains("Engine.ini") && err.contains("UTF-"), "{err}");
+            assert!(save_if_changed(&path, &IniDoc::parse("neu")).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(!backup_path(&path).exists());
+        }
+    }
+
+    #[test]
+    fn unchanged_value_keeps_spacing_bom_and_mixed_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Engine.ini");
+        let text = "; Grüße\r\n[SystemSettings]\n  DW.MountModsInPlace = 1 \r\n";
+        let bytes = format!("\u{feff}{text}").into_bytes();
+        fs::write(&path, &bytes).unwrap();
+        let mut doc = load(&path).unwrap();
+        apply_mount_in_place(&mut doc, true);
+        assert_eq!(doc.to_bytes(), bytes);
+        assert!(!save_if_changed(&path, &doc).unwrap());
+        assert!(!backup_path(&path).exists());
+        apply_mount_in_place(&mut doc, false);
+        assert!(save_if_changed(&path, &doc).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), "\u{feff}; Grüße\r\n".as_bytes());
+        assert!(!save_if_changed(&path, &doc).unwrap());
+
+        let be: Vec<_> = format!("\u{feff}{text}").encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(IniDoc::from_bytes(&be).unwrap().to_bytes(), be);
     }
 
     #[test]

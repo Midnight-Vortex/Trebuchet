@@ -29,6 +29,7 @@
       <div id="notices"></div>
       <div id="status" class="status">Wird geladen …</div>
       <div class="bar"><div id="bar-fill"></div></div>
+      <div id="prep" class="prep" title="Mod-Manifeste werden von Steam geholt"><div class="prepbar"><div id="prep-fill"></div></div><span id="prep-text"></span></div>
       <div id="substatus" class="substatus">&nbsp;</div>
       <button id="btn-play" class="play" disabled title="Spiel und TeamSpeak starten und mit den Servern verbinden">Beitreten</button>
       <button id="btn-launch" class="launch" disabled title="Spiel und TeamSpeak nur starten, ohne mit einem Server zu verbinden">Starten</button>
@@ -90,7 +91,7 @@
         <div class="info">Die Modliste kommt vor jedem Start vom Projekt Schatten und Licht. Mit dem hier eingetragenen Server verbindet sich das Spiel nach dem Start; ein selbst eingetragener Server hat Vorrang vor der Vorgabe des Projekts.</div>
         <div class="grid">
           <div><label>Servername</label><input id="f-sname" type="text"></div>
-          <div><label>Adresse</label><input id="f-saddr" type="text" spellcheck="false" placeholder="leer = nicht direkt verbinden"></div>
+          <div><label>Adresse</label><input id="f-saddr" type="text" spellcheck="false" placeholder="leer = Server des Projekts"></div>
           <div><label>Port</label><input id="f-sport" type="number" min="1" max="65535"></div>
           <div><label>Passwort</label><input id="f-spass" type="password"></div>
         </div>

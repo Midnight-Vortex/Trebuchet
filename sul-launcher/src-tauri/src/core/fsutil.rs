@@ -5,21 +5,15 @@ use std::path::Path;
 
 /// Schreibt eine Datei über eine temporäre Datei und benennt sie dann um, damit nie eine halbe Datei liegen bleibt.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Ordner {} kann nicht angelegt werden: {e}", parent.display()))?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    {
-        let mut f = fs::File::create(&tmp)
-            .map_err(|e| format!("Datei {} kann nicht geschrieben werden: {e}", tmp.display()))?;
-        f.write_all(bytes)
-            .map_err(|e| format!("Datei {} kann nicht geschrieben werden: {e}", tmp.display()))?;
-        f.sync_all().ok();
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("Datei {} kann nicht ersetzt werden: {e}", path.display()))
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Ordner {} kann nicht angelegt werden: {e}", parent.display()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("Temporäre Datei in {} kann nicht angelegt werden: {e}", parent.display()))?;
+    tmp.write_all(bytes).and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| format!("Datei {} kann nicht geschrieben werden: {e}", path.display()))?;
+    tmp.persist(path).map_err(|e| format!("Datei {} kann nicht ersetzt werden: {e}", path.display()))?;
+    Ok(())
 }
 
 /// Größe aller Dateien unter einem Ordner (0, wenn er fehlt).
@@ -74,5 +68,20 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "hallo welt");
         assert_eq!(dir_size(dir.path()), 10);
         assert_eq!(dir_size(&dir.path().join("fehlt")), 0);
+    }
+
+    #[test]
+    fn atomic_write_leaves_other_files_alone_and_cleans_up_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("a.tmp");
+        fs::write(&other, b"fremd").unwrap();
+        let target = dir.path().join("a");
+        write_atomic(&target, b"neu").unwrap();
+        assert_eq!(fs::read(other).unwrap(), b"fremd");
+        let blocked = dir.path().join("ordner");
+        fs::create_dir(&blocked).unwrap();
+        assert!(write_atomic(&blocked, b"x").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "sul-launcher"
-version = "0.4.0"
+version = "0.7.0"
 description = "Slingshot - SuL Launcher: Spieler-Client fuer Schatten und Licht (Conan Exiles Enhanced)"
 license = "GPL-2.0-only"
 edition = "2021"
@@ -26,16 +26,17 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 tauri = { version = "2", features = [] }
 url = "2"
 ureq = { version = "2", features = ["json"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # Prüfsummen (TeamSpeak-Plugin, Installer).
-sha2 = "0.10"
-
-[dev-dependencies]
+sha2 = "0.11"
+# Steht schon im Baum (über reqwest/steamroom) mit ring UND aws-lc-rs; dann wählt rustls kein Backend selbst.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 tempfile = "3"
 
 [profile.release]
-lto = true
-codegen-units = 1
+# Schnell bauen: thin-LTO und 16 Einheiten nutzen alle Kerne (vorher lto=true, 1 Einheit: ein Kern, ~155 s).
+lto = "thin"
+codegen-units = 16
 strip = true
 
 [target."cfg(windows)".dependencies]

@@ -1,5 +1,5 @@
 //! Ablauf "Spielen" bzw. "Nur aktualisieren": B (Modliste) -> C (Mods) -> D (Start).
-use crate::core::config::{Defaults, DownloadBackend, Settings};
+use crate::core::config::{self, Defaults, DownloadBackend, Settings};
 use crate::core::download::{self, DlEvent, ModDownloader};
 use crate::core::datadir::DataDir;
 use crate::core::state::{ModState, State, SyncOutcome};
@@ -23,6 +23,9 @@ pub struct Progress {
     pub bytes_total: u64,
     /// Kein bekannter Fortschritt (Balken läuft durch).
     pub busy: bool,
+    /// Vorbereitete Mods (Manifeste) für den kleinen Balken; prep_total 0 = keiner.
+    pub prep_done: usize,
+    pub prep_total: usize,
 }
 
 pub trait Reporter {
@@ -88,7 +91,13 @@ pub enum Mode {
     Join,
 }
 
-pub fn run(mut job: Job, mode: Mode) -> Result<Outcome, String> {
+pub fn run(job: Job, mode: Mode) -> Result<Outcome, String> {
+    run_with_details(job, mode, workshop::fetch_details)
+}
+
+type FetchDetails = fn(&[String]) -> Result<HashMap<String, ModDetails>, String>;
+
+fn run_with_details(mut job: Job, mode: Mode, fetch_details: FetchDetails) -> Result<Outcome, String> {
     let play = mode != Mode::Update;
     let join = mode == Mode::Join;
     let mut out = Outcome::default();
@@ -101,7 +110,7 @@ pub fn run(mut job: Job, mode: Mode) -> Result<Outcome, String> {
     }
 
     sync_modlist(&mut job, &mut out)?;
-    let files = update_mods(&mut job, &mut out)?;
+    let files = update_mods(&mut job, &mut out, fetch_details)?;
     teamspeak_step(&mut job, &mut out, play, join)?;
 
     let Some(game_dir) = game_dir else {
@@ -109,10 +118,10 @@ pub fn run(mut job: Job, mode: Mode) -> Result<Outcome, String> {
         return Ok(out);
     };
     step(&job, "Spiel wird vorbereitet …")?;
-    prepare_ini(&game_dir, job.settings)?;
+    let auto_connect = join && job.settings.server.is_set();
+    out.warnings.extend(prepare_ini(&game_dir, job.settings, auto_connect)?);
     let modlist_file = job.data.modlist_file();
     launch::write_modlist(&modlist_file, &files)?;
-    let auto_connect = join && job.settings.server.is_set();
     step(&job, "Conan Exiles wird gestartet …")?;
     let pid = launch::start_game(&game_dir, job.settings.battleye, &modlist_file, auto_connect)?;
     log::info(&format!(
@@ -147,12 +156,14 @@ fn teamspeak_step(job: &mut Job, out: &mut Outcome, play: bool, join: bool) -> R
     let client = teamspeak::System { exe: install.exe() };
     let connect =
         if join && job.settings.ts_autoconnect { teamspeak::connect_url(&d.ts3_server, &job.settings.character_name) } else { None };
-    let mut restarted = false;
     if !d.ts3_plugin_url.trim().is_empty() {
         step(job, "TeamSpeak-Plugin wird geprüft …")?;
-        restarted = sync_ts_plugin(job, out, &install, &client, connect.as_deref(), &d.ts3_plugin_url)?.restarted;
+        let rep = sync_ts_plugin(job, out, &install, &client, connect.as_deref(), &d.ts3_plugin_url)?;
+        if rep.restarted || rep.block_start {
+            return Ok(());
+        }
     }
-    if play && job.settings.ts_autostart && !restarted {
+    if play && job.settings.ts_autostart {
         if client.is_running() {
             log::info("TeamSpeak läuft bereits, keine neue Verbindung");
         } else {
@@ -189,8 +200,16 @@ fn sync_ts_plugin(
         yes
     };
     let plugins_dir = install.plugins_dir();
-    let rep = teamspeak::sync_plugin(&PluginJob { url, plugins_dir: &plugins_dir, client, connect, ask: &ask }, &mut job.state.teamspeak);
+    let plugin = PluginJob { url, plugins_dir: &plugins_dir, client, connect, ask: &ask, cancel: job.cancel };
+    let rep = teamspeak::sync_plugin(&plugin, &mut job.state.teamspeak);
+    if rep.status == PluginStatus::Cancelled {
+        return Err("Abgebrochen.".into());
+    }
+    // Ein bereits begonnener Tausch ist abgeschlossen. Den neuen Stand auch bei spätem Abbruch sichern.
     job.state.save(&job.data.state_file())?;
+    if job.cancel.load(Ordering::SeqCst) {
+        return Err(rep.warnings.first().filter(|_| rep.block_start).cloned().unwrap_or_else(|| "Abgebrochen.".into()));
+    }
     out.warnings.extend(rep.warnings.iter().cloned());
     if rep.first_install {
         out.warnings.push(teamspeak::FIRST_INSTALL_HINT.into());
@@ -216,6 +235,7 @@ pub fn run_teamspeak_plugin(mut job: Job) -> Result<Outcome, String> {
         PluginStatus::Installed => format!("TeamSpeak-Plugin {v} installiert."),
         PluginStatus::Outdated => format!("TeamSpeak-Plugin {v} ist veraltet."),
         PluginStatus::Unchecked => format!("TeamSpeak-Plugin {v} installiert, Server nicht erreichbar."),
+        PluginStatus::Cancelled => return Err("Abgebrochen.".into()),
         PluginStatus::Missing => {
             return Err(out.warnings.first().cloned().unwrap_or_else(|| "TeamSpeak-Plugin nicht installiert.".into()))
         }
@@ -276,21 +296,37 @@ pub fn run_self_update(job: Job, confirmed: Option<&str>) -> Result<Outcome, Str
 }
 
 /// Engine.ini (Mods direkt einbinden) und, mit Serververbindung, Game.ini (letzte Verbindung) schonend setzen.
-fn prepare_ini(game_dir: &Path, settings: &Settings) -> Result<(), String> {
+/// Eine INI in unbekannter Kodierung bleibt unangetastet; das Spiel startet trotzdem, mit Hinweis (Ergebnis).
+fn prepare_ini(game_dir: &Path, settings: &Settings, auto_connect: bool) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
     let engine = ini::user_ini(game_dir, "Engine");
-    let mut doc = ini::load(&engine)?;
-    ini::apply_mount_in_place(&mut doc, settings.mount_mods_in_place);
-    ini::save_if_changed(&engine, &doc)?;
-    if settings.server.is_set() {
+    match ini::load(&engine) {
+        Ok(mut doc) => {
+            ini::apply_mount_in_place(&mut doc, settings.mount_mods_in_place);
+            ini::save_if_changed(&engine, &doc)?;
+        }
+        Err(e) => {
+            log::error(&e);
+            warnings.push(format!("{e} Die Einstellung „Mods direkt einbinden“ wurde deshalb nicht gesetzt."));
+        }
+    }
+    if auto_connect {
         if settings.server.port == 0 {
             return Err("Der Port des Servers ist ungültig (Einstellungen).".into());
         }
         let game = ini::user_ini(game_dir, "Game");
-        let mut doc = ini::load(&game)?;
-        ini::apply_last_connection(&mut doc, &settings.server);
-        ini::save_if_changed(&game, &doc)?;
+        match ini::load(&game) {
+            Ok(mut doc) => {
+                ini::apply_last_connection(&mut doc, &settings.server);
+                ini::save_if_changed(&game, &doc)?;
+            }
+            Err(e) => {
+                log::error(&e);
+                warnings.push(format!("{e} Die Direktverbindung nutzt deshalb die zuletzt im Spiel gespeicherte Verbindung."));
+            }
+        }
     }
-    Ok(())
+    Ok(warnings)
 }
 
 fn display_server(s: &Settings) -> String {
@@ -322,22 +358,7 @@ fn sync_modlist(job: &mut Job, out: &mut Outcome) -> Result<(), String> {
                     short_list(&list.skipped)
                 ));
             }
-            if job.state.apply_source_list(&source::fingerprint(&url), list.mods, fsutil::now_unix()) == SyncOutcome::KeptMismatch {
-                out.warnings.push("Die vom Server gemeldete Liste (Mod-Mismatch) gilt weiter, die Quelle hat sich nicht geändert.".into());
-            }
-            if let Some(conn) = list.connection {
-                // Ein vom Spieler selbst eingetragener Server hat Vorrang: Die Verbindung der Quelle wird nur
-                // übernommen, solange in den Einstellungen noch die Vorgabe oder die letzte Verbindung der Quelle steht.
-                let untouched = !job.settings.server.is_set()
-                    || job.settings.server == Settings::default().server
-                    || job.state.source_connection.as_ref() == Some(&job.settings.server);
-                job.state.source_connection = Some(conn.clone());
-                if untouched && job.settings.server != conn {
-                    job.settings.server = conn;
-                    out.settings_changed = true;
-                }
-            }
-            job.state.save(&job.data.state_file())?;
+            save_source(job, out, list)?;
         }
         Err(e) => {
             if job.state.modlist.is_empty() {
@@ -350,11 +371,51 @@ fn sync_modlist(job: &mut Job, out: &mut Outcome) -> Result<(), String> {
     Ok(())
 }
 
+/// Liste und Server vor dem ersten Download sichern. Die App übernimmt den Job auch bei Fehlern.
+fn save_source(job: &mut Job, out: &mut Outcome, list: modlist_source::SourceList) -> Result<(), String> {
+    let mut state = job.state.clone();
+    if state.apply_source_list(&source::fingerprint(job.source.trim()), list.mods, fsutil::now_unix()) == SyncOutcome::KeptMismatch {
+        out.warnings.push("Die vom Server gemeldete Liste (Mod-Mismatch) gilt weiter, die Quelle hat sich nicht geändert.".into());
+    }
+    let mut settings = job.settings.clone();
+    if let Some(conn) = list.connection {
+        // Alte Stände einmalig einordnen. Eine manuelle Wahl bleibt auch beim Gleichstand mit der Quelle manuell.
+        let matches_source = state.source_connection.as_ref() == Some(&settings.server);
+        let follow = !settings.server.is_set() || match state.server_from_source {
+            None => matches_source || settings.server == Settings::default().server,
+            Some(auto) => auto && matches_source,
+        };
+        state.server_from_source = Some(follow);
+        if follow {
+            settings.server = conn.clone();
+        }
+        state.source_connection = Some(conn);
+    }
+    let changed = settings.server != job.settings.server;
+    let path = job.data.settings_file();
+    if changed {
+        config::save(&path, &settings)?;
+    }
+    if let Err(e) = state.save(&job.data.state_file()) {
+        if changed {
+            if let Err(undo) = config::save(&path, job.settings) {
+                *job.settings = settings;
+                return Err(format!("{e} Serverwechsel konnte nicht zurückgenommen werden: {undo}"));
+            }
+        }
+        return Err(e);
+    }
+    *job.state = state;
+    *job.settings = settings;
+    out.settings_changed = changed;
+    Ok(())
+}
+
 /// C: Details holen, fehlende oder veraltete Mods laden, alle Mod-Dateien auflösen.
-fn update_mods(job: &mut Job, out: &mut Outcome) -> Result<Vec<PathBuf>, String> {
+fn update_mods(job: &mut Job, out: &mut Outcome, fetch_details: FetchDetails) -> Result<Vec<PathBuf>, String> {
     step(job, "Mod-Informationen werden abgerufen …")?;
     let modlist = job.state.modlist.clone();
-    let details = match workshop::fetch_details(&modlist) {
+    let details = match fetch_details(&modlist) {
         Ok(d) => d,
         Err(e) => {
             log::error(&format!("Workshop: {e}"));
@@ -473,6 +534,8 @@ struct ProgressMapper<'a> {
     current: String,
     partial: u64,
     status: String,
+    prep_done: usize,
+    prep_total: usize,
     last_emit: Option<Instant>,
 }
 
@@ -487,6 +550,8 @@ impl<'a> ProgressMapper<'a> {
             current: String::new(),
             partial: 0,
             status: String::new(),
+            prep_done: 0,
+            prep_total: 0,
             last_emit: None,
         }
     }
@@ -508,6 +573,11 @@ impl<'a> ProgressMapper<'a> {
                     self.partial = (*done).min(self.sizes.get(id).copied().unwrap_or(u64::MAX));
                 }
                 false
+            }
+            DlEvent::Prepared { done, total } => {
+                self.prep_done = *done;
+                self.prep_total = *total;
+                done == total
             }
             DlEvent::Finished { id, .. } => {
                 if self.finished.insert(id.clone()) {
@@ -539,6 +609,8 @@ impl<'a> ProgressMapper<'a> {
             bytes_done: (self.bytes_finished + self.partial).min(self.bytes_total),
             bytes_total: self.bytes_total,
             busy: self.bytes_total == 0,
+            prep_done: self.prep_done,
+            prep_total: self.prep_total,
         })
     }
 }
@@ -627,30 +699,144 @@ mod tests {
         assert!(err.contains("Modliste nicht verfügbar"), "{err}");
     }
 
-    #[test]
-    fn update_with_present_mods_needs_no_download() {
+    fn update_present_mods(fetch: FetchDetails, remembered: bool) -> (Outcome, State) {
         let tmp = tempfile::tempdir().unwrap();
         let data = data_dir(tmp.path());
         let content = mods::content_dir(&data.mods_dir());
         let mut state = State::default();
-        // IDs, die es im Workshop nicht gibt: ohne Netz oder mit "nicht verfügbar" wird die vorhandene Datei benutzt.
-        for id in ["9000000000000000001", "9000000000000000002"] {
+        for id in ["1", "2"] {
             fs::create_dir_all(content.join(id)).unwrap();
             fs::write(content.join(id).join("m.pak"), b"x").unwrap();
-            state.mods.insert(id.into(), ModState { title: format!("Mod {id}"), time_updated: 5, ..Default::default() });
+            if remembered {
+                state.mods.insert(id.into(), ModState { title: format!("Mod {id}"), time_updated: 5, ..Default::default() });
+            }
             state.modlist.push(id.into());
         }
         let mut settings = Settings { ts_enabled: false, ..Default::default() };
         let cancel = AtomicBool::new(false);
         let rep = Collect(Mutex::new(Vec::new()));
         let job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
-        let out = run(job, Mode::Update).unwrap();
+        let out = run_with_details(job, Mode::Update, fetch).unwrap();
         assert_eq!(out.message, "2 Mods aktuell.");
         assert!(!out.launched);
         assert!(out.warnings.iter().any(|w| w.contains("zuletzt geholte Liste")));
         assert!(data.state_file().is_file());
         assert!(!data.steamcmd_dir().exists(), "steamcmd wurde nicht gebraucht");
         assert!(rep.0.lock().unwrap().iter().any(|t| t.contains("Modliste")));
+        (out, state)
+    }
+
+    #[test]
+    fn update_with_present_mods_needs_no_download() {
+        let (out, state) = update_present_mods(|ids| {
+            assert_eq!(ids, ["1", "2"]);
+            Ok(ids.iter().map(|id| {
+                let d = ModDetails { id: id.clone(), title: format!("Titel {id}"), available: true, time_updated: 5, ..Default::default() };
+                (id.clone(), d)
+            }).collect())
+        }, true);
+        assert_eq!(state.mods["1"].title, "Titel 1");
+        assert_eq!(out.warnings.len(), 1);
+    }
+
+    #[test]
+    fn workshop_failure_uses_present_mods() {
+        let (out, state) = update_present_mods(|_| Err("offline".into()), true);
+        assert!(out.warnings.iter().any(|w| w.contains("Workshop nicht erreichbar (offline)")));
+        assert_eq!(state.mods["1"].title, "Mod 1");
+    }
+
+    fn unavailable(ids: &[String]) -> Result<HashMap<String, ModDetails>, String> {
+        Ok(ids.iter().map(|id| (id.clone(), ModDetails { id: id.clone(), ..Default::default() })).collect())
+    }
+
+    #[test]
+    fn unavailable_mods_with_local_files_can_still_be_used() {
+        let (out, _) = update_present_mods(unavailable, false);
+        assert_eq!(out.warnings.iter().filter(|w| w.contains("nicht mehr verfügbar")).count(), 2);
+    }
+
+    #[test]
+    fn server_change_survives_failed_update_and_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = data_dir(tmp.path());
+        let connection = |address: &str| config::ServerConnection { address: address.into(), ..Default::default() };
+        let mut settings = Settings { server: connection("a"), ..Default::default() };
+        config::save(&data.settings_file(), &settings).unwrap();
+        let mut state = State { source_connection: Some(connection("a")), ..Default::default() };
+        let cancel = AtomicBool::new(false);
+        let rep = Collect(Mutex::new(Vec::new()));
+        let mut job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
+        let list = |address| modlist_source::SourceList { mods: vec!["1".into()], connection: Some(connection(address)), ..Default::default() };
+        let mut out = Outcome::default();
+        save_source(&mut job, &mut out, list("b")).unwrap();
+        assert!(out.settings_changed);
+        assert!(update_mods(&mut job, &mut out, unavailable).unwrap_err().contains("nicht verfügbar: 1"));
+        *job.settings = config::load(&data.settings_file()).0;
+        *job.state = State::load(&data.state_file());
+        assert_eq!(job.settings.server, connection("b"));
+        assert_eq!(job.state.server_from_source, Some(true));
+        assert_eq!(job.state.source_connection, Some(connection("b")));
+        save_source(&mut job, &mut out, list("c")).unwrap();
+        assert_eq!(job.settings.server, connection("c"));
+        job.settings.server = connection("privat");
+        save_source(&mut job, &mut out, list("privat")).unwrap();
+        assert_eq!(State::load(&data.state_file()).server_from_source, Some(false));
+        save_source(&mut job, &mut out, list("d")).unwrap();
+        assert_eq!(job.settings.server, connection("privat"));
+    }
+
+    #[test]
+    fn failed_save_does_not_advance_the_source() {
+        for block_settings in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = data_dir(tmp.path());
+            let mut settings = Settings::default();
+            let mut state = State::default();
+            let cancel = AtomicBool::new(false);
+            let rep = Collect(Mutex::new(Vec::new()));
+            if block_settings {
+                fs::create_dir(data.settings_file()).unwrap();
+            } else {
+                config::save(&data.settings_file(), &settings).unwrap();
+                fs::create_dir(data.state_file()).unwrap();
+            }
+            let mut job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
+            let conn = config::ServerConnection { address: "neu".into(), ..Default::default() };
+            let list = modlist_source::SourceList { mods: vec!["1".into()], connection: Some(conn), ..Default::default() };
+            let err = save_source(&mut job, &mut Outcome::default(), list).unwrap_err();
+            assert!(err.contains(if block_settings { "settings.json" } else { "state.json" }), "{err}");
+            assert_eq!(state, State::default());
+            assert_eq!(settings, Settings::default());
+            if block_settings {
+                assert!(!data.state_file().exists());
+            } else {
+                assert_eq!(config::load(&data.settings_file()), (settings, None));
+            }
+        }
+    }
+
+    #[test]
+    fn only_direct_connect_changes_the_last_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = ini::user_ini(tmp.path(), "Game");
+        let engine = ini::user_ini(tmp.path(), "Engine");
+        fs::create_dir_all(game.parent().unwrap()).unwrap();
+        let previous = b"[SavedServers]\r\nLastConnected=alt:123\r\nLastPassword=alt\r\n[SavedCoopData]\r\nStartedListenServerSession=True\r\n";
+        fs::write(&game, previous).unwrap();
+        let mut settings = Settings::default();
+        settings.server.address = "neu".into();
+        settings.server.password = "pass".into();
+        prepare_ini(tmp.path(), &settings, false).unwrap();
+        assert_eq!(fs::read(&game).unwrap(), previous);
+        assert!(fs::read_to_string(&engine).unwrap().contains("dw.MountModsInPlace=1"));
+        settings.mount_mods_in_place = false;
+        prepare_ini(tmp.path(), &settings, true).unwrap();
+        assert!(!fs::read_to_string(&engine).unwrap().contains("dw.MountModsInPlace"));
+        let doc = ini::load(&game).unwrap();
+        assert_eq!(doc.get("SavedServers", "LastConnected").as_deref(), Some("neu:7777"));
+        assert_eq!(doc.get("SavedServers", "LastPassword").as_deref(), Some("pass"));
+        assert_eq!(doc.get("SavedCoopData", "StartedListenServerSession").as_deref(), Some("False"));
     }
 
     #[test]

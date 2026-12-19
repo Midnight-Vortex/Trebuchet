@@ -128,6 +128,12 @@ button.primary:hover:not(:disabled), .play:hover:not(:disabled) { color: #000; b
 .bar { visibility: hidden; width: 580px; height: 5px; background: rgba(233, 220, 184, .06); overflow: hidden; border: 1px solid var(--hair-soft); }
 #bar-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--blut), var(--gold) 55%, var(--gold-hell)); transition: width .3s; }
 .bar.busy #bar-fill { width: 30%; animation: sweep 1.4s ease-in-out infinite; }
+/* Kleiner Balken unter dem großen: Vorbereitung der Mods (Manifeste), läuft parallel zum Download. */
+.prep { visibility: hidden; width: 580px; display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.prep.show { visibility: visible; }
+.prepbar { flex: 1; height: 2px; background: rgba(233, 220, 184, .06); overflow: hidden; }
+#prep-fill { height: 100%; width: 0; background: var(--gold); opacity: .55; transition: width .3s; }
+#prep-text { font-size: 10.5px; color: var(--text-dim, rgba(233, 220, 184, .5)); white-space: nowrap; font-variant-numeric: tabular-nums; }
 @keyframes sweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(340%); } }
 
 .play {

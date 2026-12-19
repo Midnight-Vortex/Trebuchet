@@ -1,5 +1,7 @@
 //! Prozesse: fensterlos starten, laufende Programme prüfen.
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 pub fn no_window(cmd: &mut Command) {
@@ -17,15 +19,31 @@ pub fn tasklist_contains(output: &str, image: &str) -> bool {
     output.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with(&needle))
 }
 
+/// Wie lange eine Prozessliste gilt. Die Übersicht fragt mehrere Programme kurz nacheinander ab (Steam, Spiel,
+/// TeamSpeak); so startet dafür nur ein tasklist statt eines je Programm.
+const SNAPSHOT_TTL: Duration = Duration::from_millis(1500);
+
+static SNAPSHOT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+
+fn process_list() -> Option<String> {
+    let mut guard = SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, list)) = guard.as_ref() {
+        if at.elapsed() < SNAPSHOT_TTL {
+            return Some(list.clone());
+        }
+    }
+    let mut cmd = Command::new("tasklist");
+    cmd.args(["/FO", "CSV", "/NH"]);
+    no_window(&mut cmd);
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    let list = String::from_utf8_lossy(&out.stdout).into_owned();
+    *guard = Some((Instant::now(), list.clone()));
+    Some(list)
+}
+
 /// Läuft ein Prozess mit diesem Dateinamen (z. B. "steam.exe")?
 pub fn is_running(image: &str) -> bool {
-    let mut cmd = Command::new("tasklist");
-    cmd.args(["/FI", &format!("IMAGENAME eq {image}"), "/FO", "CSV", "/NH"]);
-    no_window(&mut cmd);
-    match cmd.output() {
-        Ok(out) => tasklist_contains(&String::from_utf8_lossy(&out.stdout), image),
-        Err(_) => false,
-    }
+    process_list().is_some_and(|list| tasklist_contains(&list, image))
 }
 
 #[cfg(test)]

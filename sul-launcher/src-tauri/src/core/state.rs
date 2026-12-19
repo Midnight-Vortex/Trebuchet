@@ -41,6 +41,8 @@ pub struct State {
     pub handled_mismatch_time: i64,
     /// Verbindung aus der Quelle (JSON), falls dort eine stand.
     pub source_connection: Option<ServerConnection>,
+    /// Folgt die Serverwahl der Quelle? None bei alten Ständen ohne Herkunft.
+    pub server_from_source: Option<bool>,
     pub mods: BTreeMap<String, ModState>,
     /// Stand des TeamSpeak-Plugins.
     pub teamspeak: PluginState,

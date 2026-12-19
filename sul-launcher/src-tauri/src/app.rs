@@ -244,12 +244,14 @@ async fn overview(shared: TauriState<'_, Shared>) -> Result<Overview, String> {
         .enumerate()
         .map(|(i, id)| {
             let m = state.mods.get(id);
-            let present = mods::resolve_mod_file(&content.join(id)).is_some() && m.is_some();
+            let file_ok = mods::resolve_mod_file(&content.join(id)).is_some();
+            let incomplete = file_ok && mods::is_incomplete(&content, id);
+            let present = file_ok && !incomplete && m.is_some();
             ModRow {
                 nr: i + 1,
                 id: id.clone(),
                 title: m.map(|m| m.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone()),
-                status: if present { "geladen".into() } else { "fehlt".into() },
+                status: if present { "geladen".into() } else if incomplete { "unvollständig".into() } else { "fehlt".into() },
                 date: m.map(|m| fsutil::format_date(m.time_updated)).unwrap_or_default(),
             }
         })
@@ -337,15 +339,18 @@ fn set_data_dir(shared: TauriState<'_, Shared>, path: Option<String>) -> Result<
     if g.busy {
         return Err("Bitte warten, bis der laufende Vorgang beendet ist.".into());
     }
-    datadir::set_custom(&g.data.base, path.as_deref())?;
-    let new = datadir::resolve_in(g.data.base.clone(), g.data.fallback);
-    // Einstellungen und Stand mitnehmen, wenn der neue Ordner noch keine hat.
-    if !new.settings_file().exists() {
-        config::save(&new.settings_file(), &g.settings)?;
-    }
-    if !new.state_file().exists() {
-        g.state.save(&new.state_file())?;
-    }
+    // Erst Einstellungen und Stand in den neuen Ordner (falls er noch keine hat), dann die Umleitung umstellen:
+    // scheitert das Speichern, bleibt alles beim alten Ordner, auch nach einem Neustart.
+    let (base, fallback) = (g.data.base.clone(), g.data.fallback);
+    let new = datadir::switch_custom(&base, fallback, path.as_deref(), |new| {
+        if !new.settings_file().is_file() {
+            config::save(&new.settings_file(), &g.settings)?;
+        }
+        if !new.state_file().is_file() {
+            g.state.save(&new.state_file())?;
+        }
+        Ok(())
+    })?;
     let path = new.path.to_string_lossy().into_owned();
     *g = load_inner(new, None);
     log::info(&format!("Datenordner: {path}"));

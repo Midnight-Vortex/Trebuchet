@@ -75,14 +75,16 @@ pub fn usable_mod_file(content: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// Muss die Mod geladen werden? Ja, wenn keine Datei da ist, der letzte Download unvollständig blieb, kein Stand
-/// gemerkt ist oder der Workshop neuer ist.
+/// gemerkt ist, der Workshop neuer ist oder der Workshop ein anderes Manifest meldet (auch bei gleichem Zeitstempel).
 pub fn needs_update(id: &str, details: Option<&ModDetails>, state: &State, content: &Path) -> bool {
     if usable_mod_file(content, id).is_none() {
         return true;
     }
     match (state.mods.get(id), details) {
         (None, _) => true,
-        (Some(s), Some(d)) => d.time_updated > s.time_updated,
+        (Some(s), Some(d)) => {
+            d.time_updated > s.time_updated || (d.manifest_id != 0 && s.manifest_id != 0 && d.manifest_id != s.manifest_id)
+        }
         (Some(_), None) => false,
     }
 }

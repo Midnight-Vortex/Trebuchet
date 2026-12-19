@@ -1,4 +1,5 @@
 //! Datenordner: neben der Exe (<exe>\data), sonst %LOCALAPPDATA%\SuL-Launcher, oder ein eigener Ordner.
+use crate::core::fsutil;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,13 +28,7 @@ impl DataDir {
 }
 
 pub fn is_writable(dir: &Path) -> bool {
-    if fs::create_dir_all(dir).is_err() {
-        return false;
-    }
-    let probe = dir.join(".schreibtest");
-    let ok = fs::write(&probe, b"ok").is_ok();
-    let _ = fs::remove_file(&probe);
-    ok
+    fs::create_dir_all(dir).is_ok() && tempfile::NamedTempFile::new_in(dir).is_ok()
 }
 
 fn fallback_dir() -> PathBuf {
@@ -69,30 +64,79 @@ pub fn resolve_in(base: PathBuf, fallback: bool) -> DataDir {
 
 /// Eigenen Datenordner setzen (None oder leer = zurück zum Standard).
 pub fn set_custom(base: &Path, path: Option<&str>) -> Result<(), String> {
+    switch_custom(base, false, path, |_| Ok(())).map(|_| ())
+}
+
+/// Erst die Zieldaten vorbereiten, dann die Umleitung in einem Schritt ersetzen oder entfernen.
+pub fn switch_custom(
+    base: &Path,
+    fallback: bool,
+    path: Option<&str>,
+    prepare: impl FnOnce(&DataDir) -> Result<(), String>,
+) -> Result<DataDir, String> {
+    let custom = path.map(str::trim).filter(|p| !p.is_empty());
+    let dir = custom.map(Path::new).unwrap_or(base);
+    if custom.is_some() && !dir.is_absolute() {
+        return Err("Bitte einen vollständigen Pfad angeben (z. B. D:\\SuL-Daten).".into());
+    }
+    if !is_writable(dir) {
+        return Err(format!("In den Ordner {} kann nicht geschrieben werden.", dir.display()));
+    }
+    let new = DataDir { path: dir.to_owned(), base: base.to_owned(), fallback, custom: custom.is_some() };
+    prepare(&new)?;
+
     let redirect = base.join(REDIRECT_FILE);
-    match path.map(str::trim).filter(|p| !p.is_empty()) {
-        None => {
-            if redirect.exists() {
-                fs::remove_file(&redirect).map_err(|e| format!("Umleitung kann nicht entfernt werden: {e}"))?;
-            }
-            Ok(())
-        }
-        Some(p) => {
-            let dir = PathBuf::from(p);
-            if !dir.is_absolute() {
-                return Err("Bitte einen vollständigen Pfad angeben (z. B. D:\\SuL-Daten).".into());
-            }
-            if !is_writable(&dir) {
-                return Err(format!("In den Ordner {} kann nicht geschrieben werden.", dir.display()));
-            }
-            fs::write(&redirect, p).map_err(|e| format!("Umleitung kann nicht gespeichert werden: {e}"))
+    if let Some(p) = custom {
+        fsutil::write_atomic(&redirect, p.as_bytes())
+            .map_err(|e| format!("Umleitung kann nicht gespeichert werden: {e}"))?;
+    } else if let Err(e) = fs::remove_file(&redirect) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("Umleitung kann nicht entfernt werden: {e}"));
         }
     }
+    Ok(new)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_keeps_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let probe = tmp.path().join(format!(".slingshot-schreibtest-{}", std::process::id()));
+        fs::write(&probe, b"fremd").unwrap();
+        assert!(is_writable(tmp.path()));
+        assert_eq!(fs::read(probe).unwrap(), b"fremd");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn redirect_changes_only_after_preparation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("data");
+        let old = tmp.path().join("alt");
+        let target = tmp.path().join("neu");
+        set_custom(&base, Some(&old.to_string_lossy())).unwrap();
+        for path in [target.to_str(), None] {
+            let result = switch_custom(&base, true, path, |new| {
+                assert!(new.path.is_dir() && new.fallback);
+                assert_eq!(&new.path, if path.is_some() { &target } else { &base });
+                assert_eq!(resolve_in(base.clone(), true).path, old);
+                // Ein gleichnamiger Ordner blockiert das Ersetzen von state.json.
+                fs::create_dir(new.state_file()).unwrap();
+                fsutil::write_atomic(&new.state_file(), b"{}")
+            });
+            assert!(result.unwrap_err().contains("state.json"));
+            assert_eq!(resolve_in(base.clone(), true).path, old);
+        }
+        fs::remove_dir(target.join("state.json")).unwrap();
+        let new = switch_custom(&base, true, target.to_str(), |new| {
+            fsutil::write_atomic(&new.state_file(), b"{}")
+        }).unwrap();
+        assert_eq!(resolve_in(base, true).path, target);
+        assert!(new.state_file().is_file());
+    }
 
     #[test]
     fn redirect_and_back() {

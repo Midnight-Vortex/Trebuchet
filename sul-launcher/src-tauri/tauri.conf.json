@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Slingshot - SuL Launcher",
   "mainBinaryName": "Slingshot",
-  "version": "0.4.0",
+  "version": "0.7.0",
   "identifier": "de.schattenundlicht.launcher",
   "build": {
     "frontendDist": "../ui"

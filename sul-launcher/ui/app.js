@@ -10,6 +10,8 @@ let lastResult = null;    // {ok, message}
 let runWarnings = [];
 let mismatchInfo = null;
 let currentTask = null;     // zuletzt gestarteter Vorgang (Befehl)
+let taskEpoch = 0;          // zählt Auftragsstarts; ältere Übersichtsantworten werden verworfen
+let lastModsKey = "";       // zuletzt gezeichnete Modliste (die Tabelle wird nur bei Änderungen neu gebaut)
 let tsSeenMissing = false;  // TeamSpeak fehlte in dieser Sitzung schon einmal
 let tsAwaitInstall = false; // Installer wurde gestartet, Installation steht aus
 let askOpen = false;        // Frage aus dem laufenden Vorgang ist offen
@@ -36,6 +38,13 @@ function setBar(p) {
   const fill = $("bar-fill");
   // Der Balken ist nur zu sehen, solange etwas läuft.
   bar.classList.toggle("show", !!p);
+  // Kleiner Balken: Vorbereitung der Mods, nur solange sie läuft.
+  const prepOn = !!p && p.prep_total > 0 && p.prep_done < p.prep_total;
+  $("prep").classList.toggle("show", prepOn);
+  if (prepOn) {
+    $("prep-fill").style.width = Math.round((p.prep_done / p.prep_total) * 100) + "%";
+    $("prep-text").textContent = "Vorbereitung " + p.prep_done + " / " + p.prep_total;
+  }
   if (!p) { bar.classList.remove("busy"); fill.style.width = "0"; return; }
   if (p.busy || !p.bytes_total) {
     if (p.total > 0 && !p.busy) {
@@ -62,15 +71,28 @@ function confirmBox(text, yes = "Ja", no = "Nein") {
     $("modal-text").textContent = text;
     $("modal-yes").textContent = yes;
     $("modal-no").textContent = no;
+    const before = document.activeElement;
     $("modal").classList.remove("hidden");
+    // Tastatur: Fokus auf die sichere Wahl, Escape = Nein, Tab bleibt im Dialog.
+    const keys = (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); done(false); }
+      else if (ev.key === "Tab") {
+        ev.preventDefault();
+        (document.activeElement === $("modal-no") ? $("modal-yes") : $("modal-no")).focus();
+      }
+    };
     const done = (v) => {
       $("modal").classList.add("hidden");
       $("modal-yes").onclick = null;
       $("modal-no").onclick = null;
+      document.removeEventListener("keydown", keys, true);
+      if (before && before.focus) before.focus();
       resolve(v);
     };
     $("modal-yes").onclick = () => done(true);
     $("modal-no").onclick = () => done(false);
+    document.addEventListener("keydown", keys, true);
+    $("modal-no").focus();
   });
 }
 
@@ -115,7 +137,11 @@ function renderNotices() {
   if (ov.setup_hint) notice(ov.setup_hint, "warn", [{ label: "Einstellungen", run: openSettings }]);
   if (ov.from_mismatch) notice("Die Modliste stammt aus dem letzten Mod-Mismatch des Servers.", "");
   if (mismatchInfo && mismatchInfo.pending && !busy && !ov.game_running) {
-    notice("Der Server hat eine andere Modliste gemeldet (" + mismatchInfo.count + " Mods, " + mismatchInfo.time + "). Übernehmen und neu laden?", "warn", [
+    const where = mismatchInfo.server ? "Server " + mismatchInfo.server + ", " : "";
+    const skipped = mismatchInfo.without_id && mismatchInfo.without_id.length
+      ? " " + mismatchInfo.without_id.length + " Einträge ohne Workshop-ID werden übersprungen (" + mismatchInfo.without_id.join(", ") + ")."
+      : "";
+    notice("Der Server hat eine andere Modliste gemeldet (" + where + mismatchInfo.count + " Mods, " + mismatchInfo.time + ")." + skipped + " Übernehmen und neu laden?", "warn", [
       { label: "Übernehmen", run: applyMismatch },
       { label: "Ignorieren", run: dismissMismatch },
     ]);
@@ -288,10 +314,13 @@ function renderMain() {
   $("btn-mods").textContent = "Modliste anzeigen (" + ov.mods.length + ")";
 
   const body = $("modrows");
+  const modsKey = JSON.stringify(ov.mods);
+  if (modsKey !== lastModsKey) {
+  lastModsKey = modsKey;
   body.innerHTML = "";
   for (const m of ov.mods) {
     const tr = document.createElement("tr");
-    const cells = [[String(m.nr), "num"], [m.title, ""], [m.date || "–", ""], [m.status, m.status === "fehlt" ? "missing" : ""]];
+    const cells = [[String(m.nr), "num"], [m.title, ""], [m.date || "–", ""], [m.status, m.status !== "geladen" ? "missing" : ""]];
     for (const [text, cls] of cells) {
       const td = document.createElement("td");
       td.textContent = text;
@@ -301,6 +330,7 @@ function renderMain() {
     tr.title = "Workshop-ID " + m.id;
     body.appendChild(tr);
   }
+  }
   $("modpanel-title").textContent = "Modliste (" + ov.mods.length + ", Ladereihenfolge)";
   renderServerLine();
   renderTsLine();
@@ -309,14 +339,18 @@ function renderMain() {
 
 async function refresh() {
   try {
-    ov = await invoke("overview");
+    const epoch = taskEpoch;
+    const fresh = await invoke("overview");
+    if (epoch !== taskEpoch) return;   // inzwischen wurde ein Auftrag gestartet: diese Antwort ist veraltet
+    ov = fresh;
     busy = ov.busy;
     renderMain();
     tsAutoPlugin();
     if (firstLoad) {
       firstLoad = false;
-      if (ov.setup_hint) openSettings();
-      if (!ov.settings.character_name && !busy) askName();
+      // Erst den Namen erfragen, dann die Einstellungen öffnen, damit das Formular den Namen schon enthält.
+      if (!ov.settings.character_name && !busy) askName().then(() => { if (ov.setup_hint) openSettings(); });
+      else if (ov.setup_hint) openSettings();
     }
   } catch (e) {
     showError(e);
@@ -342,6 +376,7 @@ async function startTask(cmd, args, text) {
   runWarnings = [];
   try {
     await invoke(cmd, args);
+    taskEpoch++;
     currentTask = cmd;
     busy = true;
     setStatus(text);
@@ -570,6 +605,11 @@ $("btn-detect").onclick = async () => {
 };
 
 async function changeDataDir(path) {
+  // Eingaben im Formular würden sonst durch die gespeicherten Werte ersetzt; Moddateien bleiben im alten Ordner.
+  const text = "Datenordner wechseln?\n\nDeine Eingaben in den Einstellungen werden vorher gespeichert und mitgenommen, "
+    + "wenn der neue Ordner noch keine Einstellungen hat. Bereits geladene Mods werden nicht mitkopiert.";
+  if (!(await confirmBox(text, "Speichern und wechseln", "Abbrechen"))) return;
+  if (!(await saveSettings())) return;
   try {
     const dir = await invoke("set_data_dir", { path });
     ov = await invoke("overview");
@@ -603,12 +643,19 @@ setInterval(() => { if (!busy && !$("view-main").classList.contains("hidden")) r
 // Serverstatus (Spieler, geplanter Neustart) jede Minute neu holen; Trebuchet meldet ihn ebenfalls minütlich.
 setInterval(() => { if (!busy && !$("view-main").classList.contains("hidden")) serverCheck(); }, 60000);
 
+// TeamSpeak im Formular abgewählt: Installieren-Knöpfe sofort ausblenden.
+$("f-ts-enabled").addEventListener("change", () => {
+  if (!$("f-ts-enabled").checked) { $("btn-ts-install").classList.add("hidden"); $("btn-ts-plugin").classList.add("hidden"); }
+  else if (ov && ov.ts) renderTsSettings();
+});
 $("btn-ts-plugin").onclick = async () => {
+  if (!$("f-ts-enabled").checked) return;   // Anbindung im Formular gerade abgewählt
   if (!(await saveSettings())) return;
   closeSettings();
   startTask("ts_plugin", {}, "TeamSpeak-Plugin wird geprüft …");
 };
 $("btn-ts-install").onclick = async () => {
+  if (!$("f-ts-enabled").checked) return;
   if (!(await saveSettings())) return;
   closeSettings();
   startTask("ts_installer", {}, "TeamSpeak 3 wird heruntergeladen …");

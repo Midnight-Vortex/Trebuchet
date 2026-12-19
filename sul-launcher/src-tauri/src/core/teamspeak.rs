@@ -23,7 +23,8 @@ pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CLOSE_QUESTION: &str =
     "TeamSpeak muss für das Plugin-Update geschlossen werden. Jetzt schließen und aktualisieren?";
 pub const FIRST_INSTALL_HINT: &str = "Das TeamSpeak-Plugin wurde installiert. Bitte in TeamSpeak unter Extras → Optionen → Addons prüfen, dass \"Conan Exiles\" aktiviert ist, und die Warnung zum nicht signierten Plugin bestätigen.";
-/// Endung der Nebendatei beim Ersetzen von Plugin-Dateien.
+/// Eigener Arbeitsordner für neue Dateien und die Sicherungen eines Updates.
+const UPDATE_DIR: &str = ".sul-update";
 const NEW_SUFFIX: &str = ".sul-new";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -352,9 +353,20 @@ fn hex(bytes: &[u8]) -> String {
 
 fn sha256_file(path: &Path) -> Option<String> {
     let mut f = fs::File::open(path).ok()?;
+    sha256_reader(&mut f).ok()
+}
+
+/// SHA-256 eines Lesers in Blöcken (sha2 0.11 hat kein io::Write mehr).
+fn sha256_reader(r: &mut impl Read) -> std::io::Result<String> {
     let mut h = Sha256::new();
-    std::io::copy(&mut f, &mut h).ok()?;
-    Some(hex(&h.finalize()))
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex(&h.finalize()));
+        }
+        h.update(&buf[..n]);
+    }
 }
 
 fn rel_to_path(dir: &Path, rel: &str) -> PathBuf {
@@ -384,10 +396,9 @@ pub fn compare_package(plugins_dir: &Path, package: &Package, remote: &Remote, p
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("{} kann nicht gelesen werden: {e}", path.display())),
         };
-        let mut h = Sha256::new();
-        std::io::copy(&mut f, &mut h).map_err(|e| format!("{} kann nicht gelesen werden: {e}", path.display()))?;
+        let have = sha256_reader(&mut f).map_err(|e| format!("{} kann nicht gelesen werden: {e}", path.display()))?;
         let sha = sha256_hex(data);
-        if hex(&h.finalize()) != sha {
+        if have != sha {
             return Ok(None);
         }
         files.push(InstalledFile { path: rel.clone(), size: data.len() as u64, sha256: sha });
@@ -466,7 +477,7 @@ pub struct Package {
 /// Prüft den Pfad eines Eintrags unter plugins/ und gibt ihn relativ zum Plugin-Ordner zurück.
 fn plugin_rel_path(name: &str) -> Option<String> {
     let name = name.replace('\\', "/");
-    let rest = if name.len() >= 8 && name[..8].eq_ignore_ascii_case("plugins/") { &name[8..] } else { return None };
+    let rest = if name.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("plugins/")) { &name[8..] } else { return None };
     if rest.is_empty() || rest.ends_with('/') {
         return None;
     }
@@ -487,7 +498,7 @@ pub fn read_package(bytes: &[u8]) -> Result<Package, String> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| format!("Paket beschädigt ({e})"))?.to_string();
         let is_ini = name.eq_ignore_ascii_case("package.ini");
         let rel = plugin_rel_path(&name);
         if !is_ini && rel.is_none() {
@@ -521,44 +532,92 @@ pub fn read_package(bytes: &[u8]) -> Result<Package, String> {
     Ok(Package { info, files })
 }
 
-/// Schreibt die Dateien erst als Nebendateien und ersetzt dann die alten, damit kein halbes Plugin liegen bleibt.
+/// Installiert ohne Abbruchsignal.
 pub fn install_files(plugins_dir: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<InstalledFile>, String> {
-    let staged: Vec<(PathBuf, PathBuf)> = files
-        .iter()
-        .map(|(rel, _)| {
+    install_checked(plugins_dir, files, &AtomicBool::new(false)).map_err(|e| e.message)
+}
+
+#[derive(Debug)]
+struct InstallError {
+    message: String,
+    rollback_failed: bool,
+}
+
+/// Erst alle Dateien bereitstellen. Ab dem ersten Tausch nur noch ganz abschließen oder zurückrollen.
+fn install_checked(plugins_dir: &Path, files: &[(String, Vec<u8>)], cancel: &AtomicBool) -> Result<Vec<InstalledFile>, InstallError> {
+    let work = plugins_dir.join(UPDATE_DIR);
+    // Nie eine fremde oder nach einem Fehler übrig gebliebene Sicherung überschreiben.
+    fs::create_dir_all(plugins_dir).and_then(|_| fs::create_dir(&work)).map_err(|e| InstallError {
+        message: format!("Arbeitsordner {} kann nicht angelegt werden: {e}", work.display()),
+        rollback_failed: true,
+    })?;
+    let mut undo: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let result = (|| -> Result<Vec<InstalledFile>, String> {
+        let mut staged = Vec::new();
+        let mut installed = Vec::new();
+        for (i, (rel, data)) in files.iter().enumerate() {
+            if rel.split('/').next().is_some_and(|s| s.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(UPDATE_DIR)) {
+                return Err(format!("Reservierter Pfad im Paket: {rel}"));
+            }
             let target = rel_to_path(plugins_dir, rel);
-            let mut tmp = target.as_os_str().to_owned();
-            tmp.push(NEW_SUFFIX);
-            (target, PathBuf::from(tmp))
-        })
-        .collect();
-    let cleanup = |from: usize| {
-        for (_, tmp) in &staged[from..] {
-            let _ = fs::remove_file(tmp);
+            let tmp = work.join(format!("{i}{NEW_SUFFIX}"));
+            fs::create_dir_all(target.parent().unwrap_or(plugins_dir))
+                .and_then(|_| fs::File::create_new(&tmp))
+                .and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all()))
+                .map_err(|e| format!("{} kann nicht geschrieben werden: {e}", tmp.display()))?;
+            staged.push((target, tmp));
+            installed.push(InstalledFile { path: rel.clone(), size: data.len() as u64, sha256: sha256_hex(data) });
         }
-    };
-    for ((_, data), (target, tmp)) in files.iter().zip(&staged) {
-        let written = (|| -> std::io::Result<()> {
-            fs::create_dir_all(target.parent().unwrap_or(plugins_dir))?;
-            let mut f = fs::File::create(tmp)?;
-            f.write_all(data)?;
-            f.sync_all()
-        })();
-        if let Err(e) = written {
-            cleanup(0);
-            return Err(format!("{} kann nicht geschrieben werden: {e}", tmp.display()));
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Abgebrochen.".into());
+        }
+        for (i, (target, tmp)) in staged.iter().enumerate() {
+            let blocked = |e| format!("{} kann nicht ersetzt werden ({e}). Läuft TeamSpeak noch?", target.display());
+            let existed = match fs::symlink_metadata(target) {
+                Ok(m) if m.is_file() => true,
+                Ok(_) => return Err(format!("{} kann nicht ersetzt werden (keine reguläre Datei)", target.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(blocked(e)),
+            };
+            if existed {
+                // Bei einer gescheiterten Rücknahme muss der ursprüngliche Pfad erkennbar bleiben.
+                let backup = rel_to_path(&work.join(format!("{i}.old")), &installed[i].path);
+                fs::create_dir_all(backup.parent().unwrap_or(&work)).map_err(blocked)?;
+                fs::rename(target, &backup).map_err(blocked)?;
+                undo.push((target.clone(), Some(backup)));
+            }
+            fs::rename(tmp, target).map_err(blocked)?;
+            if !existed {
+                undo.push((target.clone(), None));
+            }
+        }
+        for ((target, _), file) in staged.iter().zip(&installed) {
+            if sha256_file(target).as_deref() != Some(file.sha256.as_str()) {
+                return Err(format!("Prüfsumme von {} stimmt nicht", target.display()));
+            }
+        }
+        Ok(installed)
+    })();
+    let result = result.map_err(|mut message| {
+        let mut rollback_failed = false;
+        for (target, backup) in undo.into_iter().rev() {
+            let restored = match backup {
+                Some(old) => fs::rename(old, &target),
+                None => fs::remove_file(&target),
+            };
+            if let Err(e) = restored {
+                rollback_failed = true;
+                message.push_str(&format!(" Rücknahme für {} fehlgeschlagen: {e}. Sicherungen in {}.", target.display(), work.display()));
+            }
+        }
+        InstallError { message, rollback_failed }
+    });
+    if !matches!(&result, Err(e) if e.rollback_failed) {
+        if let Err(e) = fs::remove_dir_all(&work) {
+            log::error(&format!("{} konnte nicht aufgeräumt werden: {e}", work.display()));
         }
     }
-    for (i, (target, tmp)) in staged.iter().enumerate() {
-        if let Err(e) = fs::rename(tmp, target) {
-            cleanup(i);
-            return Err(format!("{} kann nicht ersetzt werden ({e}). Läuft TeamSpeak noch?", target.display()));
-        }
-    }
-    Ok(files
-        .iter()
-        .map(|(rel, data)| InstalledFile { path: rel.clone(), size: data.len() as u64, sha256: sha256_hex(data) })
-        .collect())
+    result
 }
 
 /// ETag und Last-Modified des Plugin-Pakets auf dem Server.
@@ -600,6 +659,8 @@ pub enum PluginStatus {
     Unchecked,
     /// Nicht installiert (und konnte nicht installiert werden).
     Missing,
+    /// Vor dem Dateitausch abgebrochen.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -612,10 +673,13 @@ pub struct PluginReport {
     pub downloaded: bool,
     /// TeamSpeak wurde für das Update geschlossen und wieder gestartet.
     pub restarted: bool,
+    /// Nach einem ungeklärten Dateitausch auch den normalen Autostart unterbinden.
+    pub block_start: bool,
 }
 
 pub struct PluginJob<'a> {
     pub url: &'a str,
+    pub cancel: &'a AtomicBool,
     pub plugins_dir: &'a Path,
     pub client: &'a dyn Client,
     /// Verbindungs-Link für einen Neustart nach dem Update.
@@ -628,6 +692,17 @@ pub struct PluginJob<'a> {
 /// davon nie blockiert werden.
 pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
     let mut rep = PluginReport::default();
+    let cancelled = || job.cancel.load(Ordering::SeqCst);
+    if cancelled() {
+        return PluginReport { status: PluginStatus::Cancelled, ..rep };
+    }
+    let work = job.plugins_dir.join(UPDATE_DIR);
+    if work.try_exists().unwrap_or(true) {
+        rep.status = PluginStatus::Missing;
+        rep.block_start = true;
+        rep.warnings.push(format!("TeamSpeak-Plugin: Bitte die Sicherungen in {} prüfen. TeamSpeak wird nicht gestartet.", work.display()));
+        return rep;
+    }
     let installed = installed_ok(job.plugins_dir, st, true);
     let failed = |rep: &mut PluginReport, update_known: bool, msg: String| {
         log::error(&format!("TeamSpeak-Plugin: {msg}"));
@@ -652,6 +727,9 @@ pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
             return rep;
         }
     };
+    if cancelled() {
+        return PluginReport { status: PluginStatus::Cancelled, ..rep };
+    }
     let changed = remote_changed(st, &remote);
     if installed && changed == Some(false) {
         log::info(&format!("TeamSpeak-Plugin {} aktuell", st.version));
@@ -665,6 +743,9 @@ pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
         }
     };
     rep.downloaded = true;
+    if cancelled() {
+        return PluginReport { status: PluginStatus::Cancelled, ..rep };
+    }
     let package_sha = sha256_hex(&bytes);
     if installed && package_sha == st.package_sha256 {
         st.etag = remote.etag;
@@ -700,6 +781,9 @@ pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
 
     // Eine geladene DLL lässt sich nicht ersetzen: TeamSpeak muss dafür zu sein.
     let replaces = package.files.iter().any(|(rel, _)| rel_to_path(job.plugins_dir, rel).exists());
+    if cancelled() {
+        return PluginReport { status: PluginStatus::Cancelled, ..rep };
+    }
     let mut closed = false;
     if replaces && job.client.is_running() {
         let outdated = |rep: &mut PluginReport, why: &str| {
@@ -707,7 +791,11 @@ pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
             rep.status = PluginStatus::Outdated;
             rep.warnings.push(format!("TeamSpeak-Plugin veraltet ({}; neu: {new_version}): {why}", if st.version.is_empty() { "unbekannt" } else { &st.version }));
         };
-        if !(job.ask)(CLOSE_QUESTION) {
+        let agreed = (job.ask)(CLOSE_QUESTION);
+        if cancelled() {
+            return PluginReport { status: PluginStatus::Cancelled, ..rep };
+        }
+        if !agreed {
             outdated(&mut rep, "TeamSpeak läuft, das Update wird beim nächsten Start eingespielt.");
             return rep;
         }
@@ -719,7 +807,7 @@ pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
         closed = true;
     }
 
-    match install_files(job.plugins_dir, &package.files) {
+    match install_checked(job.plugins_dir, &package.files, job.cancel) {
         Ok(files) => {
             rep.status = PluginStatus::Installed;
             rep.first_install = !st.hint_shown;
@@ -738,10 +826,18 @@ pub fn sync_plugin(job: &PluginJob, st: &mut PluginState) -> PluginReport {
                 hint_shown: true,
             };
         }
-        Err(e) => failed(&mut rep, true, e),
+        Err(e) if !e.rollback_failed && cancelled() => return PluginReport { status: PluginStatus::Cancelled, ..rep },
+        Err(e) if !e.rollback_failed && installed && installed_ok(job.plugins_dir, st, true) => failed(&mut rep, true, e.message),
+        Err(e) => {
+            rep.block_start = true;
+            rep.status = PluginStatus::Missing;
+            let msg = format!("TeamSpeak-Plugin: {}. Kein geprüfter Stand, TeamSpeak wird nicht gestartet.", e.message);
+            log::error(&msg);
+            rep.warnings.push(msg);
+        }
     }
 
-    if closed {
+    if closed && !rep.block_start && !cancelled() {
         match job.client.start(job.connect) {
             Ok(()) => {
                 rep.restarted = true;
