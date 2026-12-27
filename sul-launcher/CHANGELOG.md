@@ -1,5 +1,12 @@
 # Slingshot – SuL Launcher: Changelog
 
+## Slingshot Onager 0.7.0 (Fassung mit Onager statt TeamSpeak)
+
+- Statt TeamSpeak startet Slingshot vor dem Spiel den Sprachchat Onager, wenn er nicht schon läuft. Onager meldet sich mit Discord an und verbindet sich selbst mit dem Server des Projekts.
+- Optional lässt sich in den Einstellungen ein Verbindungslink (onager://…) für „Beitreten“ eintragen. Onager fragt dann, ob es in diesen Kanal wechseln soll.
+- Ein Charaktername wird nicht mehr abgefragt, Onager nimmt den Discord-Namen.
+- Die Onager-Fassung wird getrennt installiert („Slingshot Onager - SuL Launcher“) und aktualisiert sich nur auf neue Onager-Fassungen. Mods und Einstellungen teilt sie mit dem normalen Slingshot.
+
 ## 0.7.0
 
 - Viele kleine Fehler behoben, Slingshot läuft dadurch stabiler.

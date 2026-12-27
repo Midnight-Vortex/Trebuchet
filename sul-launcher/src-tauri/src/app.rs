@@ -6,7 +6,7 @@ use crate::core::pipeline::{self, Job, Outcome, Progress, Reporter};
 use crate::core::modlist_source::{self, ServerInfo, Source};
 use crate::core::server_status::{self, ServerView};
 use crate::core::state::State;
-use crate::core::{fsutil, log, mods, procs, selfupdate, source, steam_paths, teamspeak};
+use crate::core::{fsutil, log, mods, onager, procs, selfupdate, source, steam_paths, teamspeak};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
@@ -74,6 +74,7 @@ struct Overview {
     notice: Option<String>,
     version: String,
     ts: TsInfo,
+    onager: OnagerInfo,
     /// Neuere Fassung von Slingshot auf dem Server, sonst None.
     update_version: Option<String>,
     /// Die Exe enthält eine Quelle der Modliste (die Adresse selbst geht nie an die Oberfläche).
@@ -151,6 +152,33 @@ fn ts_info(
                     _ => info.update = foreign_update.as_ref().filter(|(dir, _)| *dir == plugins).map(|_| true),
                 }
             }
+        }
+        Err(e) => info.error = e,
+    }
+    info
+}
+
+/// Onager-Stand für Hauptansicht und Einstellungen (diese Fassung startet Onager statt TeamSpeak).
+#[derive(Serialize, Default)]
+struct OnagerInfo {
+    enabled: bool,
+    installed: bool,
+    exe: String,
+    /// Grund, warum Onager nicht gefunden wurde.
+    error: String,
+    running: bool,
+}
+
+fn onager_info(settings: &Settings) -> OnagerInfo {
+    let mut info = OnagerInfo { enabled: settings.onager_enabled, ..Default::default() };
+    if !settings.onager_enabled {
+        return info;
+    }
+    match onager::detect() {
+        Ok(exe) => {
+            info.installed = true;
+            info.exe = exe.to_string_lossy().into_owned();
+            info.running = onager::is_running();
         }
         Err(e) => info.error = e,
     }
@@ -283,6 +311,7 @@ async fn overview(shared: TauriState<'_, Shared>) -> Result<Overview, String> {
         notice,
         version: env!("CARGO_PKG_VERSION").to_string(),
         ts,
+        onager: onager_info(&settings),
         update_version: launcher_update,
         settings,
         source_set,
@@ -303,9 +332,12 @@ fn save_settings(shared: TauriState<'_, Shared>, settings: Settings) -> Result<(
         let dir = PathBuf::from(&settings.game_dir);
         steam_paths::status_message(&dir, steam_paths::check_game_dir(&dir))?;
     }
+    // Onager-Fassung: der TeamSpeak-Ordner ist nicht sichtbar und wird darum nicht geprüft, nur übernommen.
     settings.ts_dir = settings.ts_dir.trim().trim_matches('"').to_string();
-    if !settings.ts_dir.is_empty() && !teamspeak::is_install_dir(&PathBuf::from(&settings.ts_dir)) {
-        return Err(format!("Im TeamSpeak-Ordner {} liegt kein {}.", settings.ts_dir, teamspeak::CLIENT_EXE));
+    // Der Link wird nur geprüft, wenn die Anbindung an ist; der Ablauf prüft ihn vor jeder Nutzung noch einmal.
+    settings.onager_link = settings.onager_link.trim().to_string();
+    if settings.onager_enabled {
+        settings.onager_link = onager::clean_link(&settings.onager_link)?.unwrap_or_default();
     }
     config::save(&g.data.settings_file(), &settings)?;
     log::info("Einstellungen gespeichert");

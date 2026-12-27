@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
-  <title>Slingshot - SuL Launcher</title>
+  <title>Slingshot Onager - SuL Launcher</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
   <main id="view-main" class="view">
     <header>
       <div class="brand">
-        <p class="kicker">Slingshot <span aria-hidden="true">✦</span> SuL Launcher</p>
+        <p class="kicker">Slingshot Onager <span aria-hidden="true">✦</span> SuL Launcher</p>
       </div>
       <div class="topnav">
         <button id="btn-char" class="link charname hidden" title="Charaktername ändern"></button>
@@ -31,8 +31,8 @@
       <div class="bar"><div id="bar-fill"></div></div>
       <div id="prep" class="prep" title="Mod-Manifeste werden von Steam geholt"><div class="prepbar"><div id="prep-fill"></div></div><span id="prep-text"></span></div>
       <div id="substatus" class="substatus">&nbsp;</div>
-      <button id="btn-play" class="play" disabled title="Spiel und TeamSpeak starten und mit den Servern verbinden">Beitreten</button>
-      <button id="btn-launch" class="launch" disabled title="Spiel und TeamSpeak nur starten, ohne mit einem Server zu verbinden">Starten</button>
+      <button id="btn-play" class="play" disabled title="Spiel und Onager starten und mit den Servern verbinden">Beitreten</button>
+      <button id="btn-launch" class="launch" disabled title="Spiel und Onager starten, ohne das Spiel mit einem Server zu verbinden">Starten</button>
       <div class="row">
         <button id="btn-update" class="ghost" disabled>Nur aktualisieren</button>
         <button id="btn-cancel" class="ghost hidden">Abbrechen</button>
@@ -66,7 +66,8 @@
     </header>
     <div id="settings-hint" class="notice warn hidden"></div>
     <form id="form" class="form" autocomplete="off">
-      <fieldset>
+      <!-- Onager-Fassung: Onager nimmt den Namen aus der Discord-Anmeldung, der Charaktername wird nicht gebraucht. -->
+      <fieldset class="hidden">
         <legend>Charakter</legend>
         <label>Charaktername</label>
         <input id="f-char" type="text" maxlength="30" spellcheck="false" placeholder="Name deines Charakters auf dem Server">
@@ -108,6 +109,18 @@
       </fieldset>
 
       <fieldset>
+        <legend>Onager</legend>
+        <label class="check"><input id="f-on-enabled" type="checkbox"> Onager-Anbindung für den Sprachchat</label>
+        <div class="info">Onager ist der Sprachchat von Schatten und Licht. Es meldet sich mit Discord an und verbindet sich selbst mit dem Server des Projekts.</div>
+        <label class="check"><input id="f-on-autostart" type="checkbox"> Onager vor dem Spielstart starten, wenn es nicht läuft</label>
+        <label>Verbindungslink für „Beitreten“ <small>(leer = Onager verbindet sich selbst)</small></label>
+        <input id="f-on-link" type="text" spellcheck="false" placeholder="z. B. onager://voice.example.de/5">
+        <div class="info">Mit einem Link fragt Onager beim Beitreten, ob es in diesen Kanal wechseln soll. Läuft Onager schon, holt der Link das Fenster nach vorn.</div>
+        <div id="on-info" class="info"></div>
+      </fieldset>
+
+      <!-- Onager-Fassung: der TeamSpeak-Teil bleibt im Code (für Merges aus Slingshot), wird aber nicht gezeigt. -->
+      <fieldset class="hidden">
         <legend>TeamSpeak</legend>
         <label class="check"><input id="f-ts-enabled" type="checkbox"> TeamSpeak-Anbindung für den Sprachchat</label>
         <div class="info">Installiert und aktualisiert das TeamSpeak-Plugin von Schatten und Licht (Sprachchat nach Nähe) vor jedem Spielstart.</div>

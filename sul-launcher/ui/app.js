@@ -147,7 +147,7 @@ function renderNotices() {
     ]);
   }
   if (ov.server) for (const n of ov.server.notices) notice(n, "warn");
-  renderTsNotices();
+  renderOnagerNotices();
   for (const w of runWarnings) notice(w, "");
 }
 
@@ -171,7 +171,41 @@ async function updateCheck() {
   }
 }
 
-// ---------- TeamSpeak ----------
+// ---------- Onager (diese Fassung startet Onager statt TeamSpeak) ----------
+function renderOnagerNotices() {
+  const o = ov.onager;
+  if (!o || !o.enabled || busy || o.installed) return;
+  notice((o.error || "Onager ist nicht installiert.") + " Für den Sprachchat wird es gebraucht; die Einrichtung gibt es beim Team von Schatten und Licht.", "warn", [
+    { label: "Erneut prüfen", run: refresh },
+  ]);
+}
+
+function renderOnagerLine() {
+  const el = $("ts-line");
+  const o = ov && ov.onager;
+  if (!o || !o.enabled) { el.classList.add("hidden"); return; }
+  const text = !o.installed ? "Onager: nicht installiert" : "Onager: installiert" + (o.running ? " · läuft" : "");
+  el.textContent = text;
+  el.className = "tsline " + (o.installed ? "ok" : "warn");
+  el.title = o.installed ? "Onager: " + o.exe : (o.error || "");
+}
+
+function renderOnagerSettings() {
+  const o = ov.onager;
+  const info = $("on-info");
+  if (!o || !o.enabled) {
+    info.textContent = "Ausgeschaltet: Onager wird nicht gestartet, keine Hinweise.";
+    info.className = "info";
+  } else if (!o.installed) {
+    info.textContent = o.error || "Onager ist nicht installiert.";
+    info.className = "info err";
+  } else {
+    info.textContent = "Erkannt: " + o.exe + (o.running ? " · Onager läuft" : "");
+    info.className = "info ok";
+  }
+}
+
+// ---------- TeamSpeak (in dieser Fassung ohne Anzeige) ----------
 function renderTsNotices() {
   const t = ov.ts;
   if (!t || !t.enabled || busy) return;
@@ -244,6 +278,7 @@ function renderTsSettings() {
 
 // Hat TeamSpeak in dieser Sitzung gefehlt und ist jetzt da, wird das Plugin gleich installiert.
 function tsAutoPlugin() {
+  return;   // Onager-Fassung: kein TeamSpeak-Plugin
   const t = ov && ov.ts;
   if (!t || !t.enabled) return;
   if (!t.installed) { tsSeenMissing = true; return; }
@@ -257,8 +292,7 @@ function tsAutoPlugin() {
 let tsChain = Promise.resolve();
 function tsCheck() {
   tsChain = tsChain.then(async () => {
-    try { await invoke("ts_check"); } catch (e) { /* nur Anzeige */ }
-    await refresh();
+    await refresh();   // Onager-Fassung: kein Abgleich mit dem TeamSpeak-Plugin-Server
   }).catch(() => {});   // ein Fehler darf die Reihe nicht dauerhaft anhalten
   return tsChain;
 }
@@ -292,7 +326,7 @@ function renderMain() {
   $("btn-settings").disabled = busy;
   const cb = $("btn-char");
   cb.textContent = ov.settings.character_name ? "⚔ " + ov.settings.character_name : "⚔ Charaktername eintragen";
-  cb.classList.remove("hidden");
+  cb.classList.add("hidden");   // Onager-Fassung: Onager nimmt den Discord-Namen
   cb.disabled = busy;
 
   if (!busy) {
@@ -333,7 +367,7 @@ function renderMain() {
   }
   $("modpanel-title").textContent = "Modliste (" + ov.mods.length + ", Ladereihenfolge)";
   renderServerLine();
-  renderTsLine();
+  renderOnagerLine();
   renderNotices();
 }
 
@@ -349,8 +383,7 @@ async function refresh() {
     if (firstLoad) {
       firstLoad = false;
       // Erst den Namen erfragen, dann die Einstellungen öffnen, damit das Formular den Namen schon enthält.
-      if (!ov.settings.character_name && !busy) askName().then(() => { if (ov.setup_hint) openSettings(); });
-      else if (ov.setup_hint) openSettings();
+      if (ov.setup_hint) openSettings();
     }
   } catch (e) {
     showError(e);
@@ -388,8 +421,6 @@ async function startTask(cmd, args, text) {
 }
 
 async function start(mode) {
-  // Beitreten ohne Namen: einmal nachfragen; "Später" startet trotzdem (TeamSpeak nimmt dann seinen eigenen Namen).
-  if (mode === "join" && ov && !ov.settings.character_name) await askName();
   return startTask("start", { mode }, mode === "update" ? "Aktualisierung läuft …" : "Spielstart wird vorbereitet …");
 }
 
@@ -466,6 +497,10 @@ function openSettings() {
   $("f-ts-autoconnect").checked = s.ts_autoconnect;
   $("f-ts-dir").value = s.ts_dir;
   renderTsSettings();
+  $("f-on-enabled").checked = s.onager_enabled;
+  $("f-on-autostart").checked = s.onager_autostart;
+  $("f-on-link").value = s.onager_link;
+  renderOnagerSettings();
   const gi = $("game-info");
   if (ov.game_dir) { gi.textContent = "Erkannt: " + ov.game_dir; gi.className = "info ok"; }
   else { gi.textContent = ov.game_error || ""; gi.className = "info err"; }
@@ -511,6 +546,9 @@ function readForm() {
     ts_autostart: $("f-ts-autostart").checked,
     ts_autoconnect: $("f-ts-autoconnect").checked,
     ts_dir: $("f-ts-dir").value.trim(),
+    onager_enabled: $("f-on-enabled").checked,
+    onager_autostart: $("f-on-autostart").checked,
+    onager_link: $("f-on-link").value.trim(),
   };
 }
 

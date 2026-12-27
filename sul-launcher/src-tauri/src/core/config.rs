@@ -67,6 +67,12 @@ pub struct Settings {
     pub ts_autoconnect: bool,
     /// Installationsordner von TeamSpeak 3, leer = automatisch erkennen.
     pub ts_dir: String,
+    /// Onager-Anbindung (statt TeamSpeak in dieser Fassung). Aus = Onager wird weder gestartet noch erwähnt.
+    pub onager_enabled: bool,
+    /// Onager vor dem Spielstart starten, wenn es nicht läuft.
+    pub onager_autostart: bool,
+    /// Optionaler Verbindungslink (onager://Server/Kanal) für "Beitreten"; leer = Onager verbindet sich selbst.
+    pub onager_link: String,
 }
 
 impl Default for Settings {
@@ -83,6 +89,9 @@ impl Default for Settings {
             ts_autostart: true,
             ts_autoconnect: true,
             ts_dir: String::new(),
+            onager_enabled: true,
+            onager_autostart: true,
+            onager_link: String::new(),
         }
     }
 }

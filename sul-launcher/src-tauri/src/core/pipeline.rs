@@ -7,7 +7,7 @@ use crate::core::steam_paths::{BATTLEYE_EXE, SHIPPING_EXE};
 use crate::core::workshop::ModDetails;
 use crate::core::teamspeak::{self, Client, Install, PluginJob, PluginReport, PluginStatus};
 use crate::core::modlist_source::ServerInfo;
-use crate::core::{fsutil, ini, launch, log, modlist_source, mods, procs, selfupdate, source, steam_paths, steamcmd, steamroom, workshop};
+use crate::core::{fsutil, ini, launch, log, modlist_source, mods, onager, procs, selfupdate, source, steam_paths, steamcmd, steamroom, workshop};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -111,7 +111,7 @@ fn run_with_details(mut job: Job, mode: Mode, fetch_details: FetchDetails) -> Re
 
     sync_modlist(&mut job, &mut out)?;
     let files = update_mods(&mut job, &mut out, fetch_details)?;
-    teamspeak_step(&mut job, &mut out, play, join)?;
+    onager_step(&mut job, &mut out, play, join)?;
 
     let Some(game_dir) = game_dir else {
         out.message = format!("{} Mods aktuell.", files.len());
@@ -139,8 +139,60 @@ fn run_with_details(mut job: Job, mode: Mode, fetch_details: FetchDetails) -> Re
     Ok(out)
 }
 
+/// Onager (diese Fassung ersetzt TeamSpeak durch Onager): beim Spielen Onager starten, wenn es nicht läuft; bei
+/// "Beitreten" einen eingestellten Verbindungslink mitgeben. Onager verbindet sich beim Programmstart selbst mit dem
+/// Server aus der Kartei. Probleme werden zu Warnungen; das Spiel startet trotzdem.
+fn onager_step(job: &mut Job, out: &mut Outcome, play: bool, join: bool) -> Result<(), String> {
+    if !play || !job.settings.onager_enabled {
+        return Ok(());
+    }
+    // Ohne Autostart wird Onager nicht gestartet; ein laufendes Onager bekommt den Link beim Beitreten trotzdem.
+    let running = onager::is_running();
+    if !running && !job.settings.onager_autostart {
+        return Ok(());
+    }
+    let exe = match onager::detect() {
+        Ok(exe) => exe,
+        Err(e) => {
+            log::info(&format!("Onager: {e}"));
+            out.warnings.push(format!("{e} Das Spiel startet ohne Sprachchat."));
+            return Ok(());
+        }
+    };
+    let link = if join {
+        match onager::clean_link(&job.settings.onager_link) {
+            Ok(l) => l,
+            Err(e) => {
+                out.warnings.push(format!("{e} Onager startet ohne Link."));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if running && link.is_none() {
+        log::info("Onager läuft bereits");
+        return Ok(());
+    }
+    step(job, if running { "Onager wird verbunden …" } else { "Onager wird gestartet …" })?;
+    match onager::start(&exe, link.as_deref()) {
+        Ok(()) => log::info(&format!(
+            "Onager gestartet ({}){}",
+            exe.display(),
+            link.as_deref().map(|l| format!(", Link {l}")).unwrap_or_default()
+        )),
+        Err(e) => {
+            log::error(&format!("Onager-Start: {e}"));
+            out.warnings.push(format!("Onager konnte nicht gestartet werden ({e}); das Spiel startet trotzdem."));
+        }
+    }
+    Ok(())
+}
+
 /// TeamSpeak: Plugin prüfen und aktualisieren, beim Spielen TeamSpeak starten und (nur bei "Beitreten") verbinden. Probleme werden zu
 /// Warnungen; das Spiel startet trotzdem.
+// In dieser Fassung ruft der Ablauf onager_step statt teamspeak_step auf; der TeamSpeak-Teil bleibt für Merges aus Slingshot.
+#[allow(dead_code)]
 fn teamspeak_step(job: &mut Job, out: &mut Outcome, play: bool, join: bool) -> Result<(), String> {
     if !job.settings.ts_enabled {
         return Ok(());
@@ -867,6 +919,24 @@ mod tests {
         let names = vec!["A".to_string()];
         assert!(failure_message(&names, DownloadBackend::Steamroom).contains("steamcmd (Ausweichweg)"));
         assert!(!failure_message(&names, DownloadBackend::Steamcmd).contains("Ausweichweg"));
+    }
+
+    #[test]
+    fn onager_step_starts_nothing_when_off_or_only_updating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = data_dir(tmp.path());
+        let mut state = State::default();
+        let cancel = AtomicBool::new(false);
+        let rep = Collect(Mutex::new(Vec::new()));
+        for (enabled, autostart, play) in [(false, true, true), (true, true, false)] {
+            // Ohne Link, damit ein gerade laufendes Onager den Test nicht beeinflusst.
+            let mut settings = Settings { onager_enabled: enabled, onager_autostart: autostart, ..Default::default() };
+            let mut job = Job { data: &data, settings: &mut settings, state: &mut state, cancel: &cancel, reporter: &rep, source: "" };
+            let mut out = Outcome::default();
+            onager_step(&mut job, &mut out, play, true).unwrap();
+            assert!(out.warnings.is_empty(), "{enabled} {autostart} {play}");
+        }
+        assert!(rep.0.lock().unwrap().is_empty(), "kein Schritt gemeldet");
     }
 
     #[test]

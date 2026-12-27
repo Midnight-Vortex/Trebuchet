@@ -10,6 +10,7 @@ pub mod log;
 pub mod mismatch;
 pub mod modlist_source;
 pub mod mods;
+pub mod onager;
 pub mod pipeline;
 pub mod procs;
 pub mod selfupdate;

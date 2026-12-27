@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Slingshot - SuL Launcher",
-  "mainBinaryName": "Slingshot",
+  "productName": "Slingshot Onager - SuL Launcher",
+  "mainBinaryName": "SlingshotOnager",
   "version": "0.7.0",
-  "identifier": "de.schattenundlicht.launcher",
+  "identifier": "de.schattenundlicht.launcher.onager",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,7 +11,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Slingshot - SuL Launcher",
+        "title": "Slingshot Onager - SuL Launcher",
         "width": 960,
         "height": 660,
         "minWidth": 720,
@@ -31,7 +31,7 @@
       "nsis"
     ],
     "publisher": "Schatten und Licht",
-    "shortDescription": "Slingshot - Launcher fuer Schatten und Licht",
+    "shortDescription": "Slingshot Onager - Launcher fuer Schatten und Licht mit Onager",
     "copyright": "GPL v2",
     "icon": [
       "icons/32x32.png",
