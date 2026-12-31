@@ -5,16 +5,14 @@ use std::path::{Path, PathBuf};
 /// The drive of `path` is a network drive (a mapped drive letter; a UNC path `\\server\share` too). Unknown drives
 /// and other systems: `false`.
 pub fn is_network_drive(path: &Path) -> bool {
-    if path.as_os_str().to_string_lossy().trim_start().starts_with(r"\\") {
-        return true;
-    }
+    let unc = path.as_os_str().to_string_lossy().trim_start().starts_with(r"\\");
     #[cfg(windows)]
     {
-        crate::win::drive::is_remote(path)
+        unc || crate::win::drive::is_remote(path)
     }
     #[cfg(not(windows))]
     {
-        false
+        unc
     }
 }
 
