@@ -539,6 +539,16 @@ impl Launcher {
         battle_eye: bool,
         auto_connect: Option<String>,
     ) -> Result<(), LauncherError> {
+        self.catapult_client_with(battle_eye, auto_connect, None).await
+    }
+
+    /// [`Launcher::catapult_client`] with the mod list `mod_list` (its reference) instead of the selected one.
+    pub async fn catapult_client_with(
+        self: &Rc<Self>,
+        battle_eye: bool,
+        auto_connect: Option<String>,
+        mod_list: Option<String>,
+    ) -> Result<(), LauncherError> {
         if self.is_client_running() {
             return Ok(());
         }
@@ -547,7 +557,7 @@ impl Launcher {
             return Ok(());
         }
         self.server_status_changed();
-        let started = self.catapult_client_process(battle_eye, auto_connect).await;
+        let started = self.start_client_process(battle_eye, auto_connect, mod_list).await;
         self.state.borrow_mut().client_launching = false;
         self.server_status_changed();
         let started = started?;
@@ -569,9 +579,19 @@ impl Launcher {
         battle_eye: bool,
         auto_connect: Option<String>,
     ) -> Result<StartedProcess, LauncherError> {
+        self.start_client_process(battle_eye, auto_connect, None).await
+    }
+
+    async fn start_client_process(
+        self: &Rc<Self>,
+        battle_eye: bool,
+        auto_connect: Option<String>,
+        mod_list: Option<String>,
+    ) -> Result<StartedProcess, LauncherError> {
         let files = self.files();
         let (profile_uri, modlist_uri) =
             self.config(|c| (c.selected_client_profile.clone(), c.selected_client_modlist.clone()));
+        let modlist_uri = mod_list.unwrap_or(modlist_uri);
         let name = files.files.client.resolve_reference(&profile_uri)?;
         let list = files.files.resolve_mod_list(&modlist_uri)?;
         info!("Launching the game with {name}, mod list {}, BattlEye {battle_eye}", list.uri());

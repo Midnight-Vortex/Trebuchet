@@ -496,7 +496,7 @@ impl AppState {
 
     /// Gives the launcher the settings when they changed, and `KeepSystemAwake`; takes over what runs as the busy
     /// flag (`TaskBlocker`).
-    fn sync_launcher(&mut self) {
+    pub(crate) fn sync_launcher(&mut self) {
         let (Some(thread), Some(settings)) = (&self.launcher, &self.launcher_settings) else { return };
         if self.pushed_config != self.store.config_version {
             let config = self.store.config.clone();
@@ -1822,6 +1822,77 @@ mod tests {
         assert!(page <= window, "the page fits the window: {page} in {window}");
         let (scrolled, _) = scrolled_page(&mut s, &ctx, 700.0, &[400.0; 5]);
         assert!(scrolled <= page, "{scrolled} after scrolling, {page} before");
+        drop(rt);
+    }
+
+    /// Draws the mods page once, with a click at `click`; every text on it with its place.
+    fn mods_texts(s: &mut AppState, ctx: &egui::Context, width: f32, click: Option<egui::Pos2>) -> Vec<(String, Rect)> {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0));
+        let mut texts = Vec::new();
+        for frame in 0..4 {
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            if let Some(pos) = click.filter(|_| frame < 3) {
+                input.events.push(egui::Event::PointerMoved(pos));
+                if frame > 0 {
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: frame == 1,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let mut output = ctx.run_ui(input, |ui| _ = page(ui, s));
+            output.textures_delta.clear();
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|x| match &x.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    // Start of the list from the Mods panel: the menu offers the game, every server and both together.
+    #[test]
+    fn the_mods_page_starts_its_list_with_game_and_server() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for width in [740.0, 1000.0, 1400.0] {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            let mut s = AppState::new(&Options { demo: true, ..Default::default() }, ctx.clone(), rt.handle().clone());
+            s.panel = PanelId::Mods;
+            s.lang = crate::i18n::Lang::De;
+            s.client.running = false;
+            for server in &mut s.demo.servers {
+                server.state = crate::demo::ServerState::Stopped;
+            }
+            let texts = mods_texts(&mut s, &ctx, width, None);
+            let find = |texts: &[(String, Rect)], part: &str| {
+                texts.iter().find(|(t, _)| t.contains(part)).unwrap_or_else(|| panic!("{part} at {width}")).1
+            };
+            let row = ["Bearbeiten", "Mod-Mismatch", "Workshop", "Mod-Infos", "Aktualisiere Mods", "Start"]
+                .map(|part| find(&texts, part));
+            for (i, a) in row.iter().enumerate() {
+                for b in &row[i + 1..] {
+                    assert!(!a.intersects(*b), "buttons overlap at {width}: {a:?} {b:?}");
+                }
+            }
+            let menu = mods_texts(&mut s, &ctx, width, Some(row[5].center()));
+            // The last entry of the menu: the game with the last server.
+            let last = s.demo.servers.len() - 1;
+            let name = s.demo.servers[last].name;
+            let entry = menu.iter().rev().find(|(t, _)| t.contains(name)).expect("the menu lists the servers").1;
+            mods_texts(&mut s, &ctx, width, Some(entry.center()));
+            assert!(s.client.running, "the game started at {width}");
+            assert_eq!(s.demo.servers[last].state, crate::demo::ServerState::Starting);
+            assert_eq!(s.demo.modlists[s.client.modlist], s.mod_lists.selected.clone().unwrap());
+            assert_eq!(s.demo.servers[last].modlist, s.client.modlist);
+            assert_eq!(s.demo.servers[0].state, crate::demo::ServerState::Stopped, "only the chosen server starts");
+        }
         drop(rt);
     }
 

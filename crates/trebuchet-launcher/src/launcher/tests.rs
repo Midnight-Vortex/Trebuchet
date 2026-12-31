@@ -1200,6 +1200,17 @@ async fn the_game_client_starts_with_its_save_and_is_watched() {
         );
         h.launcher.kill_client().await;
         assert!(h.tick_until(3, |h| !h.launcher.is_client_running()).await, "the killed client is removed");
+
+        // The list given with the start counts, not the one selected meanwhile.
+        for name in ["Clicked", "Selected"] {
+            files.files.mods.save(name, &Default::default()).unwrap();
+        }
+        let list = |name: &str| files.files.mods.reference(name).uri();
+        h.settings.update(|c| c.selected_client_modlist = list("Selected"));
+        h.launcher.catapult_client_with(false, None, Some(list("Clicked"))).await.unwrap();
+        let started = h.launcher.state.borrow().client_mod_list.as_ref().map(|(list, _)| list.name.clone());
+        assert_eq!(started.as_deref(), Some("Clicked"));
+        h.launcher.kill_client().await;
     })
     .await;
 }

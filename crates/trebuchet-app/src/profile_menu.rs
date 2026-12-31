@@ -188,9 +188,11 @@ impl<T: Profile + Clone + Send + 'static> ProfileMenu<T> {
         let (Some(store), Some(name), Some(profile)) = (&self.store, &self.selected, &self.profile) else { return };
         if T::KIND.uses_sub_folders() {
             self.save_due = Some(Instant::now() + SAVE_DELAY);
-        } else if let Err(e) = store.save(name, profile) {
-            tracing::error!("Failed to save the profile {name}: {e}");
-            self.error = Some(e.to_string());
+        } else {
+            self.error = store.save(name, profile).err().map(|e| {
+                tracing::error!("Failed to save the profile {name}: {e}");
+                e.to_string()
+            });
         }
     }
 

@@ -952,6 +952,18 @@ fn sample_model(s: &AppState) -> Model {
     }
 }
 
+fn run_state(snap: Option<&trebuchet_launcher::ServerSnapshot>) -> RunState {
+    match snap.and_then(|x| x.status.state) {
+        _ if snap.is_some_and(|x| x.status.crashed) => RunState::Crashed,
+        Some(ProcessState::Online) => RunState::Online,
+        Some(ProcessState::New | ProcessState::Running) => RunState::Starting,
+        Some(ProcessState::Stopping) => RunState::Stopping,
+        Some(ProcessState::Crashed | ProcessState::Failed) => RunState::Crashed,
+        _ if snap.is_some_and(|x| x.status.starting) => RunState::Starting,
+        _ => RunState::Stopped,
+    }
+}
+
 fn real_model(s: &mut AppState) -> Model {
     let snapshot: std::sync::Arc<LauncherSnapshot> =
         s.launcher.as_ref().map(|t| t.handle.snapshot()).unwrap_or_default();
@@ -1014,15 +1026,7 @@ fn real_model(s: &mut AppState) -> Model {
             cached(&mut s.dash, format!("server:{save_uri}"), || servers_store.resolve_reference(&save_uri).ok())
                 .unwrap_or_default();
         let info = save_info(&mut s.dash, &servers_store, &save_name);
-        let state = match snap.and_then(|x| x.status.state) {
-            _ if snap.is_some_and(|x| x.status.crashed) => RunState::Crashed,
-            Some(ProcessState::Online) => RunState::Online,
-            Some(ProcessState::New | ProcessState::Running) => RunState::Starting,
-            Some(ProcessState::Stopping) => RunState::Stopping,
-            Some(ProcessState::Crashed | ProcessState::Failed) => RunState::Crashed,
-            _ if snap.is_some_and(|x| x.status.starting) => RunState::Starting,
-            _ => RunState::Stopped,
-        };
+        let state = run_state(snap);
         let status = snap.map(|x| &x.status);
         let countdown = status.filter(|x| x.countdown_running).map(|x| Countdown {
             restart: x.countdown_restarts,
@@ -1425,6 +1429,100 @@ fn run(s: &mut AppState, model: &Model, act: Act) {
             });
         }
     }
+}
+
+/// What the Mods panel can start its mod list with.
+pub struct StartTargets {
+    /// The game is set up and does not run.
+    pub client: bool,
+    /// The server instances: number, name, whether it can start (it does not run).
+    pub servers: Vec<(usize, String, bool)>,
+}
+
+/// What can be started now; `None` while Steam works or without the launcher.
+pub fn start_targets(s: &AppState) -> Option<StartTargets> {
+    let named = |i: usize, name: &str| match name.trim() {
+        "" => format!("{} {i}", s.lang.t("Instanz", "Instance")),
+        name => format!("{i}: {name}"),
+    };
+    if s.sample {
+        let servers = s.demo.servers.iter().map(|x| (x.instance, named(x.instance, x.name), !x.state.is_active()));
+        return Some(StartTargets { client: s.client_ready() && !s.client.running, servers: servers.collect() });
+    }
+    let snapshot = s.launcher.as_ref()?.handle.snapshot();
+    if !snapshot.can_launch() {
+        return None;
+    }
+    let client_runs = snapshot.client.is_some() || snapshot.client_crash_window;
+    let servers = (0..s.instance_count()).map(|i| {
+        let snap = snapshot.server(i as i32);
+        (i, named(i, snap.map_or("", |x| &x.status.server_name)), !run_state(snap).running())
+    });
+    Some(StartTargets { client: s.client_ready() && !client_runs, servers: servers.collect() })
+}
+
+/// Starts the mod list `name` with the game, a server instance or both. The list is selected for them as on the
+/// dashboard, so a later restart of the server uses it too. The server goes first: its start may still update the
+/// mods, which the running game would keep open.
+pub fn start_with_list(s: &mut AppState, name: &str, client: bool, server: Option<usize>) {
+    if s.sample {
+        let list = s.demo.modlists.iter().position(|x| *x == name);
+        if let Some(i) = server {
+            if let Some(index) = list {
+                run_sample(s, Act::ServerList(i, index));
+            }
+            run_sample(s, Act::Launch(i));
+        }
+        if client {
+            if let Some(index) = list {
+                run_sample(s, Act::ClientList(index));
+            }
+            run_sample(s, Act::ClientLaunch(false));
+        }
+        return;
+    }
+    let Some(handle) = s.handle() else { return };
+    let uri = ProfileRef::new(ProfileKind::ModList, name).uri();
+    if let Some(i) = server {
+        s.store.config.set_instance_modlist(i, &uri);
+    }
+    if client {
+        s.store.config.selected_client_modlist = uri.clone();
+    }
+    s.store.changed(File::Config);
+    // The launcher reads the lists from its settings: it needs them before the start, not at the next frame.
+    s.sync_launcher();
+    let (l, battle_eye) = (s.lang, s.client.battleye);
+    s.spawn(move |dialogs, _| async move {
+        if client && !steam_client_running().await {
+            dialogs.error(l.tr("OnBoardingSteamClientOffline"), l.tr("OnBoardingSteamClientOfflineSub")).await;
+            return;
+        }
+        if let Some(i) = server {
+            let started = handle.catapult_server(i as i32).await;
+            if started.is_err() {
+                report(&dialogs, l, started).await;
+                return;
+            }
+            if client {
+                match handle.is_server_running(i as i32).await {
+                    Ok(true) => {}
+                    // An aborted starting sequence is no error of the start.
+                    Ok(false) => {
+                        let text = l.t(
+                            "Der Server wurde nicht gestartet, deshalb startet das Spiel auch nicht. Der Grund steht im Log.",
+                            "The server was not started, so the game does not start either. The log says why.",
+                        );
+                        return dialogs.error(l.tr("Error"), text).await;
+                    }
+                    Err(e) => return report(&dialogs, l, Err(e)).await,
+                }
+            }
+        }
+        if client {
+            report(&dialogs, l, handle.catapult_client_with_list(battle_eye, uri).await).await;
+        }
+    });
 }
 
 /// The server connections of the selected game save and, for a sync list, of the list (`RefreshConnectionList`).

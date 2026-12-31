@@ -207,6 +207,16 @@ impl LauncherHandle {
         self.call(move |l| async move { l.catapult_client(battle_eye, auto_connect).await }).await?
     }
 
+    /// Like [`Self::catapult_client`], with the mod list `mod_list` (its reference) whatever is selected by now.
+    pub async fn catapult_client_with_list(&self, battle_eye: bool, mod_list: String) -> Result<(), LauncherError> {
+        self.call(move |l| async move { l.catapult_client_with(battle_eye, None, Some(mod_list)).await }).await?
+    }
+
+    /// The server of the instance runs now. A start that did nothing or whose sequence was aborted is no error.
+    pub async fn is_server_running(&self, instance: i32) -> Result<bool, LauncherError> {
+        self.call(move |l| async move { l.process(instance).is_some() }).await
+    }
+
     /// `CatapultClientProcess`: only starts the game, nothing watches it (Boulder).
     pub async fn catapult_client_process(
         &self,

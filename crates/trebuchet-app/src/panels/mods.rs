@@ -5,6 +5,7 @@
 use crate::app::{AppEvent, AppState};
 use crate::i18n::{Lang, LangExt};
 use crate::mod_list::{self, ListAction};
+use crate::panels::dashboard;
 use crate::profile_menu;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Kind, Tone, button, chip};
@@ -44,7 +45,33 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let (bytes, outdated) = mod_list::totals(&entries, &s.mod_details, &s.mods_view);
 
     // Actions of the list.
-    ui.horizontal(|ui| {
+    let mut start = None;
+    // At the right of the row, or in a row of their own in a narrow window.
+    let mut actions = |ui: &mut Ui, s: &mut AppState| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            start = start_menu(ui, s);
+            let label = format!("{} ({})", l.tr("UpdateMods"), outdated.len());
+            let can_update = s.steam.is_some() && !s.busy.load(std::sync::atomic::Ordering::Relaxed);
+            if widgets::button_enabled(
+                ui,
+                Kind::Secondary,
+                Some(icon::DOWNLOAD_SIMPLE),
+                &label,
+                can_update && !entries.is_empty(),
+            )
+            .clicked()
+            {
+                let ids: Vec<u64> =
+                    entries.iter().filter_map(|e| trebuchet_data::modlist::try_parse_mod_id(e)).collect();
+                update_mods(s, ids);
+            }
+            if button(ui, Kind::Secondary, Some(icon::ARROW_CLOCKWISE), l.tr("RefreshModInfos")).clicked() {
+                ensure_details(s, &entries, true);
+                s.mods_view.rescan();
+            }
+        });
+    };
+    let beside = ui.horizontal(|ui| {
         if button(ui, Kind::Secondary, Some(icon::NOTE_PENCIL), l.tr("Edit"))
             .on_hover_text(l.t("Als Text bearbeiten", "Edit as text"))
             .clicked()
@@ -68,28 +95,15 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         {
             crate::workshop::open(s);
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = format!("{} ({})", l.tr("UpdateMods"), outdated.len());
-            let can_update = s.steam.is_some() && !s.busy.load(std::sync::atomic::Ordering::Relaxed);
-            if widgets::button_enabled(
-                ui,
-                Kind::Primary,
-                Some(icon::DOWNLOAD_SIMPLE),
-                &label,
-                can_update && !entries.is_empty(),
-            )
-            .clicked()
-            {
-                let ids: Vec<u64> =
-                    entries.iter().filter_map(|e| trebuchet_data::modlist::try_parse_mod_id(e)).collect();
-                update_mods(s, ids);
-            }
-            if button(ui, Kind::Secondary, Some(icon::ARROW_CLOCKWISE), l.tr("RefreshModInfos")).clicked() {
-                ensure_details(s, &entries, true);
-                s.mods_view.rescan();
-            }
-        });
+        let fits = ui.available_width() >= LIST_ACTIONS_WIDTH;
+        if fits {
+            actions(ui, s);
+        }
+        fits
     });
+    if !beside.inner {
+        ui.horizontal(|ui| actions(ui, s));
+    }
     ui.add_space(10.0);
     mod_list::toolbar(ui, l, &mut s.mods_view);
     ui.add_space(12.0);
@@ -146,6 +160,75 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         Some(ListAction::Update(ids)) => update_mods(s, ids),
         None => {}
     }
+    // Last: the list is saved with the changes of this frame.
+    if let (Some(start), Some(name)) = (start, s.mod_lists.selected.clone())
+        && s.mod_lists.error.is_none()
+    {
+        dashboard::start_with_list(s, &name, start.client, start.server);
+    }
+}
+
+/// The width the buttons at the right of the list's actions take, in the longer language.
+const LIST_ACTIONS_WIDTH: f32 = 520.0;
+
+/// What the start menu was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Start {
+    client: bool,
+    server: Option<usize>,
+}
+
+/// The start button of the list: with the game, a server instance or both, without a way over the dashboard.
+fn start_menu(ui: &mut Ui, s: &AppState) -> Option<Start> {
+    let l = s.lang;
+    let targets = dashboard::start_targets(s);
+    let ready = targets.as_ref().is_some_and(|t| t.client || t.servers.iter().any(|x| x.2));
+    let saved = s.mod_lists.error.is_none();
+    let label = format!("{}  {}", l.tr("Launch"), icon::CARET_DOWN);
+    let button = widgets::button_enabled(ui, Kind::Primary, Some(icon::PLAY), &label, ready && saved);
+    let Some(targets) = targets else {
+        button.on_hover_text(l.t("Steam arbeitet gerade.", "Steam is working."));
+        return None;
+    };
+    if !ready || !saved {
+        button.on_hover_text(match &s.mod_lists.error {
+            Some(error) => error.clone(),
+            None if targets.servers.is_empty() && !s.client_ready() => l
+                .t("Weder Spiel noch Server sind eingerichtet.", "Neither the game nor a server is set up.")
+                .to_string(),
+            None => l.t("Alles Eingerichtete läuft schon.", "Everything set up already runs.").to_string(),
+        });
+        return None;
+    }
+    let mut start = None;
+    egui::Popup::menu(&button).show(|ui| {
+        ui.set_min_width(240.0);
+        let mut item = |ui: &mut Ui, glyph: &str, text: &str, enabled: bool, choice: Start| {
+            if ui.add_enabled(enabled, egui::Button::new(format!("{glyph}  {text}"))).clicked() {
+                start = Some(choice);
+                ui.close();
+            }
+        };
+        // Two rows per instance: many of them are higher than the window.
+        let height = (ui.ctx().content_rect().height() * 0.6).max(160.0);
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            let game = l.t("Spiel", "Game");
+            item(ui, icon::GAME_CONTROLLER, game, targets.client, Start { client: true, server: None });
+            for (both, caption) in [(false, "Server".to_string()), (true, format!("{game} + Server"))] {
+                if targets.servers.is_empty() {
+                    continue;
+                }
+                ui.add_space(6.0);
+                widgets::caps(ui, &caption);
+                for (i, name, can) in &targets.servers {
+                    let enabled = *can && (!both || targets.client);
+                    let glyph = if both { icon::ROCKET_LAUNCH } else { icon::HARD_DRIVES };
+                    item(ui, glyph, name, enabled, Start { client: both, server: Some(*i) });
+                }
+            }
+        });
+    });
+    start
 }
 
 /// The rows keep at least this height in a low window (the page scrolls then).
