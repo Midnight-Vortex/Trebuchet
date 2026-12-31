@@ -1856,6 +1856,45 @@ mod tests {
         texts
     }
 
+    // The configuration pages show one section at a time; the bar beside it leads to every other one.
+    #[test]
+    fn the_configuration_pages_show_the_section_chosen_in_their_bar() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // (page, what the first section shows, icon of another one, what that one shows)
+        let pages = [
+            (PanelId::GameSaves, "Konsolen-Hotkey", icon::PLUGS_CONNECTED, "Verbindung hinzufügen"),
+            (PanelId::ServerSaves, "Servername", icon::ARCHIVE, "Backup und Automatisierung"),
+            (PanelId::DiscordBot, "Mit Trebuchet starten", icon::SCROLL, "Protokoll"),
+            (PanelId::Settings, "Anzahl der Serverinstanzen", icon::PALETTE, "Darstellung"),
+        ];
+        for width in [600.0, 740.0, 903.0, 904.0, 1200.0] {
+            for (panel, first, glyph, other) in pages {
+                let ctx = egui::Context::default();
+                crate::theme::install_fonts(&ctx);
+                let options = Options { demo: true, ..Default::default() };
+                let mut s = AppState::new(&options, ctx.clone(), rt.handle().clone());
+                s.panel = panel;
+                s.lang = crate::i18n::Lang::De;
+                let shows = |texts: &[(String, Rect)], part: &str| texts.iter().any(|(t, _)| t.contains(part));
+                let texts = mods_texts(&mut s, &ctx, width, None);
+                assert!(shows(&texts, first), "{panel:?} at {width} starts with its first section");
+                let glyphs = |texts: &[(String, Rect)]| texts.iter().filter(|(t, _)| t == glyph).count();
+                assert_eq!(glyphs(&texts), 1, "{panel:?} at {width}: only the bar has the other section");
+                let entry = texts.iter().find(|(t, _)| t == glyph).unwrap().1;
+                let texts = mods_texts(&mut s, &ctx, width, Some(entry.center()));
+                assert!(!shows(&texts, first), "{panel:?} at {width} leaves the first section");
+                assert!(shows(&texts, other), "{panel:?} at {width} shows {other}");
+                assert_eq!(glyphs(&texts), 2, "{panel:?} at {width}: the bar and the card");
+                // A page without the bar shows its sections as before.
+                s.panel = PanelId::Sync;
+                assert!(shows(&mods_texts(&mut s, &ctx, width, None), "Verbindungen"), "sync after {panel:?}");
+                let right = texts.iter().map(|(_, r)| r.right()).fold(0.0, f32::max);
+                assert!(right <= width, "{panel:?} at {width} ends at {right}");
+            }
+        }
+        drop(rt);
+    }
+
     // Start of the list from the Mods panel: the menu offers the game, every server and both together.
     #[test]
     fn the_mods_page_starts_its_list_with_game_and_server() {

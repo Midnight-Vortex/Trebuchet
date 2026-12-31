@@ -28,7 +28,9 @@ const CATEGORY_WIDTH: usize = 15;
 /// Height of the send box with the gap above it, until it was measured (see `body`).
 const SEND_BOX_HEIGHT: f32 = 70.0;
 /// The log never gets lower than this (a low window scrolls the panel instead).
-const MIN_LOG_HEIGHT: f32 = 220.0;
+const MIN_LOG_HEIGHT: f32 = 180.0;
+/// Selector, state and log controls fit in one row from this width on.
+const HEADER_WIDTH: f32 = 900.0;
 /// Bottom margin of the panel in the main window (that of the page).
 const PANEL_BOTTOM: f32 = crate::app::PAGE_MARGIN_BOTTOM as f32;
 
@@ -40,9 +42,13 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     let popped = s.store.ui.instance_popup(instance);
     let l = s.lang;
 
+    // In a narrow window the state gets a row of its own instead of lying under the switch.
+    let beside = ui.available_width() >= HEADER_WIDTH;
     ui.horizontal(|ui| {
         selector(ui, s, instance);
-        state(ui, s, instance);
+        if beside {
+            state(ui, s, instance);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !popped {
                 if icon_button(ui, icon::ARROWS_OUT_SIMPLE, l.tr("Undock")).clicked() {
@@ -52,6 +58,9 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
             }
         });
     });
+    if !beside {
+        ui.horizontal(|ui| state(ui, s, instance));
+    }
     ui.add_space(12.0);
     if s.store.ui.instance_popup(instance) {
         docked_placeholder(ui, s, instance);

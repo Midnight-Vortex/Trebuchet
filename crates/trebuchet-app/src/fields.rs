@@ -8,7 +8,11 @@
 use crate::i18n::{Lang, LangExt};
 use crate::theme::{self, Palette, tint};
 use crate::widgets::{self, Kind, Tone};
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{
+    Align, Align2, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, Response, RichText, Sense, Stroke, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
+};
 use egui_phosphor::regular as icon;
 use std::time::Duration;
 
@@ -43,8 +47,155 @@ impl<'a> Field<'a> {
     }
 }
 
-/// A card that holds a group of fields (the categories of the server and client settings).
+/// The sections of a page while it is built: which one shows, and all of them for the bar.
+#[derive(Clone, Default)]
+struct SectionList {
+    /// The icon of the section that shows (the same in every language); `None` until the first one is built.
+    selected: Option<String>,
+    items: Vec<SectionItem>,
+}
+
+#[derive(Clone)]
+struct SectionItem {
+    glyph: String,
+    title: String,
+}
+
+/// Width of the bar with the sections, and from which width of the page it shows only their icons.
+const SECTION_BAR: f32 = 256.0;
+const SECTION_BAR_FOLDED: f32 = 44.0;
+const SECTION_BAR_NARROW: f32 = 840.0;
+const SECTION_BAR_GAP: f32 = 16.0;
+const SECTION_ITEM: f32 = 36.0;
+
+/// A page of sections with a bar of its own: every [`section`] built in `ui` between `begin` and `end` gets an entry
+/// in the bar on the left, and only the chosen one shows. So no setting is a long way down the page.
+pub struct Sections {
+    pub ui: Ui,
+    page: Id,
+    area: Rect,
+    bar: f32,
+}
+
+impl Sections {
+    fn active() -> Id {
+        Id::unique("section-list")
+    }
+
+    pub fn begin(parent: &mut Ui, page: &'static str) -> Self {
+        let area = parent.available_rect_before_wrap();
+        let bar = if area.width() < SECTION_BAR_NARROW { SECTION_BAR_FOLDED } else { SECTION_BAR };
+        let page = Id::unique(("sections", page));
+        let selected = parent.data(|d| d.get_temp::<String>(page));
+        parent.data_mut(|d| d.insert_temp(Self::active(), SectionList { selected, items: Vec::new() }));
+        let content = Rect::from_min_max(pos2(area.left() + bar + SECTION_BAR_GAP, area.top()), area.max);
+        let ui = parent.new_child(UiBuilder::new().id_salt(page).max_rect(content));
+        Self { ui, page, area, bar }
+    }
+
+    /// Draws the bar, now that the sections are known, and takes the space of the page in `parent`.
+    pub fn end(self, parent: &mut Ui) {
+        let Self { ui: content, page, area, bar } = self;
+        let list = parent.data_mut(|d| {
+            let list = d.get_temp::<SectionList>(Self::active()).unwrap_or_default();
+            d.remove::<SectionList>(Self::active());
+            list
+        });
+        let height = list.items.len() as f32 * SECTION_ITEM;
+        let bottom = content.min_rect().bottom();
+        // The bar stays in view while a long section is scrolled, unless the window is lower than the bar.
+        let clip = parent.clip_rect();
+        let mut top = area.top();
+        if height + 16.0 <= clip.height() {
+            top = (clip.top() + 8.0).min(bottom - height).max(top);
+        }
+        let rect = Rect::from_min_size(pos2(area.left(), top), vec2(bar, height));
+        let mut nav = parent.new_child(UiBuilder::new().id_salt((page, "bar")).max_rect(rect));
+        nav.spacing_mut().item_spacing.y = 0.0;
+        let mut chosen = None;
+        for item in &list.items {
+            let active = list.selected.as_deref() == Some(item.glyph.as_str());
+            if section_item(&mut nav, item, active, bar <= SECTION_BAR_FOLDED).clicked() && !active {
+                chosen = Some(item.glyph.clone());
+            }
+        }
+        if let Some(glyph) = chosen {
+            parent.data_mut(|d| d.insert_temp(page, glyph));
+            // The new section starts at its top, not where the last one was scrolled to.
+            if area.top() < clip.top() {
+                let top = Rect::from_min_size(area.min, vec2(1.0, 1.0));
+                parent.scroll_to_rect_animation(top, Some(Align::TOP), egui::style::ScrollAnimation::none());
+            }
+            parent.ctx().request_repaint();
+        } else if !list.items.iter().any(|x| list.selected.as_ref() == Some(&x.glyph)) && !list.items.is_empty() {
+            // The chosen section is not on the page any more: back to the first one.
+            parent.data_mut(|d| d.remove::<String>(page));
+            parent.ctx().request_repaint();
+        }
+        let end = pos2(area.right(), bottom.max(area.top() + height));
+        parent.advance_cursor_after_rect(Rect::from_min_max(area.min, end));
+    }
+}
+
+/// An entry of the bar: icon and title, or the icon alone with the title as tooltip.
+fn section_item(ui: &mut Ui, item: &SectionItem, active: bool, folded: bool) -> Response {
+    let p = Palette::current(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SECTION_ITEM), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), active, &item.title));
+    let hovered = response.hovered();
+    let back = rect.shrink2(vec2(0.0, 1.0));
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(back, CornerRadius::same(9), tint(p.accent, if p.dark { 0.16 } else { 0.11 }));
+    } else if hovered {
+        painter.rect_filled(back, CornerRadius::same(9), tint(p.raised, if p.dark { 0.8 } else { 0.9 }));
+    }
+    let (icon_font, icon_color) = if active {
+        (theme::icon_fill(17.0), p.accent)
+    } else {
+        (FontId::proportional(17.0), if hovered { p.text } else { p.text_muted })
+    };
+    let icon_x = if folded { back.center().x } else { back.left() + 20.0 };
+    painter.text(pos2(icon_x, back.center().y), Align2::CENTER_CENTER, &item.glyph, icon_font, icon_color);
+    let mut cut = false;
+    if !folded {
+        let font = if active { theme::semibold(13.0) } else { theme::regular(13.0) };
+        let color = if active || hovered { p.text } else { p.text_muted };
+        let mut job = LayoutJob::simple_singleline(item.title.clone(), font, color);
+        job.wrap = TextWrapping::truncate_at_width(back.width() - 48.0);
+        let galley = painter.layout_job(job);
+        cut = galley.elided;
+        painter.galley(pos2(back.left() + 38.0, back.center().y - galley.size().y / 2.0), galley, color);
+    }
+    widgets::focus_ring(ui, &response, back.shrink(2.0), 9);
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if folded || cut { response.on_hover_text(&item.title) } else { response }
+}
+
+/// Whether the section shows: always outside of [`Sections`], in it only the chosen one (or the first).
+fn section_shows(ui: &Ui, glyph: &str, title: &str) -> bool {
+    ui.data_mut(|d| {
+        let Some(mut list) = d.get_temp::<SectionList>(Sections::active()) else { return true };
+        let shows = list.selected.get_or_insert_with(|| glyph.to_owned()) == glyph;
+        list.items.push(SectionItem { glyph: glyph.to_owned(), title: title.to_owned() });
+        d.insert_temp(Sections::active(), list);
+        shows
+    })
+}
+
+/// A card that holds a group of fields (the categories of the server and client settings). On a page with
+/// [`Sections`] only the chosen one is built.
 pub fn section(ui: &mut Ui, glyph: &str, tone: Tone, title: &str, add: impl FnOnce(&mut Ui)) {
+    if !section_shows(ui, glyph, title) {
+        return;
+    }
+    // Ids of its own: the sections take turns in the same place, and the first field of one must not get the cursor
+    // and the undo steps of the first field of another.
+    ui.push_id(("section", glyph), |ui| section_card(ui, glyph, tone, title, add));
+    ui.add_space(14.0);
+}
+
+fn section_card(ui: &mut Ui, glyph: &str, tone: Tone, title: &str, add: impl FnOnce(&mut Ui)) {
     let p = Palette::current(ui.ctx());
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -58,7 +209,6 @@ pub fn section(ui: &mut Ui, glyph: &str, tone: Tone, title: &str, add: impl FnOn
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
     });
-    ui.add_space(14.0);
 }
 
 /// Lines of help are read up to about 85 characters wide.
@@ -130,6 +280,10 @@ fn row(ui: &mut Ui, lang: Lang, f: Field<'_>, is_default: bool, content: impl Fn
     ui.with_layout(layout, |ui| {
         ui.allocate_ui_with_layout(vec2(title_width, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(title_width);
+            if narrow {
+                // Above its control the title takes only the height of its text.
+                ui.spacing_mut().interact_size.y = 0.0;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let color = if f.enabled { p.text } else { p.text_faint };

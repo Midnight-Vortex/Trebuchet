@@ -20,25 +20,16 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
     // The gap between the columns; the gaps inside the cards stay those of the theme.
     ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
     problems(ui, s);
-    if ui.available_width() > 1180.0 {
-        ui.columns(2, |cols| {
-            appearance(&mut cols[0], s);
-            behaviour(&mut cols[0], s);
-            updates(&mut cols[0], s);
-            installation(&mut cols[1], s);
-            downloads(&mut cols[1], s);
-            crate::modapi::card(&mut cols[1], s);
-            super::migration::card(&mut cols[1], s);
-        });
-    } else {
-        installation(ui, s);
-        appearance(ui, s);
-        downloads(ui, s);
-        updates(ui, s);
-        behaviour(ui, s);
-        crate::modapi::card(ui, s);
-        super::migration::card(ui, s);
-    }
+    let mut sections = fields::Sections::begin(ui, "settings");
+    let content = &mut sections.ui;
+    installation(content, s);
+    appearance(content, s);
+    downloads(content, s);
+    updates(content, s);
+    behaviour(content, s);
+    crate::modapi::card(content, s);
+    super::migration::card(content, s);
+    sections.end(ui);
     let l = s.lang;
     let saved = match s.store.path(File::Config) {
         Some(path) => format!("{}  {}", l.t("Gespeichert in", "Saved in"), path.display()),
@@ -273,7 +264,7 @@ fn duration(
 fn installation(ui: &mut Ui, s: &mut AppState) {
     let l = s.lang;
     let p = Palette::current(ui.ctx());
-    fields::section(ui, icon::HARD_DRIVES, Tone::Success, l.tr("OnBoardingUsageChoice"), |ui| {
+    fields::section(ui, icon::HARD_DRIVES, Tone::Success, l.t("Spiel & Server", "Game & servers"), |ui| {
         // The game: where it is, and whether Trebuchet manages its files.
         let valid = s.client_install_valid();
         let f = Field::new(l.tr("SettingClientInstallation")).text(l.tr("SettingClientInstallationText"));

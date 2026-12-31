@@ -109,6 +109,7 @@ blau verschoben, rot gestoppt/abgestürzt).
 | `toggle` | Schalter mit Animation (Zeilen mit Erklärung: `fields::toggle`) |
 | `progress`, `sparkline`, `stat_tile`, `icon_tile` | Fortschritt mit Verlauf, CPU-Verlauf, Kennzahl-Kacheln |
 | `search_field`, `field`, `caps`, `section_header` | Suche, beschriftete Felder, Abschnittsköpfe |
+| `fields::Sections` | Zweite Leiste einer Konfigurationsseite: jeder `fields::section` ein Eintrag, rechts nur der gewählte Bereich; unter 840 px Seitenbreite nur Icons mit Tooltip |
 | `mod_thumb` | Platzhalterbild aus der Workshop-ID (gleiche ID, gleiche Farbe), bis die Vorschaubilder geladen werden |
 | `empty_state` | Leere Panels mit Icon, Text und was dort hinkommt |
 

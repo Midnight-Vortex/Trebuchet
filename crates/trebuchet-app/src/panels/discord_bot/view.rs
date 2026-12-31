@@ -122,6 +122,9 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, env: &Env) {
         ui.add_space(14.0);
     }
 
+    let page = ui;
+    let mut sections = fields::Sections::begin(page, "discord-bot");
+    let ui = &mut sections.ui;
     status_section(ui, panel, env, &status);
     security_section(ui, panel, env);
     connection_section(ui, panel, env);
@@ -131,6 +134,8 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, env: &Env) {
     commands_section(ui, panel, env);
     audit_section(ui, panel, env);
 
+    sections.end(page);
+    let ui = page;
     if panel.editor.is_dirty() {
         // Room for the save bar below the last card.
         ui.add_space(64.0);
@@ -260,6 +265,13 @@ fn status_section(ui: &mut Ui, panel: &mut Panel, env: &Env, status: &StatusView
                 (l.tr("DiscordBotStatusLatency"), latency.as_deref().unwrap_or(rows::DASH)),
                 (l.tr("DiscordBotStatusSince"), since.as_deref().unwrap_or(rows::DASH)),
             ] {
+                // A value that does not fit beside the others starts the next row instead of breaking letter by letter.
+                let width = |text: String, font| ui.painter().layout_no_wrap(text, font, p.text).size().x;
+                // The label is in capitals, spaced a little wider (`widgets::caps`).
+                let caps = width(label.to_uppercase(), theme::semibold(10.5)) + label.chars().count() as f32;
+                if ui.available_size_before_wrap().x < width(value.to_owned(), theme::semibold(14.0)).max(caps) {
+                    ui.end_row();
+                }
                 widgets::field(ui, label, |ui| {
                     ui.add_space(3.0);
                     ui.label(RichText::new(value).font(theme::semibold(14.0)).color(p.text));

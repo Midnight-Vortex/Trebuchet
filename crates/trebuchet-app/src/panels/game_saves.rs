@@ -87,6 +87,9 @@ fn body(ui: &mut Ui, s: &mut AppState) {
     let d = ClientProfile::default();
     let mut changed = false;
 
+    let page = ui;
+    let mut sections = fields::Sections::begin(page, "client-save");
+    let ui = &mut sections.ui;
     section(ui, icon::SLIDERS_HORIZONTAL, Tone::Accent, l.tr("CatGeneral"), |ui| {
         changed |= fields::toggle(
             ui,
@@ -195,6 +198,8 @@ fn body(ui: &mut Ui, s: &mut AppState) {
     section(ui, icon::PLUGS_CONNECTED, Tone::Purple, l.t("Server-Verbindungen", "Server connections"), |ui| {
         changed |= connections(ui, l, &mut v.client_connections, &mut s.game_saves.shown_password);
     });
+    sections.end(page);
+    let ui = page;
     if changed {
         s.client_saves.save();
     }
@@ -250,8 +255,8 @@ fn connections(
     const PORT: f32 = 96.0;
     const BUTTON: f32 = 34.0;
     const HEIGHT: f32 = 34.0;
-    // The smallest window (960 wide) leaves about 620 for a row: 300 keeps every field and both buttons inside it.
-    let free = (ui.available_width() - PORT - 2.0 * BUTTON - 5.0 * GAP).max(300.0);
+    // The smallest window (960 wide) leaves about 550 for a row beside the bar with the sections: 240 keeps every field and both buttons inside it.
+    let free = (ui.available_width() - PORT - 2.0 * BUTTON - 5.0 * GAP).max(240.0);
     let name = (free * 0.36).min(280.0);
     let address = (free * 0.36).min(280.0);
     let password = (free * 0.28).min(220.0);

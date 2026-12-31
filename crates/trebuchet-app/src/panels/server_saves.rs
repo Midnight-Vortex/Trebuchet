@@ -91,6 +91,9 @@ fn body(ui: &mut Ui, s: &mut AppState) {
     let mut open_sequence = None;
     let mut network = None;
 
+    let page = ui;
+    let mut sections = fields::Sections::begin(page, "server-save");
+    let ui = &mut sections.ui;
     section(ui, icon::GAME_CONTROLLER, Tone::Accent, l.tr("CatServerSettings"), |ui| {
         changed |= fields::text(ui, l, f(l, "SettingServerName"), &mut v.server_name, &d.server_name, false);
         changed |= fields::text(ui, l, f(l, "SettingServerPass"), &mut v.server_password, "", true);
@@ -498,6 +501,8 @@ fn body(ui: &mut Ui, s: &mut AppState) {
             }
         });
     }
+    sections.end(page);
+    let ui = page;
     if config_changed {
         s.store.changed(File::Config);
     }

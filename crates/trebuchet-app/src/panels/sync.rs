@@ -48,14 +48,7 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             widgets::icon_tile(ui, icon::LINK, Tone::Info.color(p), 36.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(l.tr("Sync")).font(theme::semibold(15.0)).color(p.text));
-                let url = if url.is_empty() { l.t("Keine Adresse", "No address") } else { url.as_str() };
-                ui.add(
-                    egui::Label::new(RichText::new(url).font(egui::FontId::monospace(12.5)).color(p.text_muted))
-                        .truncate(),
-                );
-            });
+            // The buttons first: the address takes what is left of the row and never lies under them.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, Kind::Primary, Some(icon::ARROWS_CLOCKWISE), l.tr("Sync")).clicked() {
                     sync_request = Some(false);
@@ -63,6 +56,14 @@ pub fn show(ui: &mut Ui, s: &mut AppState) {
                 if button(ui, Kind::Secondary, Some(icon::NOTE_PENCIL), l.tr("Edit")).clicked() {
                     sync_request = Some(true);
                 }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.label(RichText::new(l.tr("Sync")).font(theme::semibold(15.0)).color(p.text));
+                    let url = if url.is_empty() { l.t("Keine Adresse", "No address") } else { url.as_str() };
+                    ui.add(
+                        egui::Label::new(RichText::new(url).font(egui::FontId::monospace(12.5)).color(p.text_muted))
+                            .truncate(),
+                    );
+                });
             });
         });
     });
