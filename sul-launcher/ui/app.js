@@ -147,7 +147,7 @@ function renderNotices() {
     ]);
   }
   if (ov.server) for (const n of ov.server.notices) notice(n, "warn");
-  renderOnagerNotices();
+  renderBallistaNotices();
   for (const w of runWarnings) notice(w, "");
 }
 
@@ -171,36 +171,36 @@ async function updateCheck() {
   }
 }
 
-// ---------- Onager (diese Fassung startet Onager statt TeamSpeak) ----------
-function renderOnagerNotices() {
-  const o = ov.onager;
+// ---------- Ballista (diese Fassung startet Ballista statt TeamSpeak) ----------
+function renderBallistaNotices() {
+  const o = ov.ballista;
   if (!o || !o.enabled || busy || o.installed) return;
-  notice((o.error || "Onager ist nicht installiert.") + " Für den Sprachchat wird es gebraucht; die Einrichtung gibt es beim Team von Schatten und Licht.", "warn", [
+  notice((o.error || "Ballista ist nicht installiert.") + " Für den Sprachchat wird es gebraucht; die Einrichtung gibt es beim Team von Schatten und Licht.", "warn", [
     { label: "Erneut prüfen", run: refresh },
   ]);
 }
 
-function renderOnagerLine() {
+function renderBallistaLine() {
   const el = $("ts-line");
-  const o = ov && ov.onager;
+  const o = ov && ov.ballista;
   if (!o || !o.enabled) { el.classList.add("hidden"); return; }
-  const text = !o.installed ? "Onager: nicht installiert" : "Onager: installiert" + (o.running ? " · läuft" : "");
+  const text = !o.installed ? "Ballista: nicht installiert" : "Ballista: installiert" + (o.running ? " · läuft" : "");
   el.textContent = text;
   el.className = "tsline " + (o.installed ? "ok" : "warn");
-  el.title = o.installed ? "Onager: " + o.exe : (o.error || "");
+  el.title = o.installed ? "Ballista: " + o.exe : (o.error || "");
 }
 
-function renderOnagerSettings() {
-  const o = ov.onager;
+function renderBallistaSettings() {
+  const o = ov.ballista;
   const info = $("on-info");
   if (!o || !o.enabled) {
-    info.textContent = "Ausgeschaltet: Onager wird nicht gestartet, keine Hinweise.";
+    info.textContent = "Ausgeschaltet: Ballista wird nicht gestartet, keine Hinweise.";
     info.className = "info";
   } else if (!o.installed) {
-    info.textContent = o.error || "Onager ist nicht installiert.";
+    info.textContent = o.error || "Ballista ist nicht installiert.";
     info.className = "info err";
   } else {
-    info.textContent = "Erkannt: " + o.exe + (o.running ? " · Onager läuft" : "");
+    info.textContent = "Erkannt: " + o.exe + (o.running ? " · Ballista läuft" : "");
     info.className = "info ok";
   }
 }
@@ -278,7 +278,7 @@ function renderTsSettings() {
 
 // Hat TeamSpeak in dieser Sitzung gefehlt und ist jetzt da, wird das Plugin gleich installiert.
 function tsAutoPlugin() {
-  return;   // Onager-Fassung: kein TeamSpeak-Plugin
+  return;   // Ballista-Fassung: kein TeamSpeak-Plugin
   const t = ov && ov.ts;
   if (!t || !t.enabled) return;
   if (!t.installed) { tsSeenMissing = true; return; }
@@ -292,7 +292,7 @@ function tsAutoPlugin() {
 let tsChain = Promise.resolve();
 function tsCheck() {
   tsChain = tsChain.then(async () => {
-    await refresh();   // Onager-Fassung: kein Abgleich mit dem TeamSpeak-Plugin-Server
+    await refresh();   // Ballista-Fassung: kein Abgleich mit dem TeamSpeak-Plugin-Server
   }).catch(() => {});   // ein Fehler darf die Reihe nicht dauerhaft anhalten
   return tsChain;
 }
@@ -326,7 +326,7 @@ function renderMain() {
   $("btn-settings").disabled = busy;
   const cb = $("btn-char");
   cb.textContent = ov.settings.character_name ? "⚔ " + ov.settings.character_name : "⚔ Charaktername eintragen";
-  cb.classList.add("hidden");   // Onager-Fassung: Onager nimmt den Discord-Namen
+  cb.classList.add("hidden");   // Ballista-Fassung: Ballista nimmt den Discord-Namen
   cb.disabled = busy;
 
   if (!busy) {
@@ -367,7 +367,7 @@ function renderMain() {
   }
   $("modpanel-title").textContent = "Modliste (" + ov.mods.length + ", Ladereihenfolge)";
   renderServerLine();
-  renderOnagerLine();
+  renderBallistaLine();
   renderNotices();
 }
 
@@ -497,10 +497,10 @@ function openSettings() {
   $("f-ts-autoconnect").checked = s.ts_autoconnect;
   $("f-ts-dir").value = s.ts_dir;
   renderTsSettings();
-  $("f-on-enabled").checked = s.onager_enabled;
-  $("f-on-autostart").checked = s.onager_autostart;
-  $("f-on-link").value = s.onager_link;
-  renderOnagerSettings();
+  $("f-on-enabled").checked = s.ballista_enabled;
+  $("f-on-autostart").checked = s.ballista_autostart;
+  $("f-on-link").value = s.ballista_link;
+  renderBallistaSettings();
   const gi = $("game-info");
   if (ov.game_dir) { gi.textContent = "Erkannt: " + ov.game_dir; gi.className = "info ok"; }
   else { gi.textContent = ov.game_error || ""; gi.className = "info err"; }
@@ -546,9 +546,9 @@ function readForm() {
     ts_autostart: $("f-ts-autostart").checked,
     ts_autoconnect: $("f-ts-autoconnect").checked,
     ts_dir: $("f-ts-dir").value.trim(),
-    onager_enabled: $("f-on-enabled").checked,
-    onager_autostart: $("f-on-autostart").checked,
-    onager_link: $("f-on-link").value.trim(),
+    ballista_enabled: $("f-on-enabled").checked,
+    ballista_autostart: $("f-on-autostart").checked,
+    ballista_link: $("f-on-link").value.trim(),
   };
 }
 

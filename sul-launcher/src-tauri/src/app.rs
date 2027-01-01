@@ -6,7 +6,7 @@ use crate::core::pipeline::{self, Job, Outcome, Progress, Reporter};
 use crate::core::modlist_source::{self, ServerInfo, Source};
 use crate::core::server_status::{self, ServerView};
 use crate::core::state::State;
-use crate::core::{fsutil, log, mods, onager, procs, selfupdate, source, steam_paths, teamspeak};
+use crate::core::{fsutil, log, mods, ballista, procs, selfupdate, source, steam_paths, teamspeak};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
@@ -74,7 +74,7 @@ struct Overview {
     notice: Option<String>,
     version: String,
     ts: TsInfo,
-    onager: OnagerInfo,
+    ballista: BallistaInfo,
     /// Neuere Fassung von Slingshot auf dem Server, sonst None.
     update_version: Option<String>,
     /// Die Exe enthält eine Quelle der Modliste (die Adresse selbst geht nie an die Oberfläche).
@@ -158,27 +158,27 @@ fn ts_info(
     info
 }
 
-/// Onager-Stand für Hauptansicht und Einstellungen (diese Fassung startet Onager statt TeamSpeak).
+/// Ballista-Stand für Hauptansicht und Einstellungen (diese Fassung startet Ballista statt TeamSpeak).
 #[derive(Serialize, Default)]
-struct OnagerInfo {
+struct BallistaInfo {
     enabled: bool,
     installed: bool,
     exe: String,
-    /// Grund, warum Onager nicht gefunden wurde.
+    /// Grund, warum Ballista nicht gefunden wurde.
     error: String,
     running: bool,
 }
 
-fn onager_info(settings: &Settings) -> OnagerInfo {
-    let mut info = OnagerInfo { enabled: settings.onager_enabled, ..Default::default() };
-    if !settings.onager_enabled {
+fn ballista_info(settings: &Settings) -> BallistaInfo {
+    let mut info = BallistaInfo { enabled: settings.ballista_enabled, ..Default::default() };
+    if !settings.ballista_enabled {
         return info;
     }
-    match onager::detect() {
+    match ballista::detect() {
         Ok(exe) => {
             info.installed = true;
             info.exe = exe.to_string_lossy().into_owned();
-            info.running = onager::is_running();
+            info.running = ballista::is_running();
         }
         Err(e) => info.error = e,
     }
@@ -311,7 +311,7 @@ async fn overview(shared: TauriState<'_, Shared>) -> Result<Overview, String> {
         notice,
         version: env!("CARGO_PKG_VERSION").to_string(),
         ts,
-        onager: onager_info(&settings),
+        ballista: ballista_info(&settings),
         update_version: launcher_update,
         settings,
         source_set,
@@ -332,12 +332,12 @@ fn save_settings(shared: TauriState<'_, Shared>, settings: Settings) -> Result<(
         let dir = PathBuf::from(&settings.game_dir);
         steam_paths::status_message(&dir, steam_paths::check_game_dir(&dir))?;
     }
-    // Onager-Fassung: der TeamSpeak-Ordner ist nicht sichtbar und wird darum nicht geprüft, nur übernommen.
+    // Ballista-Fassung: der TeamSpeak-Ordner ist nicht sichtbar und wird darum nicht geprüft, nur übernommen.
     settings.ts_dir = settings.ts_dir.trim().trim_matches('"').to_string();
     // Der Link wird nur geprüft, wenn die Anbindung an ist; der Ablauf prüft ihn vor jeder Nutzung noch einmal.
-    settings.onager_link = settings.onager_link.trim().to_string();
-    if settings.onager_enabled {
-        settings.onager_link = onager::clean_link(&settings.onager_link)?.unwrap_or_default();
+    settings.ballista_link = settings.ballista_link.trim().to_string();
+    if settings.ballista_enabled {
+        settings.ballista_link = ballista::clean_link(&settings.ballista_link)?.unwrap_or_default();
     }
     config::save(&g.data.settings_file(), &settings)?;
     log::info("Einstellungen gespeichert");

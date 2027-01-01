@@ -11,9 +11,9 @@ const LISTING_MAX_BYTES: u64 = 512 * 1024;
 /// Ein Setup ist rund 5 MB groß; alles weit darüber oder darunter ist kein Setup.
 const SETUP_MIN_BYTES: u64 = 1024 * 1024;
 const SETUP_MAX_BYTES: u64 = 200 * 1024 * 1024;
-/// Nur das Setup dieser Fassung für 64-Bit-Windows zählt: "Slingshot Onager - SuL Launcher_<Version>_x64-setup.exe". So
-/// aktualisiert sich die Onager-Fassung nie auf die TeamSpeak-Fassung und umgekehrt.
-const SETUP_PREFIX: &str = "slingshot onager - sul launcher_";
+/// Nur das Setup dieser Fassung für 64-Bit-Windows zählt: "Slingshot Ballista - SuL Launcher_<Version>_x64-setup.exe". So
+/// aktualisiert sich die Ballista-Fassung nie auf die TeamSpeak-Fassung und umgekehrt.
+const SETUP_PREFIX: &str = "slingshot ballista - sul launcher_";
 const SETUP_SUFFIX: &str = "_x64-setup.exe";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,30 +167,30 @@ mod tests {
     use super::*;
 
     const LISTING: &str = r#"<a href="?C=N;O=D">Name</a> <a href="/slingshot/">Parent Directory</a>
-        <a href="Slingshot%20Onager%20-%20SuL%20Launcher_0.2.0_x64-setup.exe">Slingshot Onager - SuL Launcher_0.2.0_x64-setup.exe</a>
-        <a href="Slingshot%20Onager%20-%20SuL%20Launcher_0.10.1_x64-setup.exe">x</a>
-        <a href="Slingshot%20Onager%20-%20SuL%20Launcher_0.9.0_x64-setup.exe">x</a>
+        <a href="Slingshot%20Ballista%20-%20SuL%20Launcher_0.2.0_x64-setup.exe">Slingshot Ballista - SuL Launcher_0.2.0_x64-setup.exe</a>
+        <a href="Slingshot%20Ballista%20-%20SuL%20Launcher_0.10.1_x64-setup.exe">x</a>
+        <a href="Slingshot%20Ballista%20-%20SuL%20Launcher_0.9.0_x64-setup.exe">x</a>
         <a href="https://evil.example/Slingshot_9.9.9_x64-setup.exe">x</a>
         <a href="Other%20Tool_9.9.6_x64-setup.exe">x</a>
         <a href="SlingshotTools_9.9.5_x64-setup.exe">x</a>
-        <a href="Slingshot%20Onager%20-%20SuL%20Launcher_9.9.4-beta_x64-setup.exe">x</a>
+        <a href="Slingshot%20Ballista%20-%20SuL%20Launcher_9.9.4-beta_x64-setup.exe">x</a>
         <a href="../Slingshot_9.9.8_x64-setup.exe">x</a>
         <a href="notes_9.9.7.txt">x</a>"#;
 
     #[test]
     fn versions_from_names() {
-        assert_eq!(version_of("Slingshot Onager - SuL Launcher_0.3.0_x64-setup.exe").as_deref(), Some("0.3.0"));
-        assert_eq!(version_of("slingshot onager - sul launcher_1.2_x64-setup.exe").as_deref(), Some("1.2"));
+        assert_eq!(version_of("Slingshot Ballista - SuL Launcher_0.3.0_x64-setup.exe").as_deref(), Some("0.3.0"));
+        assert_eq!(version_of("slingshot ballista - sul launcher_1.2_x64-setup.exe").as_deref(), Some("1.2"));
         for bad in [
             "Slingshot_1.2.3_x64-setup.exe",
             "SlingshotTools_99.0.0_x64-setup.exe",
             "Slingshot - SuL Launcher_9.0.0_x64-setup.exe",
-            "Slingshot Onager - SuL Launcher_x_1.2.3_x64-setup.exe",
-            "Slingshot Onager - SuL Launcher_1.2.3_arm64-setup.exe",
-            "Slingshot Onager - SuL Launcher_1.2.3-beta_x64-setup.exe",
-            "Slingshot Onager - SuL Launcher_1_x64-setup.exe",
-            "Slingshot Onager - SuL Launcher_1..2_x64-setup.exe",
-            "Slingshot Onager - SuL Launcher__x64-setup.exe","a_1.2_b_10.20.30.exe", "setup x64.exe", "Other_1.2.3_x64-setup.exe", "Slingshot_1.2.3_arm64-setup.exe", "Slingshot_1.2.3-beta_x64-setup.exe", "Slingshot_1_x64-setup.exe", "Slingshot_1..2_x64-setup.exe", "Slingshot_x64-setup.exe"] {
+            "Slingshot Ballista - SuL Launcher_x_1.2.3_x64-setup.exe",
+            "Slingshot Ballista - SuL Launcher_1.2.3_arm64-setup.exe",
+            "Slingshot Ballista - SuL Launcher_1.2.3-beta_x64-setup.exe",
+            "Slingshot Ballista - SuL Launcher_1_x64-setup.exe",
+            "Slingshot Ballista - SuL Launcher_1..2_x64-setup.exe",
+            "Slingshot Ballista - SuL Launcher__x64-setup.exe","a_1.2_b_10.20.30.exe", "setup x64.exe", "Other_1.2.3_x64-setup.exe", "Slingshot_1.2.3_arm64-setup.exe", "Slingshot_1.2.3-beta_x64-setup.exe", "Slingshot_1_x64-setup.exe", "Slingshot_1..2_x64-setup.exe", "Slingshot_x64-setup.exe"] {
             assert_eq!(version_of(bad), None, "{bad}");
         }
     }
@@ -200,8 +200,8 @@ mod tests {
         let base = "https://example.org/slingshot/download";
         let u = find_update(LISTING, base, "0.3.0").unwrap();
         assert_eq!(u.version, "0.10.1");
-        assert_eq!(u.file, "Slingshot Onager - SuL Launcher_0.10.1_x64-setup.exe");
-        assert_eq!(u.url, "https://example.org/slingshot/download/Slingshot%20Onager%20-%20SuL%20Launcher_0.10.1_x64-setup.exe");
+        assert_eq!(u.file, "Slingshot Ballista - SuL Launcher_0.10.1_x64-setup.exe");
+        assert_eq!(u.url, "https://example.org/slingshot/download/Slingshot%20Ballista%20-%20SuL%20Launcher_0.10.1_x64-setup.exe");
         assert_eq!(find_update(LISTING, base, "0.10.1"), None);
         assert_eq!(find_update(LISTING, base, "1.0.0"), None);
         assert_eq!(find_update("", base, "0.1.0"), None);
